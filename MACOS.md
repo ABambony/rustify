@@ -5,29 +5,32 @@ Xcode Command Line Tools — на Windows/Linux без Apple SDK собрать 
 
 ## Сборка через GitHub Actions
 
-Workflow уже лежит в `.github/workflows/macos.yml`. Он собирает universal
-бинарник (`arm64` + `x86_64`), подписывает `.app` ad-hoc, делает
-`Rustify-0.1.0-macos-universal.dmg` и `.zip`, а также `SHA256SUMS.txt`.
+Единый workflow лежит в `.github/workflows/release.yml`. Он собирает Windows,
+Linux и macOS, а затем автоматически создаёт/обновляет GitHub Release с
+готовыми файлами и `SHA256SUMS.txt`.
 
-1. Создай на GitHub пустой репозиторий (можно приватный).
-2. Запушь туда содержимое папки `projects/rustify` (не всего `reverse`):
+1. Создай на GitHub репозиторий и запушь содержимое `projects/rustify` (не
+   всего `reverse`):
 
    ```sh
    cd projects/rustify
    git init
    git add .
-   git commit -m "Rustify 0.1.0"
+   git commit -m "Rustify 0.2.0"
    git branch -M main
    git remote add origin git@github.com:<user>/<repo>.git
    git push -u origin main
    ```
 
-3. В репозитории открой **Actions → Build macOS → Run workflow**.
-4. После завершения скачай артефакт `Rustify-macos-universal` — внутри
-   `.dmg`, `.zip` и `SHA256SUMS.txt`.
+2. Запусти сборку:
+   - вручную: **Actions → Release → Run workflow**; или
+   - создай тег версии: `git tag v0.2.0 && git push origin v0.2.0`.
 
-`.gitignore` исключает `target/`, `dist/mac/` и `dist/macos/`, так что
-локальные сборочные файлы и Windows/Linux-пакеты в Git не попадут.
+3. После завершения открой **Releases** — там появятся:
+   - `Rustify-<версия>-macos-universal.dmg` и `.zip` (universal: Apple Silicon + Intel);
+   - Windows `.exe`;
+   - Linux `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, `.tar.gz` и raw binary;
+   - `SHA256SUMS.txt`.
 
 ## Запуск на Mac
 
@@ -40,6 +43,14 @@ Workflow уже лежит в `.github/workflows/macos.yml`. Он собирае
 
 Для распространения без предупреждений Gatekeeper нужен Developer ID +
 notarization (`xcrun notarytool submit ...`).
+
+## Автообновление
+
+Приложение проверяет GitHub Releases (`/repos/Davidonchik/rustify/releases/latest`)
+и показывает iOS-style окно обновления с кнопками **Update Now** / **Not Now**.
+После скачивания и проверки SHA-256 оно обновляет `.app` (zip → `ditto`)
+через helper-скрипт, который ждёт закрытия старого процесса, заменяет
+`Rustify.app` и открывает новую версию.
 
 ## Что уже учтено для macOS
 

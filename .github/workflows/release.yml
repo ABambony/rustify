@@ -1,0 +1,154 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          VERSION=$(grep '^version = "' Cargo.toml | head -1 | cut -d'"' -f2)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building Rustify $VERSION"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --workspace
+      - name: Package
+        shell: bash
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          mkdir -p dist/windows
+          cp target/release/Rustify.exe "dist/windows/Rustify-${VERSION}-windows-x86_64.exe"
+          ls -lh dist/windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/windows/*.exe
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      GLIBC_MIN: "2.39"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pkg-config libasound2-dev libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev \
+            libzstd-dev zlib1g-dev rpm libarchive-tools file curl
+      - name: Build
+        run: cargo build --release --workspace
+      - name: Package
+        run: |
+          chmod +x scripts/package-linux.sh
+          VERSION="${{ needs.version.outputs.version }}" GLIBC_MIN=2.39 ./scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/linux/*.deb
+            dist/linux/*.rpm
+            dist/linux/*.pkg.tar.zst
+            dist/linux/*.AppImage
+            dist/linux/*.tar.gz
+            dist/linux/Rustify-*-linux-x86_64
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build universal binaries
+        run: |
+          cargo build --release --target x86_64-apple-darwin --workspace
+          cargo build --release --target aarch64-apple-darwin --workspace
+          mkdir -p dist/mac
+          lipo -create -output dist/mac/Rustify \
+            target/x86_64-apple-darwin/release/Rustify \
+            target/aarch64-apple-darwin/release/Rustify
+          lipo -create -output dist/mac/rustify-cli \
+            target/x86_64-apple-darwin/release/rustify-cli \
+            target/aarch64-apple-darwin/release/rustify-cli
+          lipo -info dist/mac/Rustify
+      - name: Package app
+        run: |
+          chmod +x scripts/package-macos.sh
+          ARCH=universal ./scripts/package-macos.sh dist/mac/Rustify dist/mac/rustify-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/macos/Rustify-*.dmg
+            dist/macos/Rustify-*.zip
+
+  release:
+    needs: [version, windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Collect assets and checksums
+        run: |
+          VERSION="${{ needs.version.outputs.version }}"
+          TAG="${{ needs.version.outputs.tag }}"
+          mkdir -p release-final
+          cp release-assets/windows/*.exe release-final/
+          cp release-assets/linux/*.deb release-final/
+          cp release-assets/linux/*.rpm release-final/
+          cp release-assets/linux/*.pkg.tar.zst release-final/
+          cp release-assets/linux/*.AppImage release-final/
+          cp release-assets/linux/*.tar.gz release-final/
+          cp release-assets/linux/Rustify-*-linux-x86_64 release-final/
+          cp release-assets/macos/*.dmg release-final/
+          cp release-assets/macos/*.zip release-final/
+          (cd release-final && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-final
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Rustify ${VERSION}" --notes-file RELEASE_NOTES.md
+            gh release upload "$TAG" release-final/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release-final/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Rustify ${VERSION}" \
+              --notes-file RELEASE_NOTES.md
+          fi

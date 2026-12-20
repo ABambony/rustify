@@ -11,8 +11,14 @@ cargo build --release --workspace
 ./target/release/Rustify
 ```
 
-Для установки в `~/.local` можно использовать `dist/linux/install.sh` (если
-пакет/архив собран через `scripts/package-linux` или вручную).
+Готовые пакеты публикуются в GitHub Releases через
+`.github/workflows/release.yml`. Локально их можно собрать скриптом:
+
+```sh
+./scripts/package-linux.sh
+# результаты в dist/linux: .deb, .rpm, Arch .pkg.tar.zst, AppImage, .tar.gz,
+# raw binary для автообновления и SHA256SUMS.txt
+```
 
 ## Зависимости для запуска (Ubuntu/Debian)
 
@@ -41,4 +47,4 @@ sudo apt install libasound2t64 libssl3t64 libxkbcommon0 libwayland-client0 \
 - Canvas-видео (MP4) пока не декодируется (заглушка вместо Windows Media Foundation);
 - системные медиа-клавиши Windows (SMTC) не подключены;
 - Widevine/MP4-видеодорожки не поддерживаются;
-- сборка требует glibc того дистрибутива, на котором собрана.
+- CI-пакеты собираются на Ubuntu 24.04 (glibc ≥ 2.39); локальная сборка требует glibc того дистрибутива, на котором собрана.

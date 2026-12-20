@@ -12,6 +12,7 @@ Rustify не связан со Spotify AB. Воспроизведение, вх�
 - Ogg Vorbis / FLAC / локальные файлы, кэш аудио, стриминг длинных записей;
 - эквалайзер Basic/Pro (6/12 полос), пресеты, Auto preamp, лимитер, спектр и эффекты: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
 - Lyrics, Canvas (Windows), Discord Rich Presence со встроенным приложением;
+- автообновление из GitHub Releases в iOS-стиле: **Update Now / Not Now**, загрузка с прогрессом/паузой и SHA-256 проверкой;
 - Windows: `Rustify.exe` с иконкой и версией; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`.
 
 ## Платформы
@@ -20,7 +21,7 @@ Rustify не связан со Spotify AB. Воспроизведение, вх�
 | --- | --- |
 | Windows | `cargo build --release --offline --workspace`, запуск `target\release\Rustify.exe` |
 | Linux | Сборка из исходников (`cargo build --release --workspace`), зависимости и запуск — в [LINUX.md](LINUX.md) |
-| macOS | GitHub Actions workflow `.github/workflows/macos.yml` собирает universal `.app`/`.dmg`/`.zip`; подробности в [MACOS.md](MACOS.md) |
+| macOS | GitHub Actions workflow `.github/workflows/release.yml` собирает universal `.app`/`.dmg`/`.zip`; подробности в [MACOS.md](MACOS.md) |
 
 ## Сборка из исходников
 

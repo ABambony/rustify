@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="0.1.0"
+VERSION="${VERSION:-$(grep '^version = "' "$ROOT/Cargo.toml" | head -1 | cut -d'"' -f2)}"
 ARCH="${ARCH:-universal}"
 BIN="${1:-$ROOT/dist/mac/Rustify}"
 CLI="${2:-$ROOT/dist/mac/rustify-cli}"

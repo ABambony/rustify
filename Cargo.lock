@@ -1078,6 +1078,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -1135,8 +1136,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
+ "futures-io",
  "futures-macro",
+ "futures-sink",
  "futures-task",
+ "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -2695,7 +2699,9 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
+ "futures-util",
  "h2",
  "http",
  "http-body",
@@ -2789,9 +2795,11 @@ dependencies = [
 
 [[package]]
 name = "rustify"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
+ "reqwest",
+ "ring",
  "rust-glass",
  "rustify-core",
  "rustify-player",
@@ -2804,7 +2812,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "claxon",
  "cpal",
@@ -2814,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustify-audio",
  "rustify-core",
@@ -2826,7 +2834,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2841,7 +2849,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-player"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustify-audio",
  "rustify-core",
@@ -2852,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",

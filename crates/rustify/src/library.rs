@@ -725,7 +725,30 @@ impl Desk {
         });
         heading(ui, "About Rustify");
         para(ui,"Space   Play / pause        Ctrl + ← / →   Previous / next        Ctrl + F   Search        L   Lyrics        Q   Queue        F11   Full screen        Esc   Close");
-        para(ui,"Rustify 0.1.0 is independent of Spotify AB. PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.");
+        let about = format!(
+            "Rustify {} is independent of Spotify AB. PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.",
+            updater::CURRENT_VERSION
+        );
+        para(ui, &about);
+        let u = row(ui, 42.);
+        text(
+            ui,
+            sub(u, 2., 0., u.width() - 180., 42.),
+            &self.updater.summary(),
+            14.,
+            Weight::Medium,
+            MUTED,
+        );
+        if pill(
+            ui,
+            "check-update",
+            sub(u, u.width() - 176., 2., 176., 38.),
+            "Check for updates",
+            Some(Icon::Download),
+            false,
+        ) {
+            self.updater.check_now();
+        }
         ui.hyperlink(
             "View license",
             "https://creativecommons.org/licenses/by-nc-sa/4.0/",

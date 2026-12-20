@@ -26,7 +26,11 @@ impl Desk {
             return;
         }
         if ctx.input.take_key(Key::Escape) {
-            if self.v.artist_modal.is_some() {
+            if self.updater.visible() {
+                let now = ctx.time;
+                self.updater.dismiss(now);
+                ctx.set_focus(None)
+            } else if self.v.artist_modal.is_some() {
                 if self.v.artist_modal.as_ref().is_some_and(|m| m.closing_at.is_none()) {
                     let now = ctx.time;
                     self.close_artist_modal(now);
@@ -47,6 +51,9 @@ impl Desk {
             } else {
                 self.v.expanded = false
             }
+            return;
+        }
+        if self.updater.visible() {
             return;
         }
         if self.v.artist_modal.is_some() {
@@ -308,6 +315,8 @@ impl Desk {
             .show(ctx, |ui| self.bar(ui, bar));
         self.menu(ctx);
         self.artist_modal(ctx);
+        let reduce = self.extra.reduce;
+        self.updater.show(ctx, reduce);
     }
     fn search_history(&mut self, ctx: &mut Context, bottom: f32) {
         let mut allowed = self.v.search_history_open

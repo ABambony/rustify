@@ -18,6 +18,7 @@ mod shell;
 #[cfg(test)]
 mod smoke;
 mod ui_kit;
+mod updater;
 mod worker;
 
 use model::*;
@@ -406,5 +407,6 @@ struct Desk {
     pending: Option<changes::Undo>,
     art: Art,
     movie: playback::Movie,
+    updater: updater::Updater,
     v: View,
 }
