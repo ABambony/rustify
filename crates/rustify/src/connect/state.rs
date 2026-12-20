@@ -1,0 +1,331 @@
+use super::*;
+use rustify_player::UpcomingSource;
+
+pub(super) fn item(uri: &str) -> bool {
+    let Some((kind, id)) = uri.rsplit_once(':') else {
+        return false;
+    };
+    matches!(kind, "spotify:track" | "spotify:episode") && valid_id(id)
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
+    id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn provided(track: &Track, provider: &str, index: usize) -> ProvidedTrack {
+    let mut metadata = HashMap::from([
+        ("title".into(), track.title.clone()),
+        ("artist_name".into(), track.artist_names.clone()),
+        ("duration".into(), track.duration_ms.to_string()),
+    ]);
+    if let Some(album) = &track.album {
+        metadata.insert("album_title".into(), album.name.clone());
+    }
+    if let Some(url) = track.art.pick(640) {
+        if let Some(id) = url.strip_prefix("https://i.scdn.co/image/") {
+            metadata.insert("image_url".into(), format!("spotify:image:{id}"));
+        }
+    }
+    ProvidedTrack {
+        uri: track.uri.clone(),
+        uid: format!("{provider}:{index}"),
+        metadata,
+        provider: provider.into(),
+        album_uri: track
+            .album
+            .as_ref()
+            .map(|a| a.uri.clone())
+            .unwrap_or_default(),
+        artist_uri: track
+            .artists
+            .first()
+            .map(|a| a.uri.clone())
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+fn context_track(t: &ProvidedTrack) -> ContextTrack {
+    ContextTrack {
+        uri: t.uri.clone(),
+        uid: t.uid.clone(),
+        ..Default::default()
+    }
+}
+
+fn transfer_data(remote: &RemoteState) -> TransferState {
+    let mut page = ContextPage::new();
+    page.tracks.push(context_track(&remote.track));
+    let mut queue = Queue::new();
+    for next in &remote.next_tracks {
+        if next.provider == "queue" {
+            queue.tracks.push(context_track(next));
+        } else {
+            page.tracks.push(context_track(next));
+        }
+    }
+    TransferState {
+        options: remote.options.clone(),
+        playback: MessageField::some(Playback {
+            timestamp: remote.timestamp,
+            position_as_of_timestamp: remote.position_as_of_timestamp as i32,
+            playback_speed: 1.,
+            is_paused: remote.is_paused,
+            current_track: MessageField::some(context_track(&remote.track)),
+            ..Default::default()
+        }),
+        current_session: MessageField::some(Session {
+            context: MessageField::some(PlaybackContext {
+                uri: remote.context_uri.clone(),
+                pages: vec![page],
+                ..Default::default()
+            }),
+            current_uid: remote.track.uid.clone(),
+            original_session_id: remote.session_id.clone(),
+            ..Default::default()
+        }),
+        queue: MessageField::some(queue),
+        logical_playback_identifier: remote.logical_playback_identifier.clone(),
+        ..Default::default()
+    }
+}
+
+fn active(s: &PlayerState) -> bool {
+    (s.is_playing() || s.audio_loading) && s.now_playing.as_ref().is_some_and(|t| item(&t.uri))
+}
+
+pub(super) struct Publisher {
+    pub request: PutStateRequest,
+    previous: Arc<PlayerState>,
+    sent: Instant,
+    dirty: bool,
+    activating: bool,
+    pub yielding: bool,
+    pub revision: i64,
+}
+
+impl Publisher {
+    pub fn new(id: &str, s: Arc<PlayerState>) -> Self {
+        Self {
+            request: initial(id, s.volume),
+            previous: s,
+            sent: Instant::now(),
+            dirty: false,
+            activating: false,
+            yielding: false,
+            revision: 0,
+        }
+    }
+
+    pub fn acknowledge(&mut self, from: String, message: u32) {
+        self.request.last_command_sent_by_device_id = from;
+        self.request.last_command_message_id = message;
+        self.dirty = true;
+    }
+
+    pub fn activate(&mut self) {
+        self.yielding = false;
+        self.activating = true;
+    }
+
+    // A transfer away can race with the final local audio callback. Don't reclaim
+    // playback until the engine has actually acknowledged the pause.
+    pub fn relinquish(&mut self, cluster: &Cluster) -> bool {
+        if cluster.changed_timestamp_ms <= self.revision {
+            return false;
+        }
+        self.revision = cluster.changed_timestamp_ms;
+        if self.request.is_active
+            && !cluster.active_device_id.is_empty()
+            && cluster.active_device_id != self.request.device.device_info.device_id
+        {
+            self.yielding = true;
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn update(&mut self, s: Arc<PlayerState>) -> bool {
+        let old = &self.previous;
+        let was_active = self.request.is_active;
+        if self.yielding && active(&s) {
+            return false;
+        }
+        if self.activating && !active(&s) && !s.paused && s.error.is_none() {
+            return false;
+        }
+        let is_active = !self.yielding
+            && (active(&s)
+                || (s.paused
+                    && (was_active || self.activating)
+                    && s.now_playing.as_ref().is_some_and(|t| item(&t.uri))));
+        self.yielding = false;
+        self.activating = false;
+        let elapsed = self.sent.elapsed().as_millis() as u64;
+        let expected = old
+            .position_ms
+            .saturating_add(if old.is_playing() { elapsed } else { 0 });
+        let changed_track = old.now_playing.as_ref().map(|t| &t.uri)
+            != s.now_playing.as_ref().map(|t| &t.uri)
+            || old.finished_serial != s.finished_serial
+            || old.context_index != s.context_index;
+        let changed_queue = !Arc::ptr_eq(&old.upcoming, &s.upcoming);
+        let changed = changed_track
+            || changed_queue
+            || old.context_uri != s.context_uri
+            || old.paused != s.paused
+            || old.playing != s.playing
+            || old.audio_loading != s.audio_loading
+            || s.position_ms.abs_diff(expected) > 800
+            || (s.playing && elapsed > 30000);
+        if !self.dirty
+            && was_active == is_active
+            && !(is_active && changed)
+            && s.volume == old.volume
+        {
+            return false;
+        }
+        let r = &mut self.request;
+        r.message_id = r.message_id.wrapping_add(1);
+        r.client_side_timestamp = timestamp();
+        r.put_state_reason = if was_active && !is_active {
+            PutStateReason::BECAME_INACTIVE
+        } else if old.volume != s.volume && (!is_active || !changed) {
+            PutStateReason::VOLUME_CHANGED
+        } else {
+            PutStateReason::PLAYER_STATE_CHANGED
+        }
+        .into();
+        let dev = r.device.mut_or_insert_default();
+        dev.device_info.mut_or_insert_default().volume =
+            (s.volume.clamp(0., 1.) * 65535.).round() as u32;
+        r.is_active = is_active;
+        if is_active {
+            let t = s.now_playing.as_ref().unwrap();
+            let p = dev.player_state.mut_or_insert_default();
+            if !was_active || old.context_uri != s.context_uri {
+                p.session_id = Uuid::new_v4().to_string();
+            }
+            if !was_active || changed_track {
+                p.playback_id = Uuid::new_v4().simple().to_string();
+                p.logical_playback_identifier = p.playback_id.clone();
+                r.started_playing_at = r.client_side_timestamp;
+            }
+            if !was_active || changed_track {
+                r.has_been_playing_for_ms = 0;
+            } else if old.is_playing() {
+                r.has_been_playing_for_ms = r.has_been_playing_for_ms.saturating_add(elapsed);
+            }
+            p.timestamp = r.client_side_timestamp as i64;
+            p.context_uri = if s.context_uri.starts_with("spotify:")
+                && !s.context_uri.starts_with("spotify:local")
+            {
+                s.context_uri.clone()
+            } else {
+                t.uri.clone()
+            };
+            p.context_url = format!("context://{}", p.context_uri);
+            p.track = MessageField::some(provided(t, "context", s.context_index));
+            p.index = MessageField::some(ContextIndex {
+                track: s.context_index as u32,
+                ..Default::default()
+            });
+            p.position_as_of_timestamp = s.position_ms as i64;
+            p.position = p.position_as_of_timestamp;
+            p.duration = s.duration_ms as i64;
+            p.playback_speed = 1.;
+            p.is_playing = true;
+            p.is_paused = s.paused;
+            p.is_buffering = s.audio_loading;
+            p.options = MessageField::some(ContextPlayerOptions {
+                shuffling_context: s.shuffle,
+                repeating_track: s.repeat == RepeatMode::Track,
+                repeating_context: s.repeat == RepeatMode::Context,
+                ..Default::default()
+            });
+            if !was_active || changed_queue || changed_track {
+                p.queue_revision = Uuid::new_v4().simple().to_string();
+                p.next_tracks = s
+                    .upcoming
+                    .iter()
+                    .filter(|n| item(&n.track.uri))
+                    .take(20)
+                    .map(|n| {
+                        let (provider, index) = match n.source {
+                            UpcomingSource::UserQueue(i) => ("queue", i),
+                            UpcomingSource::Context(i) => ("context", i),
+                            UpcomingSource::Autoplay(i) => ("autoplay", i),
+                        };
+                        provided(&n.track, provider, index)
+                    })
+                    .collect();
+            }
+            dev.transfer_data = transfer_data(p).write_to_bytes().unwrap_or_default();
+        } else {
+            dev.player_state = MessageField::some(RemoteState::new());
+            dev.transfer_data.clear();
+            r.started_playing_at = 0;
+            r.has_been_playing_for_ms = 0;
+        }
+        self.sent = Instant::now();
+        self.previous = s;
+        self.dirty = false;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_changes_and_yield_to_other_device() {
+        let mut s = PlayerState {
+            now_playing: Some(Track {
+                uri: "spotify:track:3zOYmiNOuyDL0ClxJcEJ0T".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut state = Publisher::new("desk", Arc::new(s.clone()));
+        assert!(!state.update(Arc::new(s.clone())));
+        s.playing = true;
+        assert!(state.update(Arc::new(s.clone())));
+        assert!(state.request.is_active);
+        s.position_ms = 80;
+        assert!(!state.update(Arc::new(s.clone())));
+        s.position_ms = 20000;
+        assert!(state.update(Arc::new(s.clone())));
+        let mut cluster = Cluster::new();
+        cluster.active_device_id = "other".into();
+        assert!(!state.relinquish(&cluster));
+        cluster.changed_timestamp_ms = 1;
+        assert!(state.relinquish(&cluster));
+        assert!(!state.update(Arc::new(s.clone())));
+        s.playing = false;
+        s.paused = true;
+        assert!(state.update(Arc::new(s.clone())));
+        assert!(!state.request.is_active);
+        assert!(state.request.device.transfer_data.is_empty());
+        assert!(!state.update(Arc::new(s)));
+    }
+
+    #[test]
+    fn local_files_stay_private() {
+        let mut s = PlayerState {
+            playing: true,
+            ..Default::default()
+        };
+        let mut state = Publisher::new("desk", Arc::new(s.clone()));
+        s.now_playing = Some(Track {
+            uri: "spotify:local:private".into(),
+            ..Default::default()
+        });
+        s.volume = 0.1;
+        assert!(state.update(Arc::new(s)));
+        assert!(!state.request.is_active);
+        assert!(!state.request.device.player_state.track.is_some());
+        assert!(state.request.device.transfer_data.is_empty());
+    }
+}

@@ -26,7 +26,7 @@ impl Desk {
             AudioCache::default_dir().dir(),
             prefs.audio_cache_limit_mb.clamp(64, 16384) * 1024 * 1024,
         );
-        let player = Player::spawn_with(s, cache);
+        let player = Player::spawn_with(s.clone(), cache);
         let audio = player.snapshot();
         player.set_volume(prefs.volume);
         player.equalizer().configure(extra.eq_config());
@@ -38,7 +38,18 @@ impl Desk {
             "context" => RepeatMode::Context,
             _ => RepeatMode::Off,
         });
+        let new_id = uuid::Uuid::parse_str(&extra.connect_id).is_err();
+        if new_id {
+            extra.connect_id = uuid::Uuid::new_v4().simple().to_string();
+        }
         let mut d = Self {
+            connect: connect::Receiver::spawn(
+                s,
+                jobs.clone(),
+                player.clone(),
+                extra.connect_id.clone(),
+                !extra.no_connect,
+            ),
             media: None,
             jobs,
             rx,
@@ -59,7 +70,7 @@ impl Desk {
             updater: Default::default(),
             v: View::default(),
         };
-        if discord_migrated {
+        if discord_migrated || new_id {
             d.save();
         }
         if d.extra.discord {
@@ -206,6 +217,7 @@ impl Desk {
         }
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
+        self.connect.enable(false);
         self.player.stop();
         if let Some(p) = self.presence.take() {
             p.clear()
@@ -503,6 +515,9 @@ impl Desk {
         }
     }
     fn resolve(&mut self, ctx: &mut Context) {
+        if self.v.restore.is_some() && self.player.snapshot().now_playing.is_some() {
+            self.v.restore = None;
+        }
         let restore = self.v.restore.is_some() && !self.v.started;
         let Some(r) = self
             .v

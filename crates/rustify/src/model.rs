@@ -171,6 +171,8 @@ pub struct Extras {
     pub plain: bool,
     pub output: Option<String>,
     pub no_keys: bool,
+    pub no_connect: bool,
+    pub connect_id: String,
     #[serde(default = "normal_size")]
     pub lyric_size: usize,
     pub offset: i32,

@@ -112,6 +112,15 @@ pub enum PlayerCommand {
     },
     PlayTrack(Track),
     TogglePause,
+    SetPaused(bool),
+    Transfer {
+        label: String,
+        uri: String,
+        tracks: Vec<Track>,
+        index: usize,
+        position_ms: u64,
+        paused: bool,
+    },
     Next,
     Previous,
     SeekMs(u64),
@@ -1184,7 +1193,7 @@ impl Engine {
         self.state.audio_loading = true;
         self.state.playing = false;
         self.state.paused = false;
-        self.state.position_ms = 0;
+        self.state.position_ms = self.pending_seek.unwrap_or_default().min(track.duration_ms);
         self.state.duration_ms = track.duration_ms;
         self.state.error = None;
         self.state.format_label.clear();
@@ -1258,8 +1267,17 @@ impl Engine {
                         interrupted = true;
                     }
                 }
-                PlayerCommand::TogglePause => {
-                    // Loading already starts playback; ignore pause toggles here.
+                PlayerCommand::TogglePause => {}
+                cmd @ PlayerCommand::Transfer { .. } => {
+                    self.apply_meta_command(cmd);
+                    interrupted = true;
+                }
+                PlayerCommand::SetPaused(true) => {
+                    self.pending = None;
+                    self.state.paused = true;
+                    self.state.audio_loading = false;
+                    self.state.position_ms = self.pending_seek.unwrap_or_default();
+                    interrupted = true;
                 }
                 PlayerCommand::Stop => {
                     self.pending = None;
@@ -1418,10 +1436,30 @@ impl Engine {
                 self.state.position_ms = 0;
                 self.publish();
             }
-            PlayerCommand::TogglePause => {
+            PlayerCommand::SetPaused(false) if !self.state.playing && !self.state.audio_loading => {
+                self.pending = self.state.now_playing.clone();
+                self.pending_auto = false;
+                return self.pending.is_some();
+            }
+            PlayerCommand::TogglePause | PlayerCommand::SetPaused(_) => {
                 // Handled by the active/idle loops.
             }
             PlayerCommand::SeekMs(_) => {}
+            PlayerCommand::Transfer { label, uri, tracks, index, position_ms, paused } => {
+                if tracks.is_empty() {
+                    return false;
+                }
+                self.state.playing = false;
+                self.state.paused = paused;
+                self.state.audio_loading = !paused;
+                self.state.error = None;
+                self.state.format_label.clear();
+                self.apply_meta_command(PlayerCommand::Restore {
+                    label, uri, tracks, index, position_ms, volume: self.state.volume,
+                });
+                self.pending = if paused { None } else { self.queue.current_track() };
+                return true;
+            }
             PlayerCommand::Restore {
                 label,
                 uri,
@@ -1487,6 +1525,14 @@ impl Engine {
             // Drain pending commands.
             while let Ok(cmd) = self.rx.try_recv() {
                 match cmd {
+                    PlayerCommand::SetPaused(paused) => {
+                        if let Some(player) = self.player.as_ref() {
+                            if paused { player.pause(); } else { player.resume(); }
+                            self.state.paused = paused;
+                            self.state.playing = !paused;
+                            self.publish();
+                        }
+                    }
                     PlayerCommand::TogglePause => {
                         let toggled = if let Some(player) = self.player.as_ref() {
                             Some(player.toggle_pause())
@@ -1676,6 +1722,12 @@ impl Engine {
                         }
                         self.auto_skips = 0;
                         self.pending_auto = false;
+                        continue;
+                    }
+                    Ok(PlayerCommand::SeekMs(ms)) if self.state.paused => {
+                        self.state.position_ms = ms.min(self.state.duration_ms);
+                        self.pending_seek = Some(self.state.position_ms);
+                        self.publish();
                         continue;
                     }
                     Ok(PlayerCommand::SeekMs(ms)) => {

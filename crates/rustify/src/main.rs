@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod artist_modal;
 mod chrome;
+mod connect;
 mod equalizer;
 mod media;
 mod model;
@@ -354,6 +355,7 @@ impl App for Rustify {
     fn close_requested(&mut self, _: &mut Context) -> bool {
         if let Some(d) = self.desk.as_mut() {
             d.save();
+            d.connect.enable(false);
             d.player.stop();
             if let Some(r) = &d.presence {
                 r.clear()
@@ -390,6 +392,7 @@ fn main() -> Result<(), String> {
 }
 
 struct Desk {
+    connect: connect::Receiver,
     media: Option<media::Media>,
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,

@@ -611,6 +611,14 @@ impl Desk {
                 },
             )
         }
+        if self.setting_switch(ui, "Spotify Connect (beta)", !self.extra.no_connect) {
+            self.extra.no_connect ^= true;
+            self.connect.enable(!self.extra.no_connect);
+            self.save();
+        }
+        if !self.extra.no_connect {
+            para(ui, self.connect.status());
+        }
         heading(ui, "Appearance");
         if self.setting_switch(ui, "Blurred artwork", !self.extra.plain) {
             self.extra.plain ^= true

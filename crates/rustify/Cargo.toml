@@ -19,6 +19,12 @@ serde_json.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 reqwest = { workspace = true, features = ["blocking"] }
 ring = "0.17"
+protobuf = "3.7"
+tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
+futures-util = { version = "0.3", features = ["sink"] }
+flate2 = "1"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_WinRT", "Media", "Foundation"] }
@@ -33,4 +39,5 @@ objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NS
 objc2-media-player = { version = "0.3", features = ["MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent", "block2"] }
 
 [build-dependencies]
+protobuf-codegen = "3.7"
 winresource = { version = "0.1.34", default-features = false }

@@ -61,8 +61,19 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
 - Basic/Pro equalizer (6/12 bands), presets, auto preamp, limiter, spectrum, and effects: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
 - Lyrics, Canvas (Windows), and Discord Rich Presence with a built-in application;
 - system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
+- [Spotify Connect receiver (beta)](#spotify-connect-beta) in source builds from `main`;
 - GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
 - Windows: `Rustify.exe` with icon and version metadata; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
+
+## Spotify Connect (beta)
+
+This feature is available in builds from `main`. The **v0.1.1 release** predates it.
+
+1. Sign in to Rustify and the Spotify mobile app with the same account.
+2. Check **Settings → Playback → Spotify Connect (beta)** in Rustify.
+3. Start a track on your computer, then open the device picker in Spotify on your phone and select **Rustify**.
+
+Try pausing, skipping, seeking, adjusting the volume, or choosing a different track, album, or playlist. Support can vary by account and controller. Rustify uses Spotify's servers for discovery. Local network pairing and Jam are outside the scope of this beta.
 
 ## Download
 
@@ -107,6 +118,8 @@ Updates and discussion: [Telegram — @rustify_official](https://t.me/rustify_of
 
 ## Data and privacy
 
+Spotify Connect is enabled by default in source builds. It registers this installation with Spotify and shares playback state, including the current Spotify track, position, volume, and upcoming tracks. Local files are excluded. You can turn it off in **Settings → Playback**.
+
 Tokens and settings are stored locally:
 
 - Windows: `%LOCALAPPDATA%\rustify`
@@ -120,7 +133,7 @@ Tokens, keys, and `session.json` are never committed to the repository.
 - Widevine / MP4 video tracks (music videos, video podcasts) are not supported;
 - audiobooks on a free account may require Premium (PlayPlay license 403);
 - Canvas video is currently Windows-only;
-- Connect/Jam and remote playback control are not implemented;
+- Connect is experimental and receive-only. Queue editing, Jam, and controlling other devices from Rustify are unavailable;
 - play history is not sent to the server (Recents are read-only).
 
 ## License and third-party resources

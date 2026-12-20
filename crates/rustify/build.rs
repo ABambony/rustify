@@ -1,4 +1,11 @@
 fn main() {
+    println!("cargo:rerun-if-changed=src/connect/wire.proto");
+    protobuf_codegen::Codegen::new()
+        .pure()
+        .include("src/connect")
+        .input("src/connect/wire.proto")
+        .cargo_out_dir("connect")
+        .run_from_script();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

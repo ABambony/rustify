@@ -55,7 +55,7 @@ impl Jobs {
             j.send(Event::Page(r, id, data));
         });
     }
-    async fn fetch(&self, r: &Route) -> Result<Page, SpotifyError> {
+    pub(crate) async fn fetch(&self, r: &Route) -> Result<Page, SpotifyError> {
         let api = &self.api;
         let pf = Pathfinder::new(api.clone());
         let sp = SpClient::new(api.clone());
