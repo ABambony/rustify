@@ -1,0 +1,827 @@
+use super::*;
+fn extras_path() -> PathBuf {
+    user_data::data_dir().join("interface.json")
+}
+
+impl Desk {
+    pub fn new(s: AuthSession) -> Self {
+        let prefs = user_data::load_preferences();
+        let mut extra: Extras = std::fs::read(extras_path())
+            .ok()
+            .and_then(|x| serde_json::from_slice(&x).ok())
+            .unwrap_or_else(|| Extras {
+                lyric_size: 1,
+                ..Default::default()
+            });
+        let discord_migrated = extra.migrate_discord_default();
+        extra.validate_eq();
+        let (tx, rx) = mpsc::channel();
+        let jobs = Jobs {
+            api: ApiClient::from_session(&s),
+            user: s.username().unwrap_or_default(),
+            tx,
+            limit: Arc::new(tokio::sync::Semaphore::new(6)),
+        };
+        let cache = AudioCache::new(
+            AudioCache::default_dir().dir(),
+            prefs.audio_cache_limit_mb.clamp(64, 16384) * 1024 * 1024,
+        );
+        let player = Player::spawn_with(s, cache);
+        let audio = player.snapshot();
+        player.set_volume(prefs.volume);
+        player.equalizer().configure(extra.eq_config());
+        player.send(PlayerCommand::SetOutput(extra.output.clone()));
+        player.set_auto_advance(prefs.auto_advance);
+        player.set_shuffle(prefs.shuffle);
+        player.set_repeat(match prefs.repeat.as_str() {
+            "track" => RepeatMode::Track,
+            "context" => RepeatMode::Context,
+            _ => RepeatMode::Off,
+        });
+        let mut d = Self {
+            media: None,
+            jobs,
+            rx,
+            player,
+            audio,
+            prefs,
+            extra,
+            presence: None,
+            route: Route::home(),
+            pages: Pages::new(),
+            loading: HashMap::new(),
+            errors: HashMap::new(),
+            serial: 0,
+            likes: HashSet::new(),
+            pending: None,
+            art: Art::default(),
+            movie: Default::default(),
+            v: View::default(),
+        };
+        if discord_migrated {
+            d.save();
+        }
+        if d.extra.discord {
+            d.presence = discord::spawn()
+        }
+        for r in [
+            Route::home(),
+            Route::Profile,
+            Route::library(),
+            Route::item(LIKED),
+        ] {
+            d.reload(r)
+        }
+        if !d.prefs.last_track_uri.is_empty() {
+            let r = if local_files::is_local_uri(&d.prefs.last_track_uri) {
+                Some(Route::Files)
+            } else {
+                Route::link(&d.prefs.last_context_uri)
+                    .or_else(|| Route::link(&d.prefs.last_track_uri))
+            };
+            if let Some(r) = r {
+                d.ensure(&r);
+                d.v.restore = Some(r)
+            }
+        }
+        d.v.history_loading = true;
+        d.v.transition = Transition::Reveal;
+        d.v.transition_at = -1.;
+        d.v.entered = -1.;
+        d.jobs.history();
+        d
+    }
+    pub fn history_items(&self) -> Vec<RecentItem> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let hidden: HashSet<&str> = self
+            .extra
+            .hidden_recent
+            .iter()
+            .map(String::as_str)
+            .collect();
+        for src in [
+            &self.extra.local_recent,
+            &self.v.history_searches,
+            &self.v.history_played,
+        ] {
+            for item in src {
+                if item.uri.is_empty()
+                    || hidden.contains(item.uri.as_str())
+                    || !seen.insert(item.uri.clone())
+                {
+                    continue;
+                }
+                out.push(item.clone());
+            }
+        }
+        out.truncate(80);
+        out
+    }
+    pub fn refresh_history(&mut self, now: f64, force: bool) {
+        if self.v.history_loading || (!force && now - self.v.history_at < 30.) {
+            return;
+        }
+        self.v.history_loading = true;
+        self.v.history_at = now;
+        self.jobs.history();
+    }
+    pub fn remember_history(&mut self, item: RecentItem, sync_server: bool) {
+        if item.uri.is_empty() || local_files::is_local_uri(&item.uri) {
+            return;
+        }
+        self.extra.hidden_recent.retain(|u| u != &item.uri);
+        self.extra.local_recent.retain(|x| x.uri != item.uri);
+        self.extra.local_recent.insert(0, item.clone());
+        self.extra.local_recent.truncate(80);
+        if sync_server {
+            self.jobs.save_recent_search(item.uri);
+        }
+        self.save();
+    }
+    pub fn remove_history_item(&mut self, uri: &str) {
+        let mut was_search = false;
+        if let Some(pos) = self.v.history_searches.iter().position(|x| x.uri == uri) {
+            self.v.history_searches.remove(pos);
+            was_search = true;
+        }
+        self.v.history_played.retain(|x| x.uri != uri);
+        self.extra.local_recent.retain(|x| x.uri != uri);
+        if !self.extra.hidden_recent.iter().any(|u| u == uri) {
+            self.extra.hidden_recent.push(uri.to_string());
+        }
+        self.save();
+        if was_search {
+            self.jobs.remove_recent_searches(vec![uri.to_string()]);
+        }
+    }
+    pub fn clear_history(&mut self) {
+        let mut search_uris = Vec::new();
+        for it in &self.v.history_searches {
+            search_uris.push(it.uri.clone());
+        }
+        for it in self.history_items() {
+            if !self.extra.hidden_recent.iter().any(|u| u == &it.uri) {
+                self.extra.hidden_recent.push(it.uri);
+            }
+        }
+        self.extra.hidden_recent.truncate(500);
+        self.extra.local_recent.clear();
+        self.extra.history.clear();
+        self.v.history_searches.clear();
+        self.v.history_played.clear();
+        self.save();
+        if !search_uris.is_empty() {
+            self.jobs.remove_recent_searches(search_uris);
+        }
+    }
+    pub fn save(&mut self) {
+        let a = self.player.snapshot();
+        let p = &mut self.prefs;
+        if self.v.snapshot_ready {
+            p.volume = a.volume;
+            p.shuffle = a.shuffle;
+            p.auto_advance = a.auto_advance;
+            p.repeat = format!("{:?}", a.repeat).to_lowercase();
+        }
+        if let Some(t) = &a.now_playing {
+            p.last_track_uri = t.uri.clone();
+            p.last_context_uri = a.context_uri.clone();
+            p.last_context_label = a.context_label.clone();
+            p.last_position_ms = if a.position_ms >= a.duration_ms {
+                0
+            } else {
+                a.position_ms
+            };
+        }
+        user_data::save_preferences(p);
+        if let Ok(bytes) = serde_json::to_vec(&self.extra) {
+            let path = extras_path();
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(tmp, path);
+            }
+        }
+    }
+    pub fn shutdown(&mut self, ctx: &mut Context) {
+        self.player.stop();
+        if let Some(p) = self.presence.take() {
+            p.clear()
+        }
+        self.movie.clear(ctx);
+        self.art.clear(ctx);
+        self.extra.history.clear();
+        self.prefs.last_track_uri.clear();
+        self.prefs.last_context_uri.clear();
+        self.prefs.last_context_label.clear();
+        self.prefs.last_position_ms = 0;
+        user_data::save_preferences(&self.prefs);
+        if let Ok(b) = serde_json::to_vec(&self.extra) {
+            let _ = std::fs::write(extras_path(), b);
+        }
+    }
+    pub fn reload(&mut self, r: Route) {
+        if r == Route::Settings {
+            self.jobs.cache(false);
+            if self.extra.output.is_some() && self.v.outputs.is_none() {
+                self.jobs.outputs();
+            }
+            self.reload(Route::Profile);
+            return;
+        }
+        self.serial += 1;
+        self.errors.remove(&r);
+        self.loading.insert(r.clone(), self.serial);
+        self.jobs.load(r, self.serial)
+    }
+    pub fn ensure(&mut self, r: &Route) {
+        if *r != Route::Settings
+            && !self.pages.contains_key(r)
+            && !self.loading.contains_key(r)
+            && !self.errors.contains_key(r)
+        {
+            self.reload(r.clone())
+        }
+    }
+    pub fn go(&mut self, r: Route) {
+        if r != self.route {
+            self.v.past.push(self.route.clone());
+            self.v.forward.clear();
+            self.switch(r)
+        } else {
+            self.v.expanded = false
+        }
+    }
+    pub fn switch(&mut self, r: Route) {
+        self.v.loading_done = None;
+        self.v.menu = None;
+        self.v.search_history_open = false;
+        self.v.editing = false;
+        self.v.expanded = false;
+        self.v.video = 0;
+        self.v.search_at = None;
+        self.v.filter = 0;
+        self.v.query = if let Route::Search(q) = &r {
+            q.clone()
+        } else {
+            String::new()
+        };
+        let old_route = self.route.clone();
+        let old_page = self.pages.get(&old_route).cloned();
+        let keep_home_nav =
+            matches!(r, Route::Home(_)) && matches!(old_route, Route::Home(_));
+        if !keep_home_nav {
+            self.v.home_prev = None;
+            self.v.home_pending = false;
+        }
+        let transition = self.v.next_transition.take().unwrap_or_else(|| {
+            if self.pages.contains_key(&r) {
+                Transition::Slide(1.0)
+            } else {
+                Transition::Reveal
+            }
+        });
+        self.v.transition = transition;
+        self.v.transition_at = -1.;
+        if matches!(transition, Transition::Slide(_)) {
+            self.v.prev_route = Some(old_route);
+            self.v.prev_page = old_page;
+        } else {
+            self.v.prev_route = None;
+            self.v.prev_page = None;
+        }
+        if matches!(transition, Transition::Reveal) {
+            self.v.entered = -1.;
+        }
+        if let Some(index) = sidebar_index(&r) {
+            self.v.side_index = index;
+        }
+        if r == Route::Settings {
+            self.jobs.cache(false)
+        }
+        self.ensure(&r);
+        self.route = r;
+    }
+    /// Switching from the sidebar moves the page vertically in the direction
+    /// of the sidebar item (`1.0` from below, `-1.0` from above).
+    pub fn navigate_side(&mut self, r: Route, index: usize) {
+        if r == self.route {
+            self.v.next_transition = None;
+            self.go(r);
+            return;
+        }
+        let old = self.v.side_index;
+        let dir = if index > old {
+            1.
+        } else if index < old {
+            -1.
+        } else {
+            1.
+        };
+        self.v.side_index = index;
+        self.v.next_transition = Some(Transition::Slide(dir));
+        self.go(r);
+    }
+    pub fn history_back(&mut self) {
+        let Some(r) = self.v.past.pop() else {
+            return;
+        };
+        self.v.forward.push(self.route.clone());
+        let old = self.v.side_index;
+        let target = sidebar_index(&r);
+        if let Some(index) = target {
+            self.v.side_index = index;
+        }
+        let dir = match target {
+            Some(index) if index < old => -1.,
+            Some(index) if index > old => 1.,
+            _ => -1.,
+        };
+        self.v.next_transition = Some(Transition::Slide(dir));
+        self.switch(r);
+    }
+    pub fn history_forward(&mut self) {
+        let Some(r) = self.v.forward.pop() else {
+            return;
+        };
+        self.v.past.push(self.route.clone());
+        let old = self.v.side_index;
+        let target = sidebar_index(&r);
+        if let Some(index) = target {
+            self.v.side_index = index;
+        }
+        let dir = match target {
+            Some(index) if index < old => -1.,
+            Some(index) if index > old => 1.,
+            _ => 1.,
+        };
+        self.v.next_transition = Some(Transition::Slide(dir));
+        self.switch(r);
+    }
+    pub fn open(&mut self, ctx: &mut Context, u: &str) {
+        if let Some(r) = Route::link(u) {
+            self.go(r)
+        } else if u == LOCAL {
+            self.go(Route::Files)
+        } else {
+            ctx.toast(Some(Icon::Info), "This link isn’t available in the catalog")
+        }
+    }
+    pub fn library(&self) -> &[LibraryItem] {
+        match self.pages.get(&Route::library()).map(AsRef::as_ref) {
+            Some(Page::Library(l)) => &l.items,
+            _ => &[],
+        }
+    }
+    pub fn saved(&self, u: &str) -> bool {
+        if let Some(value) = self.v.membership.get(u) {
+            return *value;
+        }
+        if u.starts_with("spotify:track:") {
+            self.likes.contains(u)
+        } else {
+            self.pages.iter().any(|(r, p)| {
+                matches!(r, Route::Library(_))
+                    && matches!(p.as_ref(),Page::Library(l) if l.items.iter().any(|i|i.uri==u))
+            })
+        }
+    }
+    pub fn check_saved(&mut self, u: &str) {
+        if self.v.membership.contains_key(u) || self.pending.is_some() {
+            return;
+        }
+        self.v.membership.insert(u.into(), self.saved(u));
+        let j = self.jobs.clone();
+        let rev = self.v.revision;
+        let u = u.to_string();
+        tokio::spawn(async move {
+            if let Ok(data) = actions::are_in_library(&j.api, std::slice::from_ref(&u)).await {
+                if let Some((_, saved)) = data.first() {
+                    j.send(Event::Saved(u, rev, *saved))
+                }
+            }
+        });
+    }
+    pub fn scan(&mut self) {
+        if !self.v.scanning {
+            self.v.scanning = true;
+            self.jobs.scan(self.prefs.local_folders.clone())
+        }
+    }
+    pub fn add_folder(&mut self, path: String) {
+        if self.v.scanning {
+            self.v.rescan = true
+        }
+        if !self
+            .prefs
+            .local_folders
+            .iter()
+            .any(|x| x.eq_ignore_ascii_case(&path))
+        {
+            self.prefs.local_folders.push(path);
+            self.save()
+        }
+        self.scan()
+    }
+    pub fn sync_discord(&mut self) {
+        if !self.extra.discord {
+            return;
+        }
+        let Some(p) = &self.presence else { return };
+        let a = &self.audio;
+        if let Some(t) = a.now_playing.as_ref().filter(|_| a.playing || a.paused) {
+            let stamp = if a.paused {
+                a.position_ms as i64
+            } else {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64
+                    - a.position_ms as i64
+            };
+            if self.v.last_presence.as_ref().is_some_and(|(u, paused, s)| {
+                *u == t.uri && *paused == a.paused && (s - stamp).abs() < 1100
+            }) {
+                return;
+            }
+            self.v.last_presence = Some((t.uri.clone(), a.paused, stamp));
+            let activity = discord::DiscordActivity::for_track(
+                &t.title,
+                &t.artist_names,
+                a.position_ms,
+                a.playing,
+                a.paused,
+            );
+            if a.paused {
+                p.set_paused(activity)
+            } else {
+                p.set(activity)
+            }
+        } else if self.v.last_presence.take().is_some() {
+            p.clear()
+        }
+    }
+    pub fn start(&mut self, label: &str, uri: &str, ts: &[Track], idx: usize) {
+        if ts.is_empty() {
+            return;
+        }
+        self.v.started = true;
+        self.v.pending_play = None;
+        self.v.restore = None;
+        self.player
+            .play_context(label.into(), uri.into(), ts.to_vec(), idx)
+    }
+    pub fn single(&mut self, t: &Track) {
+        self.v.started = true;
+        self.v.pending_play = None;
+        self.v.restore = None;
+        self.player.play_track(t.clone())
+    }
+    pub fn play_route(&mut self, ctx: &mut Context, r: Route) {
+        if self.audio.is_context_active(r.uri()) && self.audio.error.is_none() {
+            self.toggle();
+            return;
+        }
+        self.v.restore = None;
+        self.v.pending_play = Some(r.clone());
+        if self.errors.contains_key(&r) {
+            self.reload(r.clone())
+        } else {
+            self.ensure(&r)
+        }
+        self.resolve(ctx)
+    }
+    pub fn toggle(&mut self) {
+        if self.audio.now_playing.is_some() {
+            self.player.toggle_pause()
+        } else if let Some(p) = self.pages.get(&Route::item(LIKED)).cloned() {
+            if let Some((l, u, ts)) = p.playback() {
+                self.start(l, u, ts, 0)
+            }
+        }
+    }
+    fn resolve(&mut self, ctx: &mut Context) {
+        let restore = self.v.restore.is_some() && !self.v.started;
+        let Some(r) = self
+            .v
+            .pending_play
+            .clone()
+            .or_else(|| self.v.restore.clone())
+        else {
+            return;
+        };
+        if self.loading.contains_key(&r) {
+            return;
+        }
+        self.v.pending_play = None;
+        self.v.restore = None;
+        let p = self.pages.get(&r).cloned();
+        let ep = p.as_deref().and_then(|p| {
+            if let Page::Episode(e) = p {
+                Some(e.as_track())
+            } else {
+                None
+            }
+        });
+        let data = p.as_deref().and_then(Page::playback).or_else(|| {
+            ep.as_ref()
+                .map(|t| (t.title.as_str(), t.uri.as_str(), std::slice::from_ref(t)))
+        });
+        if restore {
+            if let Some((label, uri, ts)) = data {
+                if let Some(idx) = ts.iter().position(|t| t.uri == self.prefs.last_track_uri) {
+                    self.player.send(PlayerCommand::Restore {
+                        label: label.into(),
+                        uri: uri.into(),
+                        tracks: ts.to_vec(),
+                        index: idx,
+                        position_ms: self.prefs.last_position_ms.min(ts[idx].duration_ms),
+                        volume: self.prefs.volume,
+                    });
+                    return;
+                }
+            }
+            if let Some(other) = Route::link(&self.prefs.last_track_uri).filter(|k| *k != r) {
+                self.ensure(&other);
+                self.v.restore = Some(other)
+            }
+        } else if let Some((l, u, ts)) = data.filter(|x| !x.2.is_empty()) {
+            self.start(l, u, ts, 0)
+        } else {
+            ctx.toast(
+                Some(Icon::Info),
+                self.errors
+                    .get(&r)
+                    .copied()
+                    .unwrap_or("No audio available for this item"),
+            )
+        }
+    }
+    pub fn tick(&mut self, ctx: &mut Context) {
+        let next = self.player.snapshot();
+        self.track_transition(ctx, &next);
+        self.audio = next;
+        ctx.quality = if self.extra.eco {
+            Quality::Low
+        } else {
+            Quality::Reduced
+        };
+        ctx.theme.reduce_motion = self.extra.reduce;
+        for _ in 0..10 {
+            let Ok(evt) = self.rx.try_recv() else { break };
+            match evt {
+                Event::Outputs(list) => self.v.outputs = Some(list),
+                Event::Account(plan, market) => {
+                    self.v.plan = plan;
+                    self.v.market = market
+                }
+                Event::Saved(u, rev, value) => {
+                    if rev == self.v.revision {
+                        self.v.membership.insert(u, value);
+                    }
+                }
+                Event::Page(r, id, result) => {
+                    if self.loading.get(&r) != Some(&id) {
+                        continue;
+                    }
+                    self.loading.remove(&r);
+                    match result {
+                        Ok(p) => {
+                            if matches!(
+                                p.as_ref(),
+                                Page::Artist(_)
+                                    | Page::Album(_)
+                                    | Page::Show(..)
+                                    | Page::Episode(_)
+                            ) {
+                                self.check_saved(r.uri())
+                            }
+                            if let Page::List(l) = p.as_ref() {
+                                if l.owner != "You" && l.uri != LIKED {
+                                    self.check_saved(&l.uri)
+                                }
+                            }
+                            if let Page::Profile(user) = p.as_ref() {
+                                if self.jobs.user != user.username && !user.username.is_empty() {
+                                    self.jobs.user = user.username.clone();
+                                    self.reload(Route::library())
+                                }
+                            }
+                            if r.uri() == LIKED {
+                                if let Page::List(l) = p.as_ref() {
+                                    self.likes = l.tracks.iter().map(|t| t.uri.clone()).collect()
+                                }
+                            }
+                            if self.pages.len() > 48 {
+                                self.pages.retain(|k, _| {
+                                    *k == self.route
+                                        || *k == Route::Profile
+                                        || matches!(k, Route::Home(_) | Route::Library(_))
+                                        || k.uri() == LIKED
+                                        || Some(k) == self.v.restore.as_ref()
+                                        || Some(k) == self.v.pending_play.as_ref()
+                                });
+                            }
+                            if self.v.edit_when_ready.as_deref() == Some(r.uri()) && self.route == r
+                            {
+                                if let Page::List(l) = p.as_ref() {
+                                    if l.owner == "You" {
+                                        self.popup(
+                                            ctx,
+                                            menus::Menu::Edit {
+                                                uri: l.uri.clone(),
+                                                name: l.title.clone(),
+                                                desc: l.description.clone(),
+                                                folder: false,
+                                            },
+                                        );
+                                    }
+                                }
+                                self.v.edit_when_ready = None;
+                            }
+                            if r == self.route && !self.pages.contains_key(&r) {
+                                self.v.entered = ctx.time;
+                                self.v.loading_done = Some(ctx.time)
+                            }
+                            self.pages.insert(r, p);
+                        }
+                        Err(e) => {
+                            if self.pages.contains_key(&r) {
+                                ctx.toast(
+                                    Some(Icon::Warning),
+                                    "Couldn’t refresh. Showing the previous result.",
+                                )
+                            }
+                            self.errors.insert(r, e);
+                        }
+                    }
+                }
+                Event::Art(u, img) => self.art.insert(ctx, u, img),
+                Event::Canvas(u, info) => {
+                    if self.movie.uri == u {
+                        self.movie.meta_task = None;
+                        let has = info.is_some();
+                        self.movie.info = info;
+                        self.movie.available = Some(has);
+                    }
+                }
+                Event::Movie(u, frames) => {
+                    if self.movie.uri == u {
+                        let ok = !frames.is_empty();
+                        self.movie.frames = frames;
+                        self.movie.available = Some(ok);
+                        self.movie.task = None;
+                        self.movie.start = ctx.time;
+                    }
+                }
+                Event::History(searches, played) => {
+                    if let Some(s) = searches {
+                        self.v.history_searches = s;
+                    }
+                    if let Some(p) = played {
+                        self.v.history_played = p;
+                    }
+                    self.v.history_loading = false;
+                    self.v.history_at = ctx.time;
+                }
+                Event::Changed(result) => self.finish_change(ctx, result),
+                Event::Picked(Some(path)) => self.add_folder(path),
+                Event::Picked(None) => (),
+                Event::Scanned(ok) => {
+                    self.v.scanning = false;
+                    if std::mem::take(&mut self.v.rescan) {
+                        self.scan()
+                    } else if ok {
+                        self.reload(Route::Files);
+                        ctx.toast(Some(Icon::Check), "Local files updated")
+                    } else {
+                        ctx.toast(
+                            Some(Icon::Warning),
+                            "Scan failed. Check your music folders.",
+                        )
+                    }
+                }
+                Event::Cache(b) => {
+                    self.v.cache_bytes = b;
+                    if b.is_none() {
+                        ctx.toast(Some(Icon::Warning), "Couldn’t access the audio cache")
+                    }
+                }
+                Event::ArtistYear(uri, year) => {
+                    self.v.artist_years.insert(uri, year);
+                }
+            }
+        }
+        if self.audio.playing || self.audio.audio_loading {
+            if let Some(t) = self.audio.now_playing.clone() {
+                if self.v.last_history_uri.as_deref() != Some(t.uri.as_str())
+                    && !local_files::is_local_uri(&t.uri)
+                {
+                    self.v.last_history_uri = Some(t.uri.clone());
+                    let kind = if t.uri.starts_with("spotify:episode:") {
+                        EntityKind::Other
+                    } else {
+                        EntityKind::Track
+                    };
+                    self.remember_history(
+                        RecentItem {
+                            uri: t.uri,
+                            kind,
+                            title: t.title,
+                            subtitle: t.artist_names,
+                            art: t.art,
+                            color: t.color,
+                            added_at: String::new(),
+                        },
+                        false,
+                    );
+                }
+            }
+        }
+        self.sync_canvas(ctx);
+        self.resolve(ctx);
+        if self.audio.error_serial != self.v.error_serial {
+            self.v.error_serial = self.audio.error_serial;
+            ctx.toast(
+                Some(Icon::Warning),
+                friendly(self.audio.error.as_deref().unwrap_or_default()),
+            );
+        }
+        if self.audio.finished_serial != self.v.finished {
+            self.v.finished = self.audio.finished_serial;
+            self.v.seek = None
+        }
+        self.sync_discord();
+        if ctx.time > 0.5 {
+            self.v.snapshot_ready = true
+        }
+        if ctx.time - self.v.saved_at > 6. && self.audio.is_playing() {
+            self.save();
+            self.v.saved_at = ctx.time
+        }
+        let busy = self.movie.busy()
+            || !self.loading.is_empty()
+            || self.pending.is_some()
+            || !self.art.idle()
+            || self.v.pending_play.is_some()
+            || self.v.history_loading
+            || self.audio.audio_loading;
+        let delay = if !ctx.input.keys.is_empty() || ctx.input.released {
+            20
+        } else if busy {
+            35
+        } else if self.audio.is_playing() {
+            125
+        } else {
+            420
+        };
+        ctx.request_repaint_after(Duration::from_millis(delay))
+    }
+    fn sync_canvas(&mut self, ctx: &mut Context) {
+        let uri = self
+            .audio
+            .now_playing
+            .as_ref()
+            .map(|t| t.uri.clone())
+            .unwrap_or_default();
+        if uri != self.movie.uri {
+            self.movie.clear(ctx);
+            if !uri.is_empty() {
+                self.movie.uri = uri.clone();
+                if uri.starts_with("spotify:track:") {
+                    self.movie.available = None;
+                    self.movie.meta_task = Some(self.jobs.canvas_meta(uri));
+                } else {
+                    self.movie.available = Some(false);
+                }
+            }
+        }
+        if self.extra.canvas
+            && self.movie.available == Some(true)
+            && self.movie.frames.is_empty()
+            && self.movie.task.is_none()
+        {
+            if let Some(info) = self.movie.info.clone() {
+                let uri = self.movie.uri.clone();
+                self.movie.task = Some(self.jobs.movie(uri, info));
+            }
+        }
+    }
+    pub fn windows(&mut self, win: Option<&Window>) {
+        let Some(w) = win else { return };
+        if self.extra.no_keys {
+            self.media = None;
+            self.v.media_tried = false
+        } else if !self.v.media_tried {
+            self.v.media_tried = true;
+            self.media = media::Media::start(w, &self.player)
+        }
+        if let Some(m) = &mut self.media {
+            self.v.media_error = m.sync(&self.audio).is_err()
+        }
+        if self.v.fullscreen != w.fullscreen().is_some() {
+            chrome::native_frame(w, !self.v.fullscreen);
+            w.set_fullscreen(self.v.fullscreen.then_some(Fullscreen::Borderless(None)))
+        }
+    }
+}
