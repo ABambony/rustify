@@ -61,13 +61,13 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
 - Basic/Pro equalizer (6/12 bands), presets, auto preamp, limiter, spectrum, and effects: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
 - Lyrics, Canvas (Windows), and Discord Rich Presence with a built-in application;
 - system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
-- [Spotify Connect receiver (beta)](#spotify-connect-beta) in source builds from `main`;
+- [Spotify Connect receiver (beta)](#spotify-connect-beta) for playback control from your phone;
 - GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
 - Windows: `Rustify.exe` with icon and version metadata; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
 
 ## Spotify Connect (beta)
 
-This feature is available in builds from `main`. The **v0.1.1 release** predates it.
+Starting with Rustify 0.1.2, you can control desktop playback from the Spotify app on your phone.
 
 1. Sign in to Rustify and the Spotify mobile app with the same account.
 2. Check **Settings → Playback → Spotify Connect (beta)** in Rustify.
@@ -118,7 +118,7 @@ Updates and discussion: [Telegram — @rustify_official](https://t.me/rustify_of
 
 ## Data and privacy
 
-Spotify Connect is enabled by default in source builds. It registers this installation with Spotify and shares playback state, including the current Spotify track, position, volume, and upcoming tracks. Local files are excluded. You can turn it off in **Settings → Playback**.
+Spotify Connect is enabled by default. It registers this installation with Spotify and shares playback state, including the current Spotify track, position, volume, and upcoming tracks. Local files are excluded. You can turn it off in **Settings → Playback**.
 
 Rustify keeps a local `connect.log` in its data directory for troubleshooting. It records timestamps, connection and playback events, status codes, and retry delays. It resets at 64 KiB and excludes tokens, device IDs, and track details.
 

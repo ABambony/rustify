@@ -1,43 +1,27 @@
-# Rustify 0.1.1
+# Rustify 0.1.2
 
-A micro update adding system media controls, the GitHub Releases auto-updater, and additional equalizer effects.
+Control Rustify from the Spotify app on your phone with **Spotify Connect (beta)**. Sign in to both apps with the same account, open the device picker in Spotify, and select **Rustify**.
 
-## New in 0.1.1
+## What you can do
 
-- **Linux: MPRIS2** — `org.mpris.MediaPlayer2.rustify` (`/org/mpris/MediaPlayer2`).
-  Keyboard media keys and headphone buttons work (Play/Pause, Next/Previous,
-  Stop, Seek/SetPosition), and desktop widgets/panels show playback status,
-  track metadata, position, Shuffle, and LoopStatus.
-- **macOS: Now Playing** — `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`.
-  Media keys and AirPods/headphone controls drive playback, and the track with
-  progress appears in Control Center and on the Lock Screen.
-- Windows already used SMTC; the Settings option is now labelled **Media keys**
-  with a **Media session ready** status on all platforms.
-- **GitHub Releases auto-update**: the app checks the latest release on startup and shows an iOS-style **Update Now / Not Now** sheet. After Update Now, the asset is downloaded with progress (pause/cancel supported), verified against `SHA256SUMS.txt`, installed, and the app restarts.
-  - Windows: replaces `Rustify.exe` with a backup copy.
-  - Linux: updates AppImage or raw binary; for distro packages, installs a user-level binary in `~/.local/share/rustify/updates` plus a `.desktop` entry.
-  - macOS: unpacks the new `Rustify.app` and swaps it through a helper script that relaunches the app.
-- **Equalizer effects**: Underwater (static muffled low-pass), Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb.
-- Faster track start and prefetch (shared SpClient caches, persistent prefetch worker).
-- CI now builds Windows, Linux, and macOS and publishes every asset plus `SHA256SUMS.txt` to GitHub Releases; the macOS DMG is built as HFS+ for reliable `hdiutil` packaging on current runners.
+- See the current track and playback position on your phone.
+- Play, pause, skip, seek, adjust the volume, or choose another track, album, or playlist.
+- Transfer playback between devices. Rustify remembers the paused track and position across brief reconnects and checks whether another device has taken over.
 
-## Builds
+Connect is enabled by default. You can check its status or turn it off in **Settings → Playback → Spotify Connect (beta)**. Rustify shares Spotify playback and queue information with Spotify. Local files stay private. This beta only receives commands; Jam and local network pairing are unavailable.
 
-- Windows x64: `Rustify-0.1.1-windows-x86_64.exe`.
-- macOS universal: `Rustify-0.1.1-macos-universal.dmg` / `.zip` (macOS 12+). Ad-hoc signed: on first launch right-click → Open, or run `xattr -dr com.apple.quarantine /Applications/Rustify.app`.
-- Linux x86_64 (built on Ubuntu 24.04, **glibc ≥ 2.39**):
-  - `rustify_0.1.1_amd64.deb` — `sudo apt install ./rustify_0.1.1_amd64.deb`
-  - `rustify-0.1.1-1.x86_64.rpm` — `sudo dnf install ./rustify-0.1.1-1.x86_64.rpm`
-  - `rustify-0.1.1-1-x86_64.pkg.tar.zst` — `sudo pacman -U ./rustify-0.1.1-1-x86_64.pkg.tar.zst`
-  - `Rustify-0.1.1-x86_64.AppImage`
-  - `rustify-0.1.1-linux-x86_64.tar.gz`
-  - `Rustify-0.1.1-linux-x86_64` — raw binary for the in-app updater.
-- `SHA256SUMS.txt` — checksums for all files.
+## Updating from 0.1.1
 
-## Limitations
+Restart Rustify and choose **Update Now** when prompted, or open **Settings → Check for updates**. Rustify verifies the download against `SHA256SUMS.txt` before installing it.
 
-- Widevine / MP4 video tracks are not supported;
-- Canvas video is currently Windows-only;
-- audiobooks on a free account may require Premium.
+## Downloads
 
-Code: https://github.com/Davidonchik/rustify (MIT; PlayPlay clean-room resources — CC BY-NC-SA 4.0).
+| Platform | Files |
+| --- | --- |
+| Windows x64 | `Rustify-0.1.2-windows-x86_64.exe` |
+| macOS 12+ (Apple Silicon and Intel) | `Rustify-0.1.2-macos-universal.dmg` or `.zip` |
+| Linux x86_64 (glibc 2.39+) | `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, `.tar.gz`, or the standalone binary |
+
+The macOS app is ad-hoc signed. See the [macOS guide](https://github.com/Davidonchik/rustify/blob/v0.1.2/MACOS.md#running-on-a-mac) for first-launch instructions.
+
+[Full changelog](https://github.com/Davidonchik/rustify/compare/v0.1.1...v0.1.2) · [License and third-party resources](https://github.com/Davidonchik/rustify/tree/v0.1.2#license-and-third-party-resources)

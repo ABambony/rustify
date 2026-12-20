@@ -17,7 +17,7 @@ Release with all ready-to-download files and `SHA256SUMS.txt`.
    cd projects/rustify
    git init
    git add .
-   git commit -m "Rustify 0.1.1"
+   git commit -m "Rustify 0.1.2"
    git branch -M main
    git remote add origin git@github.com:<user>/<repo>.git
    git push -u origin main
@@ -25,7 +25,7 @@ Release with all ready-to-download files and `SHA256SUMS.txt`.
 
 2. Start the build:
    - manually: **Actions → Release → Run workflow**; or
-   - push a version tag: `git tag v0.1.1 && git push origin v0.1.1`.
+   - push a version tag matching `Cargo.toml`, for example `git tag v0.1.2 && git push origin v0.1.2`.
 
 3. Once finished, open **Releases** to find:
    - `Rustify-<version>-macos-universal.dmg` and `.zip` (universal: Apple Silicon + Intel);
