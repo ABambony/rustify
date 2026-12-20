@@ -101,7 +101,8 @@ pub(super) struct Publisher {
     dirty: bool,
     activating: bool,
     pub yielding: bool,
-    pub revision: i64,
+    revision: i64,
+    needs_state_updates: bool,
 }
 
 impl Publisher {
@@ -114,6 +115,7 @@ impl Publisher {
             activating: false,
             yielding: false,
             revision: 0,
+            needs_state_updates: false,
         }
     }
 
@@ -128,14 +130,28 @@ impl Publisher {
         self.activating = true;
     }
 
-    // A transfer away can race with the final local audio callback. Don't reclaim
-    // playback until the engine has actually acknowledged the pause.
-    pub fn relinquish(&mut self, cluster: &Cluster) -> bool {
+    // Keep ownership across transport failures only. Registration is always
+    // passive so we can see if someone else took over while we were offline.
+    pub fn registered(&mut self, cluster: &Cluster) -> bool {
+        self.request.last_command_sent_by_device_id.clear();
+        self.request.last_command_message_id = 0;
+        self.revision = i64::MIN;
+        self.dirty = self.request.is_active;
+        self.observe(cluster)
+    }
+
+    pub fn observe(&mut self, cluster: &Cluster) -> bool {
         if cluster.changed_timestamp_ms <= self.revision {
             return false;
         }
         self.revision = cluster.changed_timestamp_ms;
+        if cluster.needs_state_updates && !self.needs_state_updates && self.request.is_active {
+            self.dirty = true;
+        }
+        self.needs_state_updates = cluster.needs_state_updates;
         if self.request.is_active
+            && !self.activating
+            && !self.yielding
             && !cluster.active_device_id.is_empty()
             && cluster.active_device_id != self.request.device.device_info.device_id
         {
@@ -178,7 +194,7 @@ impl Publisher {
             || old.playing != s.playing
             || old.audio_loading != s.audio_loading
             || s.position_ms.abs_diff(expected) > 800
-            || (s.playing && elapsed > 30000);
+            || (s.is_playing() && elapsed > 30000);
         if !self.dirty
             && was_active == is_active
             && !(is_active && changed)
@@ -299,9 +315,9 @@ mod tests {
         assert!(state.update(Arc::new(s.clone())));
         let mut cluster = Cluster::new();
         cluster.active_device_id = "other".into();
-        assert!(!state.relinquish(&cluster));
+        assert!(!state.observe(&cluster));
         cluster.changed_timestamp_ms = 1;
-        assert!(state.relinquish(&cluster));
+        assert!(state.observe(&cluster));
         assert!(!state.update(Arc::new(s.clone())));
         s.playing = false;
         s.paused = true;
@@ -309,6 +325,52 @@ mod tests {
         assert!(!state.request.is_active);
         assert!(state.request.device.transfer_data.is_empty());
         assert!(!state.update(Arc::new(s)));
+    }
+
+    #[test]
+    fn pause_survives_reconnect_but_not_handoff() {
+        let mut s = PlayerState {
+            now_playing: Some(Track {
+                uri: "spotify:track:3zOYmiNOuyDL0ClxJcEJ0T".into(),
+                ..Default::default()
+            }),
+            paused: true,
+            position_ms: 12345,
+            ..Default::default()
+        };
+        let mut state = Publisher::new("desk", Arc::new(s.clone()));
+        let mut cluster = Cluster::new();
+        assert!(!state.registered(&cluster));
+        assert!(!state.update(Arc::new(s.clone()))); // Cold start
+        s.playing = true;
+        s.paused = false;
+        assert!(state.update(Arc::new(s.clone())));
+        let playback_id = state.request.device.player_state.playback_id.clone();
+        s.playing = false;
+        s.paused = true;
+        assert!(state.update(Arc::new(s.clone())));
+        assert!(state.request.is_active);
+        assert!(!state.registered(&cluster));
+        assert!(state.update(Arc::new(s.clone())));
+        let p = &state.request.device.player_state;
+        assert!(state.request.is_active && p.is_paused && p.is_playing);
+        assert_eq!(p.position_as_of_timestamp, 12345);
+        assert_eq!(p.playback_id, playback_id);
+        assert!(!state.update(Arc::new(s.clone())));
+        cluster.changed_timestamp_ms = 1;
+        cluster.needs_state_updates = true;
+        assert!(!state.observe(&cluster));
+        assert!(state.update(Arc::new(s.clone())));
+        cluster.changed_timestamp_ms += 1;
+        assert!(!state.observe(&cluster));
+        assert!(!state.update(Arc::new(s.clone())));
+        cluster.active_device_id = "phone".into();
+        assert!(state.registered(&cluster));
+        assert!(state.update(Arc::new(s.clone())));
+        assert!(!state.request.is_active);
+        assert!(!state.registered(&Cluster::new()));
+        assert!(!state.update(Arc::new(s)));
+        assert!(!state.request.is_active);
     }
 
     #[test]

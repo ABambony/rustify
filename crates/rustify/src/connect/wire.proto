@@ -11,6 +11,7 @@ message Cluster {
   map<string, DeviceInfo> device = 4;
   bytes transfer_data = 5;
   int64 server_timestamp_ms = 9;
+  bool needs_state_updates = 10;
 }
 message PutStateRequest {
   Device device = 2;
@@ -47,6 +48,7 @@ message DeviceInfo {
   DeviceType device_type = 7;
   string spirc_version = 9;
   string device_id = 10;
+  bool is_offline = 21;
 }
 message Capabilities {
   bool can_be_player = 2;

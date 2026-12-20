@@ -27,6 +27,25 @@ fn timestamp() -> u64 {
         .as_millis() as u64
 }
 
+// Only static labels and numbers. Transport errors may contain the access token.
+fn diagnostic(event: &'static str, detail: u64) {
+    use std::io::Write;
+    if cfg!(test) {
+        return;
+    }
+    let path = user_data::data_dir().join("connect.log");
+    let reset = path.metadata().is_ok_and(|m| m.len() >= 64 * 1024);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(reset)
+        .append(!reset)
+        .open(path)
+    {
+        let _ = writeln!(file, "{} {event} {detail}", timestamp());
+    }
+}
+
 fn device(id: &str, volume: f32) -> DeviceInfo {
     DeviceInfo {
         name: "Rustify".into(),
@@ -84,6 +103,14 @@ async fn receive(socket: &mut Socket) -> Result<Value> {
             }
             Some(Ok(Frame::Ping(_))) => socket.flush().await.map_err(|_| "Disconnected")?,
             Some(Ok(Frame::Pong(_))) => return Ok(json!({"type":"pong"})),
+            Some(Ok(Frame::Close(frame))) => {
+                diagnostic(
+                    "Dealer close code",
+                    frame.map_or(0, |f| u16::from(f.code) as u64),
+                );
+                return Err("Dealer closed connection");
+            }
+            Some(Ok(_)) => continue,
             _ => return Err("Disconnected"),
         }
     }
@@ -113,6 +140,7 @@ impl Link {
             .ok_or("Missing connection ID")?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("Rustify/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -139,7 +167,16 @@ impl Link {
             .body(body)
             .send()
             .await
-            .map_err(|_| "Connect unavailable")?;
+            .map_err(|e| {
+                if e.is_timeout() {
+                    "State request timed out"
+                } else {
+                    "Connect unavailable"
+                }
+            })?;
+        if !resp.status().is_success() {
+            diagnostic("Connect HTTP", resp.status().as_u16() as u64);
+        }
         match resp.status().as_u16() {
             200..=299 => resp
                 .bytes()
@@ -160,6 +197,17 @@ impl Link {
         let body = state.write_to_bytes().map_err(|_| "Invalid state")?;
         let data = self
             .request(reqwest::Method::PUT, &format!("devices/{}", self.id), body)
+            .await?;
+        Cluster::parse_from_bytes(&data).map_err(|_| "Invalid cluster")
+    }
+
+    async fn cluster(&self) -> Result<Cluster> {
+        let data = self
+            .request(
+                reqwest::Method::GET,
+                &format!("cluster?device_id={}", self.id),
+                vec![],
+            )
             .await?;
         Cluster::parse_from_bytes(&data).map_err(|_| "Invalid cluster")
     }
@@ -202,40 +250,45 @@ impl Receiver {
         let (enabled, mut flag) = watch::channel(on);
         let (tx, status) = watch::channel("Connecting…");
         tokio::spawn(async move {
-            let mut delay = 2;
             while flag.wait_for(|v| *v).await.is_ok() && flag.has_changed().is_ok() {
-                tx.send_replace("Connecting…");
-                let opened = tokio::select! {
-                    biased;
-                    _ = flag.changed() => continue,
-                    r = timeout(Duration::from_secs(15), Link::open(&session, &id)) => r.unwrap_or(Err("Connection timed out")),
-                };
-                let err = match opened {
-                    Err(e) => e,
-                    Ok(mut link) => {
-                        let start = Instant::now();
-                        let result = tokio::select! {
-                            biased;
-                            _ = flag.changed() => None,
-                            r = link.listen(&jobs, &player, &tx) => Some(r),
-                        };
-                        let Some(result) = result else {
-                            let _ = timeout(Duration::from_secs(3), link.close()).await;
-                            continue;
-                        };
-                        if start.elapsed().as_secs() > 60 {
-                            delay = 2;
+                let mut delay = 1;
+                let mut state = state::Publisher::new(&id, player.snapshot());
+                loop {
+                    tx.send_replace("Connecting…");
+                    let opened = tokio::select! {
+                        biased;
+                        _ = flag.changed() => break,
+                        r = timeout(Duration::from_secs(15), Link::open(&session, &id)) => r.unwrap_or(Err("Connection timed out")),
+                    };
+                    let err = match opened {
+                        Err(e) => e,
+                        Ok(mut link) => {
+                            let start = Instant::now();
+                            let result = tokio::select! {
+                                biased;
+                                _ = flag.changed() => None,
+                                r = link.listen(&jobs, &player, &tx, &mut state) => Some(r),
+                            };
+                            let Some(result) = result else {
+                                diagnostic("Disabled", 0);
+                                let _ = timeout(Duration::from_secs(3), link.close()).await;
+                                break;
+                            };
+                            if start.elapsed().as_secs() > 30 {
+                                delay = 1;
+                            }
+                            result.err().unwrap_or("Disconnected")
                         }
-                        result.err().unwrap_or("Disconnected")
+                    };
+                    tx.send_replace(err);
+                    if matches!(err, "Rate limited" | "Connect access denied") {
+                        delay = 120;
                     }
-                };
-                tx.send_replace(err);
-                if matches!(err, "Rate limited" | "Connect access denied") {
-                    delay = 120;
-                }
-                tokio::select! {
-                    _ = flag.changed() => delay = 2,
-                    _ = tokio::time::sleep(Duration::from_secs(delay)) => delay = (delay * 2).min(120),
+                    diagnostic(err, delay);
+                    tokio::select! {
+                        _ = flag.changed() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(delay)) => delay = (delay * 2).min(15),
+                    }
                 }
             }
         });
@@ -274,46 +327,87 @@ impl Link {
         jobs: &Jobs,
         player: &Player,
         status: &watch::Sender<&'static str>,
+        state: &mut state::Publisher,
     ) -> Result<()> {
-        let mut state = state::Publisher::new(&self.id, player.snapshot());
-        let cluster = self.put(&state.request).await?;
-        if !cluster.device.contains_key(&self.id) {
+        let cluster = self
+            .put(&initial(&self.id, player.snapshot().volume))
+            .await?;
+        if cluster.device.get(&self.id).is_none_or(|d| d.is_offline) {
             return Err("Device registration failed");
         }
-        state.revision = cluster.changed_timestamp_ms;
+        diagnostic("Registered", 0);
+        if state.registered(&cluster) {
+            diagnostic("Handoff during reconnect", 0);
+            player.send(PlayerCommand::SetPaused(true));
+        }
         status.send_replace("Ready · Select Rustify in Spotify on your phone");
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
-        heartbeat.tick().await;
-        let mut pong = true;
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_check = Instant::now();
+        let mut ping = None::<Instant>;
+        let mut last_state = None;
         let mut last_key = String::new();
         loop {
             let v = tokio::select! {
                 _ = heartbeat.tick() => {
-                    if !pong { return Err("Connection timed out"); }
+                    if ping.is_some() { return Err("Dealer heartbeat timed out"); }
                     self.send(json!({"type":"ping"})).await?;
-                    pong = false;
+                    ping = Some(Instant::now());
                     continue;
                 }
                 _ = tick.tick() => {
+                    if ping.is_some_and(|p| p.elapsed() > Duration::from_secs(10)) {
+                        return Err("Dealer heartbeat timed out");
+                    }
                     if state.update(player.snapshot()) {
                         if state.request.put_state_reason.enum_value_or_default() == PutStateReason::BECAME_INACTIVE {
                             self.request(reqwest::Method::PUT, &format!("devices/{}/inactive?notify=false",self.id), vec![]).await?;
                         } else {
                             let cluster = self.put(&state.request).await?;
-                            state.revision = state.revision.max(cluster.changed_timestamp_ms);
+                            if state.observe(&cluster) {
+                                diagnostic("Handoff after state update", 0);
+                                player.send(PlayerCommand::SetPaused(true));
+                            }
+                        }
+                        last_check = Instant::now();
+                        let current = (state.request.is_active, state.request.device.player_state.is_paused);
+                        if last_state != Some(current) {
+                            diagnostic(match current {
+                                (false, _) => "Inactive",
+                                (true, true) => "Paused",
+                                (true, false) => "Playing",
+                            }, 0);
+                            last_state = Some(current);
                         }
                         status.send_replace(if state.request.is_active {
                             "Connected · Control Rustify from Spotify"
                         } else { "Ready · Select Rustify in Spotify on your phone" });
+                    } else if state.request.is_active && state.request.device.player_state.is_paused
+                        && last_check.elapsed() >= Duration::from_secs(60) {
+                        last_check = Instant::now();
+                        let cluster = match self.cluster().await {
+                            Ok(c) => c,
+                            Err(e) => {
+                                diagnostic(e, 0);
+                                continue;
+                            }
+                        };
+                        if state.observe(&cluster) {
+                            diagnostic("Handoff on pause", 0);
+                            player.send(PlayerCommand::SetPaused(true));
+                        }
+                        if cluster.device.get(&self.id).is_none_or(|d| d.is_offline) {
+                            return Err("Device missing on pause");
+                        }
                     }
                     continue;
                 }
                 r = receive(&mut self.socket) => r?,
             };
             match v["type"].as_str() {
-                Some("pong") => pong = true,
+                Some("pong") => ping = None,
                 Some("ping") => self.send(json!({"type":"pong"})).await?,
                 Some("message") => {
                     let Some(uri) = v["uri"]
@@ -327,7 +421,8 @@ impl Link {
                     };
                     if uri == "cluster" {
                         if let Ok(update) = ClusterUpdate::parse_from_bytes(&bytes) {
-                            if state.relinquish(&update.cluster) {
+                            if state.observe(&update.cluster) {
+                                diagnostic("Handoff to another device", 0);
                                 player.send(PlayerCommand::SetPaused(true));
                             }
                         }
@@ -421,6 +516,8 @@ mod tests {
             limit: Arc::new(tokio::sync::Semaphore::new(1)),
         };
         let (tx, mut status) = watch::channel("");
+        let (interrupt, disconnect) = tokio::sync::oneshot::channel();
+        let (reopened, ready) = tokio::sync::oneshot::channel();
         let scenario = async {
             let cluster = phone.put(&initial(&controller, 0.)).await?;
             if !cluster.active_device_id.is_empty() {
@@ -458,6 +555,20 @@ mod tests {
             let cluster = phone.put(&initial(&controller, 0.)).await?;
             if cluster.active_device_id != id || cluster.player_state.track.uri != uri {
                 return Err("Controller did not see track");
+            }
+            interrupt.send(()).map_err(|_| "Receiver stopped")?;
+            ready.await.map_err(|_| "Reconnect failed")?;
+            let _ = status
+                .wait_for(|s| s.starts_with("Connected"))
+                .await
+                .map_err(|_| "No reconnect")?;
+            let restored = phone.cluster().await?;
+            if restored.active_device_id != id
+                || !restored.player_state.is_paused
+                || restored.player_state.position_as_of_timestamp != 5000
+                || restored.player_state.playback_id != cluster.player_state.playback_id
+            {
+                return Err("Paused playback lost on reconnect");
             }
             let seek = json!({"endpoint":"seek_to","value":12345,"position":12345});
             let resp = send(seek).send().await.map_err(|_| "Seek request failed")?;
@@ -541,11 +652,36 @@ mod tests {
             if (player.snapshot().volume * 65535. - 1024.).abs() > 1. {
                 return Err("Incorrect player volume");
             }
+            // Stay paused through four Dealer heartbeats and the registration check.
+            tokio::time::sleep(Duration::from_secs(65)).await;
+            let check = Link::open(&session, &Uuid::new_v4().simple().to_string())
+                .await?
+                .cluster()
+                .await?;
+            if check.active_device_id != id
+                || !check.player_state.is_paused
+                || check.device.get(&id).is_none_or(|d| d.is_offline)
+                || check.player_state.position_as_of_timestamp.abs_diff(27000) > 2000
+            {
+                return Err("Paused receiver disappeared");
+            }
             Ok(())
         };
+        let mut state = state::Publisher::new(&id, player.snapshot());
+        let receiver = async {
+            tokio::select! {
+                r = target.listen(&jobs,&player,&tx,&mut state) => return r,
+                _ = disconnect => {}
+            }
+            target.close().await?;
+            target = Link::open(&session, &id).await?;
+            tx.send_replace("Connecting…");
+            let _ = reopened.send(());
+            target.listen(&jobs, &player, &tx, &mut state).await
+        };
         let outcome = tokio::select! {
-            r = target.listen(&jobs,&player,&tx) => r,
-            r = timeout(Duration::from_secs(35), scenario) => r.unwrap_or(Err("Timed out")),
+            r = receiver => r,
+            r = timeout(Duration::from_secs(100), scenario) => r.unwrap_or(Err("Timed out")),
         };
         player.stop();
         let _ = tokio::join!(target.close(), phone.close());
@@ -587,16 +723,23 @@ mod tests {
             .map_err(|_| "session unavailable")
             .unwrap();
         let id = Uuid::new_v4().simple().to_string();
-        let mut link = Link::open(&s, &id).await.unwrap();
-        let cluster = link.put(&initial(&id, 0.)).await;
-        link.close().await.unwrap();
-        let cluster = cluster.unwrap();
+        let link = Link::open(&s, &id).await.unwrap();
+        let cluster = link.cluster().await.unwrap();
+        eprintln!(
+            "desktop active={}, paused={}, other active={}",
+            cluster.active_device_id == prefs.connect_id,
+            cluster.player_state.is_paused,
+            !cluster.active_device_id.is_empty() && cluster.active_device_id != prefs.connect_id
+        );
         let desktop = cluster
             .device
             .get(&prefs.connect_id)
             .expect("desktop missing from cluster");
         assert!(
-            desktop.can_play && desktop.name == "Rustify" && desktop.capabilities.is_controllable
+            !desktop.is_offline
+                && desktop.can_play
+                && desktop.name == "Rustify"
+                && desktop.capabilities.is_controllable
         );
     }
 }

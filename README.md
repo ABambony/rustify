@@ -120,6 +120,8 @@ Updates and discussion: [Telegram — @rustify_official](https://t.me/rustify_of
 
 Spotify Connect is enabled by default in source builds. It registers this installation with Spotify and shares playback state, including the current Spotify track, position, volume, and upcoming tracks. Local files are excluded. You can turn it off in **Settings → Playback**.
 
+Rustify keeps a local `connect.log` in its data directory for troubleshooting. It records timestamps, connection and playback events, status codes, and retry delays. It resets at 64 KiB and excludes tokens, device IDs, and track details.
+
 Tokens and settings are stored locally:
 
 - Windows: `%LOCALAPPDATA%\rustify`
