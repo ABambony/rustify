@@ -1,8 +1,50 @@
-# Rustify
+<p align="center">
+  <img src="assets/rustify_logo.png" width="104" alt="Rustify logo">
+</p>
 
-An independent native Spotify client written in Rust, with its own playback engine and a Liquid Glass interface built on `rust-glass`.
+<h1 align="center">Rustify</h1>
+
+<p align="center">
+  <strong>An independent native Spotify client written in Rust — its own playback engine, catalog, and Liquid Glass UI.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Davidonchik/rustify/releases/latest"><img src="https://img.shields.io/github/v/release/Davidonchik/rustify?style=flat-square&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-5A67D8?style=flat-square" alt="Platforms: Windows, Linux, macOS">
+  <img src="https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2021">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Davidonchik/rustify?style=flat-square" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Davidonchik/rustify/releases/latest"><strong>Download latest release</strong></a>
+  &nbsp;·&nbsp;
+  <a href="LINUX.md">Linux notes</a>
+  &nbsp;·&nbsp;
+  <a href="MACOS.md">macOS notes</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/home.png" alt="Rustify home screen" width="100%">
+</p>
 
 Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, and audio processing are implemented in this project; the app does not require the official Spotify client to be installed.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/don-toliver.png" alt="Artist page — Don Toliver">
+      <br>
+      <sub><b>Artist pages</b> — top tracks, albums, singles, bio and verified badges</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/equalizer.png" alt="Equalizer — 6-band Basic mode with Underwater effect">
+      <br>
+      <sub><b>Equalizer &amp; effects</b> — 6/12 bands, presets, auto preamp, limiter, spectrum and effects</sub>
+    </td>
+  </tr>
+</table>
 
 ## Features
 
@@ -15,6 +57,18 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
 - system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
 - GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
 - Windows: `Rustify.exe` with icon and version metadata; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
+
+## Download
+
+Prebuilt binaries are attached to every [GitHub Release](https://github.com/Davidonchik/rustify/releases/latest):
+
+| Platform | Assets |
+| --- | --- |
+| Windows x64 | `Rustify-<version>-windows-x86_64.exe` |
+| macOS universal (macOS 12+) | `Rustify-<version>-macos-universal.dmg` / `.zip` |
+| Linux x86_64 (glibc ≥ 2.39) | `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, `.tar.gz`, raw binary for auto-updates |
+
+Every release includes `SHA256SUMS.txt` with checksums for all files.
 
 ## Platforms
 
