@@ -13,10 +13,13 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-5A67D8?style=flat-square" alt="Platforms: Windows, Linux, macOS">
   <img src="https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2021">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Davidonchik/rustify?style=flat-square" alt="MIT license"></a>
+  <a href="https://buymeacoffee.com/Davidonchik"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=flat-square&amp;logo=buymeacoffee&amp;logoColor=black" alt="Buy Me a Coffee"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Davidonchik/rustify/releases/latest"><strong>Download latest release</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://buymeacoffee.com/Davidonchik"><strong>Buy me a coffee</strong></a>
   &nbsp;·&nbsp;
   <a href="LINUX.md">Linux notes</a>
   &nbsp;·&nbsp;
@@ -90,6 +93,10 @@ You need Rust (edition 2021) and the system audio/graphics libraries:
 cargo build --release --workspace
 cargo test --offline --workspace
 ```
+
+## Support
+
+Rustify is a free, independent project. If you find it useful, you can support development on [Buy Me a Coffee](https://buymeacoffee.com/Davidonchik).
 
 ## Data and privacy
 
