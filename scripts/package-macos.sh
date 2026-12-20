@@ -74,7 +74,7 @@ rm -f "$DMG" "$ZIP"
 mkdir -p "$OUT/dmg-stage"
 cp -R "$APP" "$OUT/dmg-stage/"
 ln -s /Applications "$OUT/dmg-stage/Applications"
-hdiutil create -volname "Rustify ${VERSION}" -srcfolder "$OUT/dmg-stage" -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -fs HFS+ -volname "Rustify ${VERSION}" -srcfolder "$OUT/dmg-stage" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$OUT/dmg-stage"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 echo "Created:"

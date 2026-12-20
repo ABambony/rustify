@@ -1,59 +1,60 @@
 # Rustify
 
-Независимый нативный клиент Spotify на Rust с собственным движком воспроизведения и интерфейсом в стиле Liquid Glass на `rust-glass`.
+An independent native Spotify client written in Rust, with its own playback engine and a Liquid Glass interface built on `rust-glass`.
 
-Rustify не связан со Spotify AB. Воспроизведение, вход, каталог, кэш и обработка звука реализованы в проекте; приложение не требует установленного клиента Spotify.
+Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, and audio processing are implemented in this project; the app does not require the official Spotify client to be installed.
 
-## Возможности
+## Features
 
-- вход через OAuth device flow;
-- Home с фильтрами, поиск, библиотека, плейлисты, альбомы, артисты, подкасты;
-- очередь, shuffle, repeat, autoplay, плавные переходы треков;
-- Ogg Vorbis / FLAC / локальные файлы, кэш аудио, стриминг длинных записей;
-- эквалайзер Basic/Pro (6/12 полос), пресеты, Auto preamp, лимитер, спектр и эффекты: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
-- Lyrics, Canvas (Windows), Discord Rich Presence со встроенным приложением;
-- автообновление из GitHub Releases в iOS-стиле: **Update Now / Not Now**, загрузка с прогрессом/паузой и SHA-256 проверкой;
-- Windows: `Rustify.exe` с иконкой и версией; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`.
+- OAuth device-flow login;
+- Home with filters, search, library, playlists, albums, artists, and podcasts;
+- queue, shuffle, repeat, autoplay, and smooth track transitions;
+- Ogg Vorbis / FLAC / local files, audio cache, and streaming for long episodes;
+- Basic/Pro equalizer (6/12 bands), presets, auto preamp, limiter, spectrum, and effects: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
+- Lyrics, Canvas (Windows), and Discord Rich Presence with a built-in application;
+- system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
+- GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
+- Windows: `Rustify.exe` with icon and version metadata; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
 
-## Платформы
+## Platforms
 
-| ОС | Сборка / запуск |
+| OS | Build / run |
 | --- | --- |
-| Windows | `cargo build --release --offline --workspace`, запуск `target\release\Rustify.exe` |
-| Linux | Сборка из исходников (`cargo build --release --workspace`), зависимости и запуск — в [LINUX.md](LINUX.md) |
-| macOS | GitHub Actions workflow `.github/workflows/release.yml` собирает universal `.app`/`.dmg`/`.zip`; подробности в [MACOS.md](MACOS.md) |
+| Windows | `cargo build --release --offline --workspace`, then run `target\release\Rustify.exe` |
+| Linux | Build from source with `cargo build --release --workspace`; dependencies and run notes are in [LINUX.md](LINUX.md) |
+| macOS | The GitHub Actions workflow `.github/workflows/release.yml` builds universal `.app`/`.dmg`/`.zip` bundles; see [MACOS.md](MACOS.md) |
 
-## Сборка из исходников
+## Building from source
 
-Нужен Rust (edition 2021) и системные аудио/графические библиотеки:
+You need Rust (edition 2021) and the system audio/graphics libraries:
 
 - Linux: `libasound2-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, `libvulkan-dev`, `pkg-config`;
-- macOS: Xcode Command Line Tools (CI использует `macos-latest`);
-- Windows: MSVC toolchain и Windows SDK.
+- macOS: Xcode Command Line Tools (CI uses `macos-latest`);
+- Windows: MSVC toolchain and Windows SDK.
 
 ```sh
 cargo build --release --workspace
 cargo test --offline --workspace
 ```
 
-## Данные и приватность
+## Data and privacy
 
-Токены и настройки хранятся локально:
+Tokens and settings are stored locally:
 
 - Windows: `%LOCALAPPDATA%\rustify`
 - Linux: `~/.local/share/rustify` (`$XDG_DATA_HOME/rustify`)
 - macOS: `~/Library/Application Support/rustify`
 
-Токены, ключи и `session.json` не коммитятся в репозиторий.
+Tokens, keys, and `session.json` are never committed to the repository.
 
-## Ограничения
+## Limitations
 
-- Widevine / MP4-видеодорожки (музыкальные видео, видео-подкасты) не поддерживаются;
-- аудиокниги на free-аккаунте могут требовать Premium (PlayPlay license 403);
-- Canvas-видео пока только в Windows-сборке;
-- Connect/Jam и удалённое управление воспроизведением не реализованы;
-- отправка истории прослушиваний на сервер отсутствует (чтение Recents есть).
+- Widevine / MP4 video tracks (music videos, video podcasts) are not supported;
+- audiobooks on a free account may require Premium (PlayPlay license 403);
+- Canvas video is currently Windows-only;
+- Connect/Jam and remote playback control are not implemented;
+- play history is not sent to the server (Recents are read-only).
 
-## Лицензия и сторонние ресурсы
+## License and third-party resources
 
-Код проекта распространяется под [MIT](LICENSE). В бинарник встроены clean-room PlayPlay-ресурсы из [SpotiRip-Lossless](https://github.com/mcbabel/SpotiRip-Lossless), распространяемые под CC BY-NC-SA 4.0; подробности — в `crates/rustify-core/src/playplay/data/NOTICE.md`.
+The project code is licensed under [MIT](LICENSE). The binary embeds clean-room PlayPlay resources from [SpotiRip-Lossless](https://github.com/mcbabel/SpotiRip-Lossless), licensed under CC BY-NC-SA 4.0; see `crates/rustify-core/src/playplay/data/NOTICE.md` for details.

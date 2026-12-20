@@ -598,16 +598,16 @@ impl Desk {
         if self.setting_switch(ui, "Canvas in Now Playing", self.extra.canvas) {
             self.extra.canvas ^= true
         }
-        if self.setting_switch(ui, "Windows media keys", !self.extra.no_keys) {
+        if self.setting_switch(ui, "Media keys", !self.extra.no_keys) {
             self.extra.no_keys ^= true
         }
         if !self.extra.no_keys {
             para(
                 ui,
                 if self.media.is_some() && !self.v.media_error {
-                    "Windows media session ready"
+                    "Media session ready"
                 } else {
-                    "Windows media session unavailable. Toggle to retry."
+                    "Media session unavailable. Toggle to retry."
                 },
             )
         }
