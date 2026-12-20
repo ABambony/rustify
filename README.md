@@ -14,12 +14,15 @@
   <img src="https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust 2021">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Davidonchik/rustify?style=flat-square" alt="MIT license"></a>
   <a href="https://buymeacoffee.com/Davidonchik"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=flat-square&amp;logo=buymeacoffee&amp;logoColor=black" alt="Buy Me a Coffee"></a>
+  <a href="https://t.me/rustify_official"><img src="https://img.shields.io/badge/Telegram-@rustify__official-26A5E4?style=flat-square&amp;logo=telegram&amp;logoColor=white" alt="Telegram: @rustify_official"></a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Davidonchik/rustify/releases/latest"><strong>Download latest release</strong></a>
   &nbsp;·&nbsp;
   <a href="https://buymeacoffee.com/Davidonchik"><strong>Buy me a coffee</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://t.me/rustify_official">Telegram</a>
   &nbsp;·&nbsp;
   <a href="LINUX.md">Linux notes</a>
   &nbsp;·&nbsp;
@@ -97,6 +100,10 @@ cargo test --offline --workspace
 ## Support
 
 Rustify is a free, independent project. If you find it useful, you can support development on [Buy Me a Coffee](https://buymeacoffee.com/Davidonchik).
+
+## Community
+
+Updates and discussion: [Telegram — @rustify_official](https://t.me/rustify_official).
 
 ## Data and privacy
 
