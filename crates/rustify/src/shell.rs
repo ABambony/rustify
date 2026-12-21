@@ -189,12 +189,7 @@ impl Desk {
         let side = rect(16., top, sw, bar.top() - top - 14.);
         let left = side.right() + 24.;
         let main = rect(left, top + 59., w - left - 26., bar.top() - top - 68.);
-        let reserve = if main.width() - pw > 535. {
-            (pw + 19.) * pane
-        } else {
-            0.
-        };
-        let body = rect(left, main.top(), main.width() - reserve, main.height());
+        let body = rect(left, main.top(), main.width(), main.height());
         let transition = self.v.transition;
         let reveal = matches!(transition, Transition::Reveal);
         if reveal && self.v.entered < 0. {
@@ -309,18 +304,7 @@ impl Desk {
         }
         if expand > 0.001 {
             let full = rect(16., top, w - 32., side.height());
-            let area = rect(
-                full.left(),
-                full.top(),
-                full.width()
-                    - if full.width() > pw + 575. {
-                        (pw + 14.) * pane
-                    } else {
-                        0.
-                    },
-                full.height(),
-            );
-            self.full(ctx, area, expand);
+            self.full(ctx, full, expand);
         }
         if pane > 0.001 {
             let y = if expand > 0.5 { top } else { main.top() };
