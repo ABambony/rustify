@@ -156,7 +156,7 @@ Open the Discord desktop app and enable **Settings → Discord Rich Presence →
 
 The activity shows the title, artist, and playback progress. For public Spotify tracks and episodes, click the title or cover art to open Spotify. The **GitHub** button opens the [Rustify repository](https://github.com/Davidonchik/rustify). Discord only shows this button to other viewers. Pausing hides the timer, and stopping playback clears the activity. Discord's Activity Privacy settings control who can see it.
 
-If Spotify Connect is on and your Discord account is linked to Spotify, Discord can also show a **Listening Spotify** card from the same Connect playback. Turn off **Settings → Playback → Spotify Connect (beta)** to show only Rustify.
+Spotify Connect registers Rustify as a private session: you can still control playback from Spotify on your phone, but Spotify does not publish that playback to Discord's linked Spotify integration. Discord shows only the Rustify activity.
 
 ## Spotify Connect (beta)
 

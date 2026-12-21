@@ -55,6 +55,9 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
         spirc_version: "3.2.6".into(),
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
         can_play: true,
+        // Keep Connect control while Spotify/Discord do not mirror playback
+        // as a separate "Listening Spotify" activity.
+        is_private_session: true,
         capabilities: MessageField::some(Capabilities {
             can_be_player: true,
             is_controllable: true,

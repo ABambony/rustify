@@ -48,6 +48,7 @@ message DeviceInfo {
   DeviceType device_type = 7;
   string spirc_version = 9;
   string device_id = 10;
+  bool is_private_session = 11;
   bool is_offline = 21;
 }
 message Capabilities {

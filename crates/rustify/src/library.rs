@@ -622,7 +622,7 @@ impl Desk {
             para(ui, self.connect.status());
             para(
                 ui,
-                "Connect shares playback with Spotify. Discord’s linked Spotify integration can also show it as Spotify.",
+                "Connect uses a private Spotify session, so Discord shows only Rustify.",
             );
         }
         heading(ui, "Appearance");
