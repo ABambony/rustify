@@ -13,7 +13,6 @@ mod drives;
 mod install;
 
 static INSTALLED: OnceLock<bool> = OnceLock::new();
-const PLAYER_STARTED: i32 = 42;
 
 pub fn portable_action(ui: &mut Ui, child: &mut Option<Child>) {
     if !INSTALLED.get().copied().unwrap_or(false)
@@ -31,10 +30,6 @@ pub fn handoff(ctx: &mut Context, child: &mut Option<Child>) {
     let Some(process) = child else { return };
     match process.try_wait() {
         Ok(None) => ctx.request_repaint_after(Duration::from_millis(100)),
-        Ok(Some(status)) if status.code() == Some(PLAYER_STARTED) => {
-            *child = None;
-            ctx.host_commands.push(HostCommand::Close);
-        }
         _ => *child = None,
     }
 }
@@ -67,7 +62,6 @@ pub fn startup() -> Option<Result<(), String>> {
         desktop: install::desktop_selected(),
         existing: existing.is_some(),
         remove,
-        from_player,
         ..Default::default()
     };
     Some(run(
@@ -94,7 +88,6 @@ struct Setup {
     desktop: bool,
     existing: bool,
     remove: bool,
-    from_player: bool,
     window: Option<Arc<Window>>,
     glow: Option<ImageId>,
     since: Option<f64>,
@@ -148,8 +141,6 @@ impl Setup {
                 self.existing = true;
                 let player = Path::new(&self.dir).join("Rustify.exe");
                 match Command::new(player).current_dir(&self.dir).spawn() {
-                    // The portable parent exits only after a successful handoff.
-                    Ok(_) if self.from_player => std::process::exit(PLAYER_STARTED),
                     Ok(_) => ctx.host_commands.push(HostCommand::Close),
                     Err(_) => {
                         self.error = "Installed. Couldn’t start Rustify. Try the Start menu.".into()
@@ -234,6 +225,8 @@ impl Setup {
         };
         let subtitle = if self.remove {
             "This removes the app and its shortcuts.".into()
+        } else if self.existing {
+            "Reinstall closes any open Rustify window first.".into()
         } else {
             format!("For your Windows account  ·  {CURRENT_VERSION}")
         };

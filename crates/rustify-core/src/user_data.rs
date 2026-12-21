@@ -92,6 +92,8 @@ pub struct Preferences {
     pub last_context_label: String,
     pub last_track_uri: String,
     pub last_position_ms: u64,
+    /// Account that owns the saved playback snapshot; empty for older prefs.
+    pub last_account: String,
     /// Folders scanned for local audio files.
     #[serde(default)]
     pub local_folders: Vec<String>,
@@ -109,6 +111,7 @@ impl Default for Preferences {
             last_context_label: String::new(),
             last_track_uri: String::new(),
             last_position_ms: 0,
+            last_account: String::new(),
             local_folders: Vec::new(),
         }
     }
@@ -182,6 +185,12 @@ mod tests {
         assert!((loaded.volume - 0.42).abs() < 1e-6);
         assert!(loaded.shuffle);
         assert_eq!(loaded.repeat, "track");
+        p.last_account = "listener".into();
+        p.last_track_uri = "spotify:track:test".into();
+        save_preferences_to(&path, &p).unwrap();
+        let loaded = load_preferences_from(&path);
+        assert_eq!(loaded.last_account, "listener");
+        assert_eq!(loaded.last_track_uri, "spotify:track:test");
         let _ = fs::remove_dir_all(&dir);
     }
 }

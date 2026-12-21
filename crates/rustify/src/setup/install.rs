@@ -190,6 +190,8 @@ impl Locations {
         let result = (|| -> Result<()> {
             copy_payload(source, &stage)?;
             if previous.is_some() && exe.try_exists()? {
+                crate::instance::close_running(Some(&exe))
+                    .map_err(|error| io::Error::other(error))?;
                 fs::rename(&exe, &backup)?;
                 saved = true;
             }
@@ -255,6 +257,9 @@ pub fn install(dir: &Path, desktop: bool) -> std::result::Result<(), String> {
         let dir = std::path::absolute(dir)?;
         let old_link = !desktop && desktop_selected() && registered().is_some();
         Locations::user(desktop)?.install(&source, &dir)?;
+        crate::instance::close_running(None).map_err(|error| {
+            format!("Rustify is installed. Close the open app and start Rustify again. {error}")
+        })?;
         if old_link {
             if let (Ok(_apt), Ok(folder)) = (apartment(), folder(&FOLDERID_Desktop)) {
                 let _ = shortcut(&folder.join("Rustify.lnk"), &dir.join("Rustify.exe"), false);

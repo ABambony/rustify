@@ -147,6 +147,7 @@ For a per-user installation, extract the Linux tar.gz and run `./install.sh` ins
 - Spotify DJ for eligible Premium accounts: open DJ beside the volume slider, then type a request, pick a suggestion, or let DJ choose. DJ's spoken introductions bypass the music equalizer. Use **Skip speech** to skip one introduction or **Auto-skip voice** to skip all of them;
 - [Spotify Connect receiver (beta)](#spotify-connect-beta) for playback control from your phone;
 - GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
+- one running copy: launching Rustify again brings the open window forward, and reinstalling closes it automatically;
 - Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
 
 ## Discord Rich Presence
@@ -171,7 +172,7 @@ Version 0.1.2 runs directly from the downloaded `.exe`. Starting with 0.1.3, you
 
 Open **Setup** or choose **Settings → Install Rustify** in a portable copy. The default folder is `%LOCALAPPDATA%\Programs\Rustify`. Click the free space indicator to switch drives, or use **Browse** to choose a folder. The bar shows how much space is in use. Setup adds a Start menu shortcut and, by default, a desktop shortcut. Rustify opens automatically when installation finishes. You can delete the downloaded installer afterwards.
 
-Updates replace `Rustify.exe` in place and show a short list of changes once on Home. To remove the app, use **Settings → Apps → Installed apps** in Windows. Uninstalling keeps your local data and sign-in. Sign out first if you want to remove the saved Rustify session.
+Updates replace `Rustify.exe` in place and show a short list of changes once on Home. Reinstalling closes any open Rustify window before replacing the app, and launching Rustify while it is already open brings that window forward. To remove the app, use **Settings → Apps → Installed apps** in Windows. Uninstalling keeps your local data and sign-in. Sign out first if you want to remove the saved Rustify session.
 
 ## Platforms
 

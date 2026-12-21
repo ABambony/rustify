@@ -4,6 +4,7 @@ mod chrome;
 mod connect;
 mod dj;
 mod equalizer;
+mod instance;
 mod media;
 mod model;
 mod stage;
@@ -346,6 +347,13 @@ fn main() -> Result<(), String> {
     if let Some(result) = setup::startup() {
         return result;
     }
+    let handoff = std::env::args_os()
+        .skip(1)
+        .any(|arg| arg.to_str() == Some("--replace-instance"));
+    let instance = match instance::acquire(handoff) {
+        instance::Start::First(guard) => guard,
+        instance::Start::Existing => return Ok(()),
+    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -361,7 +369,7 @@ fn main() -> Result<(), String> {
         glow: None,
         login_since: None,
     };
-    run(
+    let result = run(
         Options {
             title: "Rustify".into(),
             icon: Some(chrome::app_icon()),
@@ -370,7 +378,9 @@ fn main() -> Result<(), String> {
             ..Default::default()
         },
         app,
-    )
+    );
+    drop(instance);
+    result
 }
 
 struct Desk {

@@ -3,6 +3,10 @@ fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
 
+fn restore_for_account(saved: &str, current: &str) -> bool {
+    saved.is_empty() || current.is_empty() || saved.eq_ignore_ascii_case(current)
+}
+
 impl Desk {
     pub fn new(s: AuthSession) -> Self {
         let prefs = user_data::load_preferences();
@@ -16,10 +20,11 @@ impl Desk {
         let discord_migrated = extra.migrate_discord_default();
         extra.validate_eq();
         let cached_access = extra.dj_access;
+        let account = s.username().unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         let jobs = Jobs {
             api: ApiClient::from_session(&s),
-            user: s.username().unwrap_or_default(),
+            user: account.clone(),
             tx,
             limit: Arc::new(tokio::sync::Semaphore::new(6)),
         };
@@ -98,7 +103,9 @@ impl Desk {
         ] {
             d.reload(r)
         }
-        if !d.prefs.last_track_uri.is_empty() {
+        if restore_for_account(&d.prefs.last_account, &account)
+            && !d.prefs.last_track_uri.is_empty()
+        {
             let r = if local_files::is_local_uri(&d.prefs.last_track_uri) {
                 Some(Route::Files)
             } else {
@@ -218,6 +225,9 @@ impl Desk {
             }
         }
         if let Some(t) = a.now_playing.as_ref().filter(|t| t.narration.is_none()) {
+            if !self.jobs.user.is_empty() {
+                p.last_account = self.jobs.user.clone();
+            }
             p.last_track_uri = t.uri.clone();
             p.last_context_uri = if a.context_uri == rustify_core::dj::URI {
                 t.uri.clone()
@@ -241,6 +251,9 @@ impl Desk {
         }
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
+        // Signing out stops playback but keeps the listening position for the
+        // same account, just like closing and reopening the app.
+        self.save();
         self.connect.enable(false);
         self.player.stop();
         if let Some(p) = self.presence.take() {
@@ -249,11 +262,6 @@ impl Desk {
         self.movie.clear(ctx);
         self.art.clear(ctx);
         self.extra.history.clear();
-        self.prefs.last_track_uri.clear();
-        self.prefs.last_context_uri.clear();
-        self.prefs.last_context_label.clear();
-        self.prefs.last_position_ms = 0;
-        user_data::save_preferences(&self.prefs);
         if let Ok(b) = serde_json::to_vec(&self.extra) {
             let _ = std::fs::write(extras_path(), b);
         }
@@ -893,5 +901,19 @@ impl Desk {
             chrome::native_frame(w, !self.v.fullscreen);
             w.set_fullscreen(self.v.fullscreen.then_some(Fullscreen::Borderless(None)))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restore_for_account;
+
+    #[test]
+    fn playback_snapshot_follows_the_same_account() {
+        assert!(restore_for_account("listener", "listener"));
+        assert!(restore_for_account("Listener", "listener"));
+        assert!(restore_for_account("", "listener"));
+        assert!(restore_for_account("listener", ""));
+        assert!(!restore_for_account("first", "second"));
     }
 }

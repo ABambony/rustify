@@ -588,7 +588,10 @@ impl StagedUpdate {
                     }
                     return Err(format!("install update: {e}"));
                 }
-                if let Err(e) = std::process::Command::new(spawn).spawn() {
+                if let Err(e) = std::process::Command::new(spawn)
+                    .arg("--replace-instance")
+                    .spawn()
+                {
                     let _ = fs::remove_file(target);
                     if backup.exists() {
                         let _ = fs::rename(&backup, target);
