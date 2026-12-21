@@ -188,7 +188,7 @@ impl Desk {
         if r.released || r.changed && !r.held {
             self.v.seek = None;
             if duration > 0 {
-                self.player.seek_ms((duration as f32 * pos) as u64)
+                self.seek_active((duration as f32 * pos) as u64)
             }
         }
         center(
@@ -208,12 +208,48 @@ impl Desk {
             MUTED,
         )
     }
+    fn remote_volume_locked(&self) -> bool {
+        self.remote_target().is_some_and(|_| {
+            self.v
+                .connect
+                .cluster
+                .as_ref()
+                .and_then(|c| c.active())
+                .is_some_and(|d| d.disable_volume)
+        })
+    }
     pub fn mute(&mut self) {
-        self.player
-            .set_volume(self.extra.toggle_mute(self.audio.volume))
+        if self.remote_volume_locked() {
+            return;
+        }
+        let volume = self.extra.toggle_mute(self.audio.volume);
+        self.set_volume_active(volume);
     }
     pub fn volume(&mut self, ui: &mut Ui, a: Rect) {
-        let mut v = self.audio.volume;
+        if self.remote_volume_locked() {
+            ui.painter()
+                .icon(vec2(a.left() + 12., a.center().y), 18., Icon::VolumeX, FAINT);
+            text(
+                ui,
+                sub(a, 28., 0., a.width() - 28., a.height()),
+                "On device",
+                12.5,
+                Weight::Medium,
+                FAINT,
+            );
+            return;
+        }
+        let remote = self.remote_target().map(str::to_owned);
+        let mut v = remote
+            .as_deref()
+            .and_then(|id| {
+                self.v
+                    .connect_volume
+                    .as_ref()
+                    .filter(|rv| rv.target == id)
+                    .map(|rv| rv.value)
+            })
+            .unwrap_or(self.audio.volume);
         if icon(
             ui,
             "mute",
@@ -229,7 +265,7 @@ impl Desk {
             self.mute()
         }
         let b = sub(a, 36., 1., a.width() - 36., 32.);
-        if ui
+        let changed = ui
             .in_rect("volume", b, |ui| {
                 ui.add(
                     Slider::new(&mut v, 0.0..=1.0)
@@ -239,9 +275,25 @@ impl Desk {
                         .track_color(Color::white(0.18)),
                 )
             })
-            .changed()
-        {
-            self.player.set_volume(v)
+            .changed();
+        if changed {
+            if let Some(target) = remote {
+                let now = ui.ctx.time;
+                if let Some(rv) = self.v.connect_volume.as_mut() {
+                    rv.target = target.clone();
+                    rv.value = v;
+                    rv.changed_at = now;
+                } else {
+                    self.v.connect_volume = Some(RemoteVolume {
+                        target,
+                        value: v,
+                        changed_at: now,
+                        sent_at: f64::NEG_INFINITY,
+                    });
+                }
+            } else {
+                self.player.set_volume(v)
+            }
         }
     }
     fn expand_player(&mut self, now: f64) {
@@ -519,10 +571,10 @@ impl Desk {
             }
             if icon(ui, s, rect(x + dx - 19., y + 3., 38., 38.), i, s, on) {
                 match i {
-                    Icon::Shuffle => self.player.toggle_shuffle(),
+                    Icon::Shuffle => self.toggle_shuffle_active(),
                     Icon::Backward => self.skip(-1),
                     Icon::Forward => self.skip(1),
-                    _ => self.player.cycle_repeat(),
+                    _ => self.cycle_repeat_active(),
                 }
             }
         }
@@ -557,7 +609,7 @@ impl Desk {
                 self.v.pane == Pane::Lyrics || self.v.expanded && self.v.stage.mode == 1,
             ),
             (Icon::Queue, "Queue", self.v.pane == Pane::Queue),
-            (Icon::Devices, "Audio output", self.v.pane == Pane::Devices),
+            (Icon::Devices, "Connect", self.v.pane == Pane::Connect),
             (
                 if self.v.expanded {
                     Icon::ChevronDown
@@ -579,8 +631,8 @@ impl Desk {
                         self.v.pane = if on {
                             Pane::None
                         } else {
-                            self.jobs.outputs();
-                            Pane::Devices
+                            self.connect.refresh();
+                            Pane::Connect
                         }
                     }
                     Icon::Mic if self.v.expanded => {
@@ -615,19 +667,32 @@ impl Desk {
                                 .width(tabs.width()),
                         )
                     });
-                } else if matches!(pane, Pane::Devices | Pane::Details) {
+                } else if matches!(pane, Pane::Connect | Pane::AudioOutput | Pane::Details) {
+                    let title = match pane {
+                        Pane::Connect => "Connect",
+                        Pane::AudioOutput => "Audio output",
+                        _ => "Now Playing",
+                    };
                     text(
                         ui,
-                        b,
-                        if pane == Pane::Devices {
-                            "Audio output"
-                        } else {
-                            "Now Playing"
-                        },
+                        sub(b, 0., 0., b.width() - 80., 40.),
+                        title,
                         21.,
                         Weight::Bold,
                         WHITE,
                     );
+                    if pane == Pane::Connect && self.v.connect.connected {
+                        if icon(
+                            ui,
+                            "connect-refresh",
+                            sub(b, b.width() - 78., 2., 36., 36.),
+                            Icon::Repeat,
+                            "Refresh devices",
+                            false,
+                        ) {
+                            self.connect.refresh();
+                        }
+                    }
                 } else {
                     text(ui, b, "Lyrics", 23., Weight::Bold, WHITE);
                     if icon(
@@ -654,7 +719,11 @@ impl Desk {
                     self.v.pane = Pane::None
                 }
                 let audio = self.audio.clone();
-                if pane == Pane::Devices {
+                if pane == Pane::Connect {
+                    self.connect_pane(ui);
+                    return;
+                }
+                if pane == Pane::AudioOutput {
                     self.devices(ui);
                     return;
                 }
@@ -726,6 +795,7 @@ impl Desk {
                                 };
                                 text(ui, b, label, 14., Weight::Semibold, ACCENT);
                                 if kind == 1
+                                    && self.remote_target().is_none()
                                     && pill(
                                         ui,
                                         "clear",
@@ -785,7 +855,14 @@ impl Desk {
                                 }
                             }
                             if r.clicked() {
-                                self.player.play_upcoming(n)
+                                if self.remote_target().is_some() {
+                                    ui.ctx.toast(
+                                        Some(Icon::Info),
+                                        "Queue is controlled on the active device.",
+                                    );
+                                } else {
+                                    self.player.play_upcoming(n)
+                                }
                             }
                             if r.secondary_clicked && !artist_menu {
                                 self.popup(ui.ctx, Menu::track(t.clone(), None))

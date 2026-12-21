@@ -94,11 +94,12 @@ impl Selection {
         };
         let elapsed = now.saturating_sub(p.timestamp.max(0) as u64);
         let mut position = p.position_as_of_timestamp.max(0) as u64;
+        let speed = if p.playback_speed > 0. { p.playback_speed } else { 1. };
         if !p.is_paused
             && elapsed < 300_000
             && !text(&c["options"]["restore_position"]).eq_ignore_ascii_case("last_known")
         {
-            position += elapsed;
+            position = position.saturating_add((elapsed as f64 * speed) as u64);
         }
         let opts = &data.options;
         Some(Self {
@@ -118,6 +119,67 @@ impl Selection {
                 .map(|t| t.uri.clone())
                 .collect(),
             ..Default::default()
+        })
+    }
+
+    fn cached_transfer(&self, jobs: &Jobs, cluster: Option<&ClusterView>) -> Option<PlayerCommand> {
+        let current = {
+            let cache = jobs.tracks.lock().ok()?;
+            cache.get(&self.uri).cloned()?
+        };
+        let mut tracks = vec![current.clone()];
+        let mut seen = std::collections::HashSet::from([self.uri.clone()]);
+        let upcoming = cluster
+            .into_iter()
+            .flat_map(|c| c.player.next.iter().map(|t| t.uri.as_str()))
+            .chain(self.queue.iter().map(String::as_str));
+        let cache = jobs.tracks.lock().ok()?;
+        for uri in upcoming {
+            if item(uri) && seen.insert(uri.to_string()) {
+                if let Some(track) = cache.get(uri) {
+                    tracks.push(track.clone());
+                }
+            }
+        }
+        let label = cluster
+            .and_then(|c| {
+                ["context_description", "context_title"]
+                    .into_iter()
+                    .find_map(|k| {
+                        c.player
+                            .context_metadata
+                            .get(k)
+                            .or_else(|| c.player.page_metadata.get(k))
+                            .filter(|s| !s.is_empty())
+                    })
+                    .cloned()
+            })
+            .unwrap_or_else(|| {
+                if self.context == self.uri {
+                    current.title.clone()
+                } else {
+                    "Connect".into()
+                }
+            });
+        let context = if self.context.starts_with("spotify:")
+            && !self.context.starts_with("spotify:local")
+        {
+            self.context.clone()
+        } else {
+            self.uri.clone()
+        };
+        let position = if current.duration_ms > 0 {
+            self.position.min(current.duration_ms.saturating_sub(1))
+        } else {
+            self.position
+        };
+        Some(PlayerCommand::Transfer {
+            label,
+            uri: context,
+            tracks,
+            index: 0,
+            position_ms: position,
+            paused: self.paused,
         })
     }
 
@@ -192,7 +254,12 @@ fn options(c: &Value, player: &Player) -> bool {
     shuffle.is_some() || context.is_some() || track.is_some()
 }
 
-pub(super) async fn apply(c: &Value, jobs: &Jobs, player: &Player) -> Option<()> {
+pub(super) async fn apply(
+    c: &Value,
+    jobs: &Jobs,
+    player: &Player,
+    cluster: Option<&ClusterView>,
+) -> Option<()> {
     let s = player.snapshot();
     let endpoint = text(&c["endpoint"]);
     if !matches!(endpoint, "play" | "transfer") && !state::controllable(&s) {
@@ -205,6 +272,13 @@ pub(super) async fn apply(c: &Value, jobs: &Jobs, player: &Player) -> Option<()>
             } else {
                 Selection::play(c)
             };
+            if endpoint == "transfer" {
+                if let Some(cmd) = sel.cached_transfer(jobs, cluster) {
+                    options(&sel.options, player);
+                    player.send(cmd);
+                    return Some(());
+                }
+            }
             let cmd = sel.resolve(jobs).await?;
             let queued = if sel.queue.is_empty() {
                 vec![]

@@ -115,6 +115,7 @@ pub enum PlayerCommand {
         start: usize,
     },
     PlayTrack(Track),
+    Prefetch(String),
     TogglePause,
     SetPaused(bool),
     Transfer {
@@ -214,6 +215,12 @@ impl Player {
 
     pub fn play_track(&self, track: Track) {
         self.send(PlayerCommand::PlayTrack(track));
+    }
+
+    pub fn prefetch(&self, uri: &str) {
+        if !uri.is_empty() {
+            self.send(PlayerCommand::Prefetch(uri.to_string()));
+        }
     }
 
     pub fn toggle_pause(&self) {
@@ -802,6 +809,7 @@ struct Engine {
     player: Option<AudioOutput>,
     pending: Option<Track>,
     pending_seek: Option<u64>,
+    transfer_sync: Option<(Instant, u64, String)>,
     stop_requested: bool,
     prefetching: Arc<Mutex<HashSet<String>>>,
     prefetch_tx: Sender<PrefetchJob>,
@@ -872,6 +880,7 @@ impl Engine {
             player: None,
             pending: None,
             pending_seek: None,
+            transfer_sync: None,
             stop_requested: false,
             prefetching: Arc::new(Mutex::new(HashSet::new())),
             prefetch_tx,
@@ -1069,6 +1078,41 @@ impl Engine {
                 return None;
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn prefetch_uri(&mut self, uri: &str) {
+        if uri.is_empty() || rustify_core::local_files::is_local_uri(uri) {
+            return;
+        }
+        if self.state.is_playing()
+            && self.state.now_playing.as_ref().is_some_and(|t| t.uri == uri)
+        {
+            return;
+        }
+        if self
+            .prefetching
+            .lock()
+            .map(|g| g.contains(uri))
+            .unwrap_or(false)
+            || self.cache.open(uri).is_some()
+        {
+            return;
+        }
+        if let Ok(mut guard) = self.prefetching.lock() {
+            if !guard.insert(uri.to_string()) {
+                return;
+            }
+        }
+        let job = PrefetchJob {
+            uri: uri.to_string(),
+            cache: self.cache.clone(),
+            prefetching: self.prefetching.clone(),
+        };
+        if self.prefetch_tx.send(job).is_err() {
+            if let Ok(mut guard) = self.prefetching.lock() {
+                guard.remove(uri);
+            }
         }
     }
 
@@ -1300,6 +1344,16 @@ impl Engine {
         self.state.duration_ms = duration_ms;
         self.state.format_label = Self::audio_format_label(format, sample_rate);
         self.state.error = None;
+        if let Some((at, base, uri)) = self.transfer_sync.take() {
+            if self.state.now_playing.as_ref().is_some_and(|t| t.uri == uri)
+                && self.pending_seek.unwrap_or(0) == base
+            {
+                self.pending_seek = Some(
+                    base.saturating_add(at.elapsed().as_millis() as u64)
+                        .min(duration_ms),
+                );
+            }
+        }
         if let Some(ms) = self.pending_seek.take() {
             let target = ms.min(duration_ms);
             let _ = player.seek_ms(target);
@@ -1431,7 +1485,11 @@ impl Engine {
     /// Applies commands that don't need an active audio stream. Returns true if
     /// the command changed playback context / requested a new track.
     fn apply_meta_command(&mut self, cmd: PlayerCommand) -> bool {
+        if !matches!(&cmd, PlayerCommand::Transfer { .. }) {
+            self.transfer_sync = None;
+        }
         match cmd {
+            PlayerCommand::Prefetch(uri) => self.prefetch_uri(&uri),
             PlayerCommand::SkipDjSpeech(skip) => {
                 self.queue.skip_dj_speech = skip;
                 self.sync_queue_state();
@@ -1608,6 +1666,11 @@ impl Engine {
                     label, uri, tracks, index, position_ms, volume: self.state.volume,
                 });
                 self.pending = if paused { None } else { self.queue.current_track() };
+                if !paused {
+                    if let Some(uri) = self.queue.current_track().map(|t| t.uri) {
+                        self.transfer_sync = Some((Instant::now(), position_ms, uri));
+                    }
+                }
                 return true;
             }
             PlayerCommand::Restore {

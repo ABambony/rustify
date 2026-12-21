@@ -1215,10 +1215,10 @@ impl Desk {
                         if self.track_blocked(&t) {
                             ctx.toast(Some(Icon::Warning), "This artist is blocked.");
                         } else if next {
-                            self.player.play_next(*t);
+                            self.queue_track_active(&t, true);
                             ctx.toast(Some(Icon::Queue), "Playing next");
                         } else {
-                            self.player.add_to_queue(*t);
+                            self.queue_track_active(&t, false);
                             ctx.toast(Some(Icon::Queue), "Added to queue");
                         }
                     }

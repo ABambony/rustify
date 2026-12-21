@@ -28,6 +28,93 @@ fn merge_search_history(
     out
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn remote_image_url(raw: &str) -> Option<String> {
+    if let Some(id) = raw.strip_prefix("spotify:image:") {
+        return Some(format!("https://i.scdn.co/image/{id}"));
+    }
+    if raw.starts_with("https://") || raw.starts_with("http://") {
+        return Some(raw.into());
+    }
+    if raw.len() >= 32 && raw.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Some(format!("https://i.scdn.co/image/{raw}"));
+    }
+    None
+}
+
+fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Track {
+    let meta = &rt.metadata;
+    let pick = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| meta.get(*k).filter(|v| !v.is_empty()).cloned())
+    };
+    let title = pick(&["title", "name", "track_name"]).unwrap_or_else(|| "Loading track…".into());
+    let artist_names = pick(&["artist_name", "artist_names", "artist"]).unwrap_or_default();
+    let album_title = pick(&["album_title", "album_name"]).unwrap_or_default();
+    let album_uri = if rt.album_uri.is_empty() {
+        pick(&["album_uri"]).unwrap_or_default()
+    } else {
+        rt.album_uri.clone()
+    };
+    let artist_uri = if rt.artist_uri.is_empty() {
+        pick(&["artist_uri"]).unwrap_or_default()
+    } else {
+        rt.artist_uri.clone()
+    };
+    let album = (!album_uri.is_empty()).then(|| AlbumRef {
+        uri: album_uri,
+        name: album_title,
+    });
+    let artists = if !artist_uri.is_empty() && !artist_names.is_empty() {
+        vec![ArtistRef {
+            uri: artist_uri,
+            name: artist_names.clone(),
+        }]
+    } else {
+        Vec::new()
+    };
+    let mut art = ImageSet::default();
+    if let Some(url) = pick(&["image_url", "image_uri", "image"]).and_then(|u| remote_image_url(&u)) {
+        art.sources.push(ImageSource {
+            url,
+            width: Some(640),
+            height: Some(640),
+        });
+    }
+    let duration = pick(&["duration"])
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(duration_ms);
+    Track {
+        uri: rt.uri.clone(),
+        title,
+        artists,
+        artist_names,
+        album,
+        duration_ms: duration,
+        art,
+        playable: true,
+        ..Default::default()
+    }
+}
+
+fn connect_toast(message: &str) -> String {
+    match message {
+        "Connect access denied" => "Spotify Connect access denied. Check your account.".into(),
+        "Rate limited" => "Spotify Connect is rate limited. Try again in a minute.".into(),
+        "Refreshing session" => "Refreshing Spotify session…".into(),
+        "Connect request timed out" | "Connect unavailable" => {
+            "Couldn't reach Spotify Connect. Check your connection.".into()
+        }
+        _ => "Spotify Connect request failed.".into(),
+    }
+}
+
 impl Desk {
     pub fn new(s: AuthSession) -> Self {
         let prefs = user_data::load_preferences();
@@ -53,6 +140,7 @@ impl Desk {
             user: account.clone(),
             tx,
             limit: Arc::new(tokio::sync::Semaphore::new(6)),
+            tracks: Default::default(),
         };
         let cache = AudioCache::new(
             AudioCache::default_dir().dir(),
@@ -96,7 +184,8 @@ impl Desk {
             jobs,
             rx,
             player,
-            audio,
+            audio: audio.clone(),
+            local: audio,
             prefs,
             extra,
             presence: None,
@@ -113,6 +202,7 @@ impl Desk {
             news: updater::News::startup(),
             v: View::default(),
         };
+        d.v.connect = d.connect.snapshot();
         if discord_migrated || new_id || search_history_migrated {
             d.save();
         }
@@ -265,7 +355,7 @@ impl Desk {
         // Signing out stops playback but keeps the listening position for the
         // same account, just like closing and reopening the app.
         self.save();
-        self.connect.enable(false);
+        self.connect.close();
         self.player.stop();
         if let Some(p) = self.presence.take() {
             p.clear()
@@ -493,6 +583,260 @@ impl Desk {
             c.request_repaint();
         }
     }
+    pub fn remote_target(&self) -> Option<&str> {
+        (!self.v.connect_remote.is_empty()).then_some(self.v.connect_remote.as_str())
+    }
+    fn active_remote_id(&self, local: &PlayerState) -> Option<String> {
+        if self.extra.no_connect || !self.v.connect.enabled || !self.v.connect.connected {
+            return None;
+        }
+        let cluster = self.v.connect.cluster.as_ref()?;
+        if !cluster.active_is_remote(&self.extra.connect_id) {
+            return None;
+        }
+        if local.is_playing() || local.audio_loading {
+            return None;
+        }
+        cluster.active().map(|_| cluster.active_device_id.clone())
+    }
+    fn pause_active(&mut self) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.connect.set_paused(&id, true);
+        } else {
+            self.player.send(PlayerCommand::SetPaused(true));
+        }
+    }
+    pub fn seek_active(&mut self, ms: u64) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.connect.seek(&id, ms);
+        } else {
+            self.player.seek_ms(ms);
+        }
+    }
+    pub fn set_volume_active(&mut self, volume: f32) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.connect.set_volume(&id, volume);
+        } else {
+            self.player.set_volume(volume);
+        }
+    }
+    pub fn toggle_shuffle_active(&mut self) {
+        let on = !self.audio.shuffle;
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.connect.set_shuffle(&id, on);
+        } else {
+            self.player.set_shuffle(on);
+        }
+    }
+    pub fn set_repeat_active(&mut self, mode: RepeatMode) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.connect
+                .set_repeat(&id, mode == RepeatMode::Track, mode == RepeatMode::Context);
+        } else {
+            self.player.set_repeat(mode);
+        }
+    }
+    pub fn cycle_repeat_active(&mut self) {
+        let mode = match self.audio.repeat {
+            RepeatMode::Off => RepeatMode::Context,
+            RepeatMode::Context => RepeatMode::Track,
+            RepeatMode::Track => RepeatMode::Off,
+        };
+        self.set_repeat_active(mode);
+    }
+    pub fn queue_track_active(&mut self, track: &Track, next: bool) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.connect.queue(&id, &track.uri, next);
+        } else if next {
+            self.player.play_next(track.clone());
+        } else {
+            self.player.add_to_queue(track.clone());
+        }
+    }
+    pub fn connect_transfer(&mut self, ctx: &mut Context, from: &str, to: &str, paused: bool) {
+        if !self.v.connect.connected {
+            ctx.toast(Some(Icon::Warning), "Spotify Connect is offline.");
+            return;
+        }
+        if from.is_empty() || to.is_empty() || from == to {
+            return;
+        }
+        self.v.connect_pending = Some((to.into(), ctx.time));
+        self.connect.transfer(from, to, paused);
+        ctx.request_repaint();
+    }
+    fn build_remote_state(
+        &self,
+        cluster: &connect::ClusterView,
+        local: &PlayerState,
+        now: u64,
+    ) -> PlayerState {
+        let remote = &cluster.player;
+        let device = cluster.active();
+        let cache = &self.v.remote_tracks;
+        let track_for = |rt: &connect::RemoteTrackView, duration_ms: u64| {
+            cache
+                .get(&rt.uri)
+                .cloned()
+                .unwrap_or_else(|| remote_track_fallback(rt, duration_ms))
+        };
+        let duration = if remote.duration_ms > 0 {
+            remote.duration_ms as u64
+        } else {
+            track_for(&remote.track, 0).duration_ms
+        };
+        let mut now_playing = if remote.track.uri.is_empty() {
+            None
+        } else {
+            Some(track_for(&remote.track, duration))
+        };
+        if let Some(t) = now_playing.as_mut() {
+            if t.duration_ms == 0 {
+                t.duration_ms = duration;
+            }
+        }
+        let upcoming: Vec<rustify_player::UpcomingItem> = remote
+            .next
+            .iter()
+            .take(64)
+            .enumerate()
+            .map(|(i, rt)| {
+                let track = track_for(rt, 0);
+                let source = match rt.provider.as_str() {
+                    "queue" => rustify_player::UpcomingSource::UserQueue(i),
+                    "autoplay" => rustify_player::UpcomingSource::Autoplay(i),
+                    _ => rustify_player::UpcomingSource::Context(i),
+                };
+                rustify_player::UpcomingItem { source, track }
+            })
+            .collect();
+        let context_label = remote
+            .context_metadata
+            .get("context_description")
+            .or_else(|| remote.context_metadata.get("context_title"))
+            .or_else(|| remote.page_metadata.get("context_description"))
+            .cloned()
+            .or_else(|| {
+                match self.pages.get(&Route::item(&remote.context_uri)).map(AsRef::as_ref) {
+                    Some(Page::List(p)) => Some(p.title.clone()),
+                    Some(Page::Album(a)) => Some(a.title.clone()),
+                    Some(Page::Artist(a)) => Some(a.name.clone()),
+                    Some(Page::Show(s, _)) => Some(s.show.name.clone()),
+                    Some(Page::Track(t)) => Some(t.title.clone()),
+                    _ => None,
+                }
+            })
+            .or_else(|| {
+                device.map(|d| {
+                    if d.is_self {
+                        "This computer".into()
+                    } else {
+                        format!("Playing on {}", d.name)
+                    }
+                })
+            })
+            .unwrap_or_else(|| "Connect".into());
+        let mut volume = device.map(|d| d.volume()).unwrap_or(local.volume);
+        if let Some(rv) = &self.v.connect_volume {
+            if Some(rv.target.as_str()) == device.map(|d| d.id.as_str()) {
+                volume = rv.value;
+            }
+        }
+        let mut state = PlayerState::default();
+        state.now_playing = now_playing;
+        state.context_uri = remote.context_uri.clone();
+        state.context_label = context_label;
+        state.context_len = remote.index_track as usize + 1 + upcoming.len();
+        state.context_revision = cluster.changed_timestamp_ms.max(0) as u64;
+        state.context_index = remote.index_track as usize;
+        state.shuffle = remote.shuffle;
+        state.repeat = if remote.repeat_track {
+            RepeatMode::Track
+        } else if remote.repeat_context {
+            RepeatMode::Context
+        } else {
+            RepeatMode::Off
+        };
+        state.auto_advance = local.auto_advance;
+        state.audio_loading = remote.is_buffering;
+        state.playing = remote.is_active_playing() && state.now_playing.is_some();
+        state.paused = remote.is_paused;
+        state.position_ms = remote.position_at(now);
+        state.duration_ms = duration;
+        state.volume = volume.clamp(0., 1.);
+        state.error_serial = local.error_serial;
+        state.format_label.clear();
+        state.upcoming = Arc::new(upcoming);
+        state
+    }
+    fn sync_connect(&mut self, ctx: &mut Context) {
+        if let Some(snapshot) = self.connect.changed() {
+            let error_changed = snapshot.error_seq != self.v.connect.error_seq;
+            let error = snapshot.error.clone();
+            self.v.connect = snapshot;
+            if error_changed {
+                if let Some(message) = error {
+                    ctx.toast(Some(Icon::Warning), connect_toast(&message));
+                }
+            }
+        }
+        let mut send_volume = None;
+        if let Some(rv) = self.v.connect_volume.as_mut() {
+            if ctx.time - rv.changed_at > 1.2 {
+                self.v.connect_volume = None;
+            } else if ctx.time - rv.sent_at >= 0.06 {
+                rv.sent_at = ctx.time;
+                send_volume = Some((rv.target.clone(), rv.value));
+            }
+        }
+        if let Some((target, value)) = send_volume {
+            self.connect.set_volume(&target, value);
+        }
+        if let Some((target, at)) = self.v.connect_pending.clone() {
+            let active = self
+                .v
+                .connect
+                .cluster
+                .as_ref()
+                .map(|c| c.active_device_id.as_str())
+                .unwrap_or_default();
+            if active == target || ctx.time - at > 8. {
+                self.v.connect_pending = None;
+            }
+        }
+        if !self.extra.no_connect && self.v.connect.enabled && self.v.connect.connected {
+            if let Some(cluster) = self.v.connect.cluster.clone() {
+                if cluster.active_is_remote(&self.extra.connect_id) {
+                    let current = cluster.player.track.uri.as_str();
+                    if current.starts_with("spotify:track:")
+                        && cluster.player.duration_ms <= 10 * 60 * 1000
+                        && self.v.connect_prefetched != current
+                    {
+                        self.v.connect_prefetched = current.to_string();
+                        self.player.prefetch(current);
+                    }
+                    let uris: Vec<String> = std::iter::once(&cluster.player.track)
+                        .chain(cluster.player.next.iter())
+                        .take(24)
+                        .map(|rt| rt.uri.clone())
+                        .filter(|u| {
+                            (u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
+                                && !self.v.remote_tracks.contains_key(u)
+                                && !self.v.connect_fetching.contains(u)
+                                && !self.v.connect_skipped.contains(u)
+                        })
+                        .collect();
+                    if !uris.is_empty() && ctx.time - self.v.connect_fetch_at >= 0.8 {
+                        self.v.connect_fetch_at = ctx.time;
+                        for uri in &uris {
+                            self.v.connect_fetching.insert(uri.clone());
+                        }
+                        self.jobs.connect_tracks(uris);
+                    }
+                }
+            }
+        }
+    }
     pub fn sleep_poll(&mut self, ctx: Option<&mut Context>) {
         let Some(timer) = self.v.sleep.take() else {
             return;
@@ -502,7 +846,7 @@ impl Desk {
             SleepTimer::Minutes { until, minutes } => {
                 if Instant::now() >= until {
                     if self.audio.is_playing() {
-                        self.player.send(PlayerCommand::SetPaused(true));
+                        self.pause_active();
                     }
                     ended = true;
                 } else {
@@ -516,7 +860,7 @@ impl Desk {
                         && self.audio.duration_ms > 0
                         && self.audio.position_ms + 900 >= self.audio.duration_ms
                     {
-                        self.player.send(PlayerCommand::SetPaused(true));
+                        self.pause_active();
                         ended = true;
                     } else {
                         self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
@@ -577,7 +921,7 @@ impl Desk {
             return;
         }
         let Some(p) = &self.presence else { return };
-        let a = &self.audio;
+        let a = &self.local;
         if let Some(t) = a.now_playing.as_ref().filter(|_| a.playing || a.paused) {
             let stamp = if a.paused {
                 a.position_ms as i64
@@ -659,6 +1003,11 @@ impl Desk {
         self.resolve(ctx)
     }
     pub fn toggle(&mut self) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            let pause = self.audio.is_playing();
+            self.connect.set_paused(&id, pause);
+            return;
+        }
         if self.audio.now_playing.is_some() {
             self.player.toggle_pause()
         } else if let Some(p) = self.pages.get(&Route::item(LIKED)).cloned() {
@@ -730,9 +1079,22 @@ impl Desk {
     pub fn tick(&mut self, ctx: &mut Context) {
         #[cfg(windows)]
         setup::handoff(ctx, &mut self.setup_child);
-        let next = self.player.snapshot();
-        self.track_transition(ctx, &next);
-        self.audio = next;
+        self.sync_connect(ctx);
+        let local = self.player.snapshot();
+        self.local = local.clone();
+        let remote_id = self.active_remote_id(local.as_ref());
+        self.v.connect_remote = remote_id.unwrap_or_default();
+        let display = if !self.v.connect_remote.is_empty() {
+            if let Some(cluster) = self.v.connect.cluster.as_ref() {
+                Arc::new(self.build_remote_state(cluster, local.as_ref(), now_ms()))
+            } else {
+                local.clone()
+            }
+        } else {
+            local.clone()
+        };
+        self.track_transition(ctx, &display);
+        self.audio = display;
         self.dj_tick(ctx);
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
@@ -946,27 +1308,41 @@ impl Desk {
                         ctx.request_repaint();
                     }
                 }
+                Event::ConnectTracks(requested, tracks) => {
+                    self.v.connect_fetching.clear();
+                    for track in tracks {
+                        self.v.remote_tracks.insert(track.uri.clone(), track);
+                    }
+                    for uri in requested {
+                        if !self.v.remote_tracks.contains_key(&uri) {
+                            self.v.connect_skipped.insert(uri);
+                        }
+                    }
+                    if self.v.remote_tracks.len() > 400 {
+                        self.v.remote_tracks.clear();
+                    }
+                }
             }
         }
         self.art.trim(ctx);
         self.sync_canvas(ctx);
         self.resolve(ctx);
-        if self.audio.error_serial != self.v.error_serial {
-            self.v.error_serial = self.audio.error_serial;
+        if self.local.error_serial != self.v.error_serial {
+            self.v.error_serial = self.local.error_serial;
             ctx.toast(
                 Some(Icon::Warning),
-                friendly(self.audio.error.as_deref().unwrap_or_default()),
+                friendly(self.local.error.as_deref().unwrap_or_default()),
             );
         }
-        if self.audio.finished_serial != self.v.finished {
-            self.v.finished = self.audio.finished_serial;
+        if self.local.finished_serial != self.v.finished {
+            self.v.finished = self.local.finished_serial;
             self.v.seek = None
         }
         self.sync_discord();
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }
-        if ctx.time - self.v.saved_at > 6. && self.audio.is_playing() {
+        if ctx.time - self.v.saved_at > 6. && self.local.is_playing() {
             self.save();
             self.v.saved_at = ctx.time
         }

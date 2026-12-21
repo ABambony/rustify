@@ -180,7 +180,7 @@ impl Desk {
                             (response.clicked(), h)
                         };
                         if pressed && l.sync_type != "UNSYNCED" {
-                            self.player.seek_ms(
+                            self.seek_active(
                                 line.start_ms
                                     .saturating_add_signed(-(self.extra.offset as i64)),
                             );

@@ -137,7 +137,8 @@ pub enum Pane {
     None,
     Queue,
     Lyrics,
-    Devices,
+    Connect,
+    AudioOutput,
     Details,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -346,6 +347,22 @@ pub struct View {
     pub bar_old: Option<Track>,
     pub bar_since: f64,
     pub bar_sign: f32,
+    pub connect: connect::ConnectState,
+    pub remote_tracks: HashMap<String, Track>,
+    pub connect_fetching: HashSet<String>,
+    pub connect_skipped: HashSet<String>,
+    pub connect_fetch_at: f64,
+    pub connect_remote: String,
+    pub connect_prefetched: String,
+    pub connect_pending: Option<(String, f64)>,
+    pub connect_volume: Option<RemoteVolume>,
+}
+#[derive(Clone)]
+pub struct RemoteVolume {
+    pub target: String,
+    pub value: f32,
+    pub changed_at: f64,
+    pub sent_at: f64,
 }
 pub enum SleepTimer {
     Minutes { until: std::time::Instant, minutes: u64 },

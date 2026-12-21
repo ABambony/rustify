@@ -543,7 +543,7 @@ impl Desk {
                             }
                         }
                         if action(ui, "Add to queue", Icon::Queue, false) {
-                            self.player.add_to_queue(t.clone());
+                            self.queue_track_active(&t, false);
                             ui.ctx.toast(Some(Icon::Check), "Added to queue")
                         }
                     });
@@ -912,7 +912,7 @@ impl Desk {
                 self.audio.shuffle,
             ) {
                 if on {
-                    self.player.toggle_shuffle()
+                    self.toggle_shuffle_active()
                 } else {
                     self.player.set_shuffle(true);
                     self.start(name, u, ts, ui.ctx.frame as usize % ts.len())

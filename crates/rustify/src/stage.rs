@@ -23,6 +23,18 @@ fn card_bg(ui: &mut Ui, r: Rect) {
     ui.painter().fill(r, 24., Color::black(0.20));
     surface(ui, r, 24., 0.28);
 }
+fn device_icon(kind: connect::DeviceKind) -> Icon {
+    use connect::DeviceKind as K;
+    match kind {
+        K::Computer | K::Chromebook | K::Observer => Icon::Desktop,
+        K::Phone | K::Tablet | K::Smartwatch => Icon::Smartphone,
+        K::Tv | K::CastVideo | K::CastAudio | K::Stb => Icon::Cast,
+        K::Speaker | K::Avr | K::AudioDongle | K::HomeThing => Icon::Volume,
+        K::GameConsole => Icon::Grid,
+        K::Automobile | K::CarThing => Icon::PointerArrow,
+        _ => Icon::Devices,
+    }
+}
 #[derive(Clone, Copy)]
 struct ArtFx {
     shift_x: f32,
@@ -43,7 +55,9 @@ impl Default for ArtFx {
 impl Desk {
     pub fn skip(&mut self, step: i8) {
         self.v.stage.requested = step;
-        if step < 0 {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.connect.skip(&id, step);
+        } else if step < 0 {
             self.player.previous()
         } else {
             self.player.next()
@@ -792,7 +806,11 @@ impl Desk {
                     }
                 }
                 if resp.clicked() {
-                    self.player.play_upcoming(0);
+                    if let Some(id) = self.remote_target().map(str::to_owned) {
+                        self.connect.skip(&id, 1);
+                    } else {
+                        self.player.play_upcoming(0);
+                    }
                 }
                 if resp.secondary_clicked && !artist_menu {
                     self.popup(ui.ctx, Menu::track(t.clone(), None));
@@ -954,6 +972,382 @@ impl Desk {
             self.player
                 .send(PlayerCommand::SetOutput(self.extra.output.clone()));
             self.save();
+        }
+    }
+    pub fn connect_pane(&mut self, ui: &mut Ui) {
+        let snap = self.v.connect.clone();
+        if self.extra.no_connect || !snap.enabled {
+            let a = row(ui, 156.);
+            ui.painter()
+                .icon(vec2(a.center().x, a.top() + 38.), 34., Icon::Devices, ACCENT);
+            center(
+                ui,
+                sub(a, 0., 74., a.width(), 28.),
+                "Connect is off",
+                19.,
+                Weight::Semibold,
+                WHITE,
+            );
+            center(
+                ui,
+                sub(a, 8., 104., a.width() - 16., 22.),
+                "Turn it on to control playback from another device.",
+                13.,
+                Weight::Regular,
+                MUTED,
+            );
+            let b = row(ui, 44.);
+            if pill(
+                ui,
+                "connect-enable",
+                Rect::from_center_size(b.center(), vec2(166., 38.)),
+                "Turn on Connect",
+                Some(Icon::Devices),
+                true,
+            ) {
+                self.extra.no_connect = false;
+                self.connect.enable(true);
+                self.save();
+            }
+            return;
+        }
+        let Some(cluster) = snap.cluster.clone() else {
+            let a = row(ui, 170.);
+            spinner(ui, a.center(), 1.);
+            center(
+                ui,
+                sub(a, 0., 96., a.width(), 24.),
+                if snap.status.is_empty() {
+                    "Connecting…"
+                } else {
+                    &snap.status
+                },
+                14.,
+                Weight::Medium,
+                MUTED,
+            );
+            let b = row(ui, 42.);
+            if !snap.connected
+                && pill(
+                    ui,
+                    "connect-retry",
+                    Rect::from_center_size(b.center(), vec2(126., 36.)),
+                    "Try again",
+                    Some(Icon::Repeat),
+                    false,
+                )
+            {
+                self.connect.refresh();
+            }
+            return;
+        };
+        let connected = snap.connected;
+        let local_id = snap.local_id.clone();
+        let active = cluster
+            .active()
+            .cloned()
+            .or_else(|| cluster.device(&local_id).cloned())
+            .or_else(|| {
+                Some(connect::DeviceView {
+                    id: local_id.clone(),
+                    name: "Rustify".into(),
+                    kind: connect::DeviceKind::Computer,
+                    is_self: true,
+                    can_play: true,
+                    ..Default::default()
+                })
+            });
+        let body = ui.available();
+        let footer_h = 32.;
+        let footer_bottom = 6.;
+        let content_h = (body.height() - footer_h - footer_bottom).max(120.);
+        let mut transfer: Option<(String, String, bool)> = None;
+        let mut open_help = false;
+        let content_rect = ui.allocate(vec2(body.width(), content_h));
+        ui.in_rect("connect-body", content_rect, |ui| {
+            ScrollArea::new()
+                .id("connect-scroll")
+                .height(content_h)
+                .fade(6., 18.)
+                .show(ui, |ui| {
+                    ui.spacing = 8.;
+                    if !connected {
+                        let b = row(ui, 30.);
+                        surface(ui, b, 12., 0.12);
+                        spinner(ui, vec2(b.left() + 19., b.center().y), 0.9);
+                        text(
+                            ui,
+                            sub(b, 40., 0., b.width() - 48., 30.),
+                            if snap.status.is_empty() {
+                                "Reconnecting to Connect…"
+                            } else {
+                                &snap.status
+                            },
+                            12.5,
+                            Weight::Medium,
+                            MUTED,
+                        );
+                    }
+                    if let Some(dev) = &active {
+                        let local = cluster.device(&local_id).cloned();
+                        let can_play_here = !dev.is_self
+                            && connected
+                            && local.as_ref().is_some_and(|d| d.can_transfer);
+                        let has_copy = can_play_here || dev.disable_volume;
+                        let card = row(ui, if has_copy { 108. } else { 84. });
+                        surface(ui, card, 20., 0.18);
+                        ui.painter().stroke(card, 20., 1., Color::white(0.11));
+                        let icon_box = Rect::from_center_size(
+                            vec2(
+                                card.left() + 49.,
+                                card.top() + if has_copy { 44. } else { 42. },
+                            ),
+                            Vec2::splat(62.),
+                        );
+                        ui.painter()
+                            .fill(icon_box, Corner::Capsule, Color::white(0.10));
+                        ui.painter()
+                            .stroke(icon_box, Corner::Capsule, 1., Color::white(0.14));
+                        ui.painter()
+                            .icon(icon_box.center(), 32., device_icon(dev.kind), WHITE);
+                        let tx = card.left() + 92.;
+                        let tw = (card.right() - tx - 14.).max(60.);
+                        let title_y = if has_copy { card.top() + 14. } else { card.top() + 17. };
+                        text(
+                            ui,
+                            rect(tx, title_y, tw, 26.),
+                            &dev.name,
+                            18.,
+                            Weight::Bold,
+                            WHITE,
+                        );
+                        let (status_line, playing) = if dev.is_self {
+                            let st = if self.local.is_playing() {
+                                "Playing on this computer".to_string()
+                            } else if self.local.paused {
+                                "Paused on this computer".to_string()
+                            } else {
+                                "This computer · Connected".to_string()
+                            };
+                            (st, self.local.is_playing())
+                        } else if cluster.active_device_id == dev.id {
+                            let st = if cluster.player.is_active_playing() {
+                                "Playing"
+                            } else if cluster.player.is_paused {
+                                "Paused"
+                            } else {
+                                "Connected"
+                            };
+                            let title = self
+                                .v
+                                .remote_tracks
+                                .get(&cluster.player.track.uri)
+                                .map(|t| t.title.clone())
+                                .or_else(|| cluster.player.track.metadata.get("title").cloned())
+                                .filter(|s| !s.is_empty());
+                            let line = match title {
+                                Some(title) => format!("{st} · {title}"),
+                                None => st.to_string(),
+                            };
+                            (line, cluster.player.is_active_playing())
+                        } else {
+                            ("Active device".to_string(), false)
+                        };
+                        text(
+                            ui,
+                            rect(tx, title_y + 27., tw, 20.),
+                            &ellipsize(&status_line, 42),
+                            13.,
+                            Weight::Medium,
+                            if playing {
+                                ACCENT.lerp(MUTED, 0.25)
+                            } else {
+                                MUTED
+                            },
+                        );
+                        let row_y = card.top() + 64.;
+                        if can_play_here || dev.disable_volume {
+                            let note_w = (card.right()
+                                - tx
+                                - if can_play_here { 136. + 10. } else { 14. })
+                            .max(40.);
+                            if dev.disable_volume {
+                                let note = if dev.is_self {
+                                    "Ready for remote control"
+                                } else {
+                                    "Volume controlled on device"
+                                };
+                                text(
+                                    ui,
+                                    rect(tx, row_y + 4., note_w, 28.),
+                                    note,
+                                    12.5,
+                                    Weight::Medium,
+                                    FAINT,
+                                );
+                            }
+                        }
+                        if can_play_here {
+                            let b = rect(card.right() - 136., row_y, 122., 36.);
+                            if pill(
+                                ui,
+                                "connect-play-here",
+                                b,
+                                "Play here",
+                                Some(Icon::Play),
+                                false,
+                            ) {
+                                let paused =
+                                    cluster.player.is_paused || !cluster.player.is_active_playing();
+                                transfer =
+                                    Some((cluster.active_device_id.clone(), local_id.clone(), paused));
+                            }
+                        }
+                    }
+                    let others: Vec<connect::DeviceView> = cluster
+                        .devices
+                        .iter()
+                        .filter(|d| active.as_ref().is_none_or(|a| a.id != d.id))
+                        .cloned()
+                        .collect();
+                    if !others.is_empty() {
+                        ui.space(4.);
+                        let h = row(ui, 24.);
+                        text(
+                            ui,
+                            sub(h, 4., 0., h.width() - 8., 24.),
+                            "DEVICES",
+                            11.5,
+                            Weight::Bold,
+                            FAINT,
+                        );
+                        for dev in others {
+                            let b = row(ui, 58.);
+                            let pending = self
+                                .v
+                                .connect_pending
+                                .as_ref()
+                                .is_some_and(|(id, _)| id == &dev.id);
+                            let available =
+                                connected && dev.can_play && !dev.is_offline && dev.can_transfer;
+                            let (r, h) =
+                                hit(ui, ("connect-device", &dev.id), b, &dev.name);
+                            let hv = if available { h } else { h * 0.35 };
+                            ui.painter().fill(b, 15., Color::white(0.075 * hv));
+                            if hv > 0.1 {
+                                ui.painter()
+                                    .stroke(b, 15., 1., Color::white(0.08 * hv));
+                            }
+                            ui.painter().icon(
+                                vec2(b.left() + 33., b.center().y),
+                                28.,
+                                device_icon(dev.kind),
+                                if dev.is_offline {
+                                    FAINT
+                                } else {
+                                    MUTED.lerp(WHITE, hv)
+                                },
+                            );
+                            text(
+                                ui,
+                                sub(b, 64., 5., b.width() - 120., 24.),
+                                &dev.name,
+                                15.5,
+                                Weight::Semibold,
+                                if dev.is_offline { MUTED } else { WHITE },
+                            );
+                            text(
+                                ui,
+                                sub(b, 64., 29., b.width() - 120., 20.),
+                                &dev.subtitle(),
+                                12.5,
+                                Weight::Regular,
+                                MUTED,
+                            );
+                            if pending {
+                                spinner(ui, vec2(b.right() - 28., b.center().y), 0.9);
+                            } else if dev.is_offline {
+                                center(
+                                    ui,
+                                    sub(b, b.width() - 86., 0., 74., 58.),
+                                    "Offline",
+                                    12.,
+                                    Weight::Medium,
+                                    FAINT,
+                                );
+                            } else if available && hv > 0.05 {
+                                ui.painter().icon(
+                                    vec2(b.right() - 22., b.center().y),
+                                    16.,
+                                    Icon::ChevronRight,
+                                    MUTED.lerp(WHITE, hv),
+                                );
+                            }
+                            if r.clicked() && !pending {
+                                if !connected {
+                                    ui.ctx.toast(Some(Icon::Warning), "Spotify Connect is offline.");
+                                } else if dev.is_offline || !available {
+                                    ui.ctx.toast(
+                                        Some(Icon::Info),
+                                        "This device can't receive playback.",
+                                    );
+                                } else if cluster.active_device_id.is_empty() {
+                                    ui.ctx.toast(
+                                        Some(Icon::Info),
+                                        "There is no active playback to transfer.",
+                                    );
+                                } else {
+                                    let paused = if cluster.active_device_id == local_id {
+                                        self.local.paused || !self.local.is_playing()
+                                    } else {
+                                        cluster.player.is_paused
+                                            || !cluster.player.is_active_playing()
+                                    };
+                                    transfer = Some((
+                                        cluster.active_device_id.clone(),
+                                        dev.id.clone(),
+                                        paused,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                });
+        });
+        let f = rect(
+            body.left(),
+            body.bottom() - footer_bottom - footer_h,
+            body.width(),
+            footer_h,
+        );
+        let (r, h) = hit(ui, "connect-help", f, "Don't see your device?");
+        let c = MUTED.lerp(WHITE, h);
+        text(
+            ui,
+            sub(f, 4., 0., f.width() - 34., footer_h),
+            "Don't see your device?",
+            13.,
+            Weight::Medium,
+            c,
+        );
+        ui.painter().icon(
+            vec2(f.right() - 13., f.center().y),
+            16.,
+            Icon::Link,
+            c,
+        );
+        if r.clicked() {
+            open_help = true;
+        }
+        if open_help {
+            ui.ctx
+                .host_commands
+                .push(rust_glass::context::HostCommand::OpenUrl(
+                    "https://support.spotify.com/us/article/spotify-connect/".into(),
+                ));
+        }
+        if let Some((from, to, paused)) = transfer {
+            self.connect_transfer(ui.ctx, &from, &to, paused);
         }
     }
     pub fn companion(&mut self, ui: &mut Ui) {

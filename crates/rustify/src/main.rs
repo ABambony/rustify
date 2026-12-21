@@ -335,7 +335,7 @@ impl App for Rustify {
     fn close_requested(&mut self, _: &mut Context) -> bool {
         if let Some(d) = self.desk.as_mut() {
             d.save();
-            d.connect.enable(false);
+            d.connect.close();
             d.player.stop();
             if let Some(r) = &d.presence {
                 r.clear()
@@ -396,6 +396,7 @@ struct Desk {
     rx: mpsc::Receiver<Event>,
     player: Player,
     audio: Arc<PlayerState>,
+    local: Arc<PlayerState>,
     prefs: Preferences,
     extra: Extras,
     presence: Option<discord::DiscordPresence>,

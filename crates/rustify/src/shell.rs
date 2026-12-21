@@ -109,10 +109,10 @@ impl Desk {
             self.skip(1)
         }
         if command(ctx, Key::Up) {
-            self.player.set_volume((self.audio.volume + 0.05).min(1.))
+            self.set_volume_active((self.audio.volume + 0.05).min(1.))
         }
         if command(ctx, Key::Down) {
-            self.player.set_volume((self.audio.volume - 0.05).max(0.))
+            self.set_volume_active((self.audio.volume - 0.05).max(0.))
         }
         if ctx.input.take_key(Key::Char('m')) {
             self.mute()

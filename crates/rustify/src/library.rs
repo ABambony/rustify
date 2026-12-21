@@ -636,7 +636,7 @@ impl Desk {
         self.volume(ui, a);
         let b = self.setting(ui, "Audio output");
         if pill(ui, "output", b, "Choose device", Some(Icon::Devices), false) {
-            self.v.pane = Pane::Devices;
+            self.v.pane = Pane::AudioOutput;
             self.jobs.outputs()
         }
         self.equalizer(ui);
@@ -657,11 +657,12 @@ impl Desk {
             })
             .changed()
         {
-            self.player
-                .set_repeat([RepeatMode::Off, RepeatMode::Context, RepeatMode::Track][mode])
+            self.set_repeat_active(
+                [RepeatMode::Off, RepeatMode::Context, RepeatMode::Track][mode],
+            )
         }
         if self.setting_switch(ui, "Shuffle", self.audio.shuffle) {
-            self.player.toggle_shuffle()
+            self.toggle_shuffle_active()
         }
         if self.setting_switch(ui, "Auto-advance", self.audio.auto_advance) {
             self.player.set_auto_advance(!self.audio.auto_advance)
@@ -689,7 +690,7 @@ impl Desk {
             self.save();
         }
         if !self.extra.no_connect {
-            para(ui, self.connect.status());
+            para(ui, &self.connect.status());
             para(
                 ui,
                 "Connect uses a private Spotify session, so Discord shows only Rustify.",

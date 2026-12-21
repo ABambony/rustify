@@ -21,6 +21,7 @@ pub enum Event {
     Radio(String, String, Result<Vec<Track>, &'static str>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
+    ConnectTracks(Vec<String>, Vec<Track>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -28,6 +29,7 @@ pub struct Jobs {
     pub user: String,
     pub tx: mpsc::Sender<Event>,
     pub limit: Arc<tokio::sync::Semaphore>,
+    pub tracks: Arc<std::sync::Mutex<HashMap<String, Track>>>,
 }
 impl Jobs {
     pub fn send(&self, event: Event) {
@@ -283,6 +285,37 @@ impl Jobs {
                 .await
                 .map_err(|_| "Couldn't load credits.");
             j.send(Event::Credits(uri, result));
+        });
+    }
+    pub fn connect_tracks(&self, uris: Vec<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let mut out = Vec::new();
+            let tracks: Vec<String> = uris
+                .iter()
+                .filter(|u| u.starts_with("spotify:track:"))
+                .cloned()
+                .collect();
+            if !tracks.is_empty() {
+                out.extend(
+                    load_tracks(&j.api, &tracks)
+                        .await
+                        .into_iter()
+                        .filter(|t| t.playable && t.title != "Unavailable track"),
+                );
+            }
+            let pf = Pathfinder::new(j.api.clone());
+            for uri in uris.iter().filter(|u| u.starts_with("spotify:episode:")) {
+                if let Ok(ep) = podcast::load_episode(&pf, uri).await {
+                    out.push(ep.as_track());
+                }
+            }
+            if let Ok(mut cache) = j.tracks.lock() {
+                for track in &out {
+                    cache.insert(track.uri.clone(), track.clone());
+                }
+            }
+            j.send(Event::ConnectTracks(uris, out));
         });
     }
     pub fn canvas_meta(&self, u: String, token: u64) -> tokio::task::JoinHandle<()> {
