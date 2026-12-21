@@ -35,6 +35,44 @@ fn device_icon(kind: connect::DeviceKind) -> Icon {
         _ => Icon::Devices,
     }
 }
+fn draw_connect_active(
+    ui: &mut Ui,
+    card: Rect,
+    dev: &connect::DeviceView,
+    alpha: f32,
+    dy: f32,
+) {
+    if alpha <= 0.002 {
+        return;
+    }
+    let old = ui.opacity;
+    ui.opacity = old * alpha;
+    ui.painter().icon(
+        vec2(card.left() + 34., card.center().y + dy),
+        34.,
+        device_icon(dev.kind),
+        ACCENT,
+    );
+    let tx = card.left() + 68.;
+    let tw = (card.right() - tx - 16.).max(60.);
+    text(
+        ui,
+        rect(tx, card.top() + 16. + dy, tw, 24.),
+        &ellipsize(&dev.name, 30),
+        18.,
+        Weight::Bold,
+        ACCENT,
+    );
+    text(
+        ui,
+        rect(tx, card.top() + 41. + dy, tw, 20.),
+        &ellipsize(&dev.subtitle(), 42),
+        13.,
+        Weight::Medium,
+        ACCENT.lerp(MUTED, 0.45),
+    );
+    ui.opacity = old;
+}
 #[derive(Clone, Copy)]
 struct ArtFx {
     shift_x: f32,
@@ -1057,6 +1095,32 @@ impl Desk {
                     ..Default::default()
                 })
             });
+        let active_id = active.as_ref().map(|d| d.id.as_str()).unwrap_or_default();
+        if self
+            .v
+            .connect_active
+            .as_ref()
+            .map(|d| d.id.as_str())
+            != Some(active_id)
+        {
+            self.v.connect_prev_active = self.v.connect_active.take();
+            if self.v.connect_prev_active.is_some() {
+                self.v.connect_switch_at = ui.ctx.time;
+            }
+            self.v.connect_active = active.clone();
+        } else {
+            self.v.connect_active = active.clone();
+        }
+        let swap = phase(ui.ctx.time, self.v.connect_switch_at, 0.36);
+        if swap < 1. {
+            ui.ctx.request_repaint();
+        }
+        let prev_active = if swap < 1. {
+            self.v.connect_prev_active.clone()
+        } else {
+            self.v.connect_prev_active = None;
+            None
+        };
         let body = ui.available();
         let footer_h = 32.;
         let footer_bottom = 6.;
@@ -1089,120 +1153,16 @@ impl Desk {
                         );
                     }
                     if let Some(dev) = &active {
-                        let local = cluster.device(&local_id).cloned();
-                        let can_play_here = !dev.is_self
-                            && connected
-                            && local.as_ref().is_some_and(|d| d.can_transfer);
-                        let has_copy = can_play_here || dev.disable_volume;
-                        let card = row(ui, if has_copy { 108. } else { 84. });
+                        let card = row(ui, 78.);
                         surface(ui, card, 20., 0.18);
-                        ui.painter().stroke(card, 20., 1., Color::white(0.11));
-                        let icon_box = Rect::from_center_size(
-                            vec2(
-                                card.left() + 49.,
-                                card.top() + if has_copy { 44. } else { 42. },
-                            ),
-                            Vec2::splat(62.),
-                        );
-                        ui.painter()
-                            .fill(icon_box, Corner::Capsule, Color::white(0.10));
-                        ui.painter()
-                            .stroke(icon_box, Corner::Capsule, 1., Color::white(0.14));
-                        ui.painter()
-                            .icon(icon_box.center(), 32., device_icon(dev.kind), WHITE);
-                        let tx = card.left() + 92.;
-                        let tw = (card.right() - tx - 14.).max(60.);
-                        let title_y = if has_copy { card.top() + 14. } else { card.top() + 17. };
-                        text(
-                            ui,
-                            rect(tx, title_y, tw, 26.),
-                            &dev.name,
-                            18.,
-                            Weight::Bold,
-                            WHITE,
-                        );
-                        let (status_line, playing) = if dev.is_self {
-                            let st = if self.local.is_playing() {
-                                "Playing on this computer".to_string()
-                            } else if self.local.paused {
-                                "Paused on this computer".to_string()
-                            } else {
-                                "This computer · Connected".to_string()
-                            };
-                            (st, self.local.is_playing())
-                        } else if cluster.active_device_id == dev.id {
-                            let st = if cluster.player.is_active_playing() {
-                                "Playing"
-                            } else if cluster.player.is_paused {
-                                "Paused"
-                            } else {
-                                "Connected"
-                            };
-                            let title = self
-                                .v
-                                .remote_tracks
-                                .get(&cluster.player.track.uri)
-                                .map(|t| t.title.clone())
-                                .or_else(|| cluster.player.track.metadata.get("title").cloned())
-                                .filter(|s| !s.is_empty());
-                            let line = match title {
-                                Some(title) => format!("{st} · {title}"),
-                                None => st.to_string(),
-                            };
-                            (line, cluster.player.is_active_playing())
-                        } else {
-                            ("Active device".to_string(), false)
-                        };
-                        text(
-                            ui,
-                            rect(tx, title_y + 27., tw, 20.),
-                            &ellipsize(&status_line, 42),
-                            13.,
-                            Weight::Medium,
-                            if playing {
-                                ACCENT.lerp(MUTED, 0.25)
-                            } else {
-                                MUTED
-                            },
-                        );
-                        let row_y = card.top() + 64.;
-                        if can_play_here || dev.disable_volume {
-                            let note_w = (card.right()
-                                - tx
-                                - if can_play_here { 136. + 10. } else { 14. })
-                            .max(40.);
-                            if dev.disable_volume {
-                                let note = if dev.is_self {
-                                    "Ready for remote control"
-                                } else {
-                                    "Volume controlled on device"
-                                };
-                                text(
-                                    ui,
-                                    rect(tx, row_y + 4., note_w, 28.),
-                                    note,
-                                    12.5,
-                                    Weight::Medium,
-                                    FAINT,
-                                );
+                        ui.painter().fill(card, 20., ACCENT.fade(0.10));
+                        ui.painter().stroke(card, 20., 1., ACCENT.fade(0.36));
+                        if let Some(prev) = &prev_active {
+                            if swap < 1. {
+                                draw_connect_active(ui, card, prev, 1. - swap, -4. * swap);
                             }
                         }
-                        if can_play_here {
-                            let b = rect(card.right() - 136., row_y, 122., 36.);
-                            if pill(
-                                ui,
-                                "connect-play-here",
-                                b,
-                                "Play here",
-                                Some(Icon::Play),
-                                false,
-                            ) {
-                                let paused =
-                                    cluster.player.is_paused || !cluster.player.is_active_playing();
-                                transfer =
-                                    Some((cluster.active_device_id.clone(), local_id.clone(), paused));
-                            }
-                        }
+                        draw_connect_active(ui, card, dev, swap, (1. - swap) * 6.);
                     }
                     let others: Vec<connect::DeviceView> = cluster
                         .devices
@@ -1230,23 +1190,45 @@ impl Desk {
                                 .is_some_and(|(id, _)| id == &dev.id);
                             let available =
                                 connected && dev.can_play && !dev.is_offline && dev.can_transfer;
+                            let anim_id = ui.make_id(("connect-row", &dev.id));
+                            let sel = ui
+                                .ctx
+                                .animate_bool(
+                                    anim_id.with("sel"),
+                                    pending,
+                                    Tuning::new(0.34, 0.88),
+                                )
+                                .clamp(0., 1.);
+                            let spin = ui
+                                .ctx
+                                .animate_bool(anim_id.with("spin"), pending, Tuning::SMOOTH)
+                                .clamp(0., 1.);
                             let (r, h) =
                                 hit(ui, ("connect-device", &dev.id), b, &dev.name);
                             let hv = if available { h } else { h * 0.35 };
-                            ui.painter().fill(b, 15., Color::white(0.075 * hv));
-                            if hv > 0.1 {
-                                ui.painter()
-                                    .stroke(b, 15., 1., Color::white(0.08 * hv));
+                            ui.painter().fill(
+                                b,
+                                15.,
+                                Color::white(0.075 * hv).lerp(ACCENT.fade(0.19), sel),
+                            );
+                            if hv > 0.1 || sel > 0.01 {
+                                ui.painter().stroke(
+                                    b,
+                                    15.,
+                                    1.,
+                                    Color::white(0.08 * hv).lerp(ACCENT.fade(0.42), sel),
+                                );
                             }
+                            let base_icon = if dev.is_offline {
+                                FAINT
+                            } else {
+                                MUTED.lerp(WHITE, hv)
+                            };
                             ui.painter().icon(
                                 vec2(b.left() + 33., b.center().y),
                                 28.,
                                 device_icon(dev.kind),
-                                if dev.is_offline {
-                                    FAINT
-                                } else {
-                                    MUTED.lerp(WHITE, hv)
-                                },
+                                base_icon.lerp(ACCENT, sel),
                             );
                             text(
                                 ui,
@@ -1254,7 +1236,7 @@ impl Desk {
                                 &dev.name,
                                 15.5,
                                 Weight::Semibold,
-                                if dev.is_offline { MUTED } else { WHITE },
+                                (if dev.is_offline { MUTED } else { WHITE }).lerp(ACCENT, sel),
                             );
                             text(
                                 ui,
@@ -1262,26 +1244,32 @@ impl Desk {
                                 &dev.subtitle(),
                                 12.5,
                                 Weight::Regular,
-                                MUTED,
+                                MUTED.lerp(ACCENT, sel * 0.75),
                             );
-                            if pending {
-                                spinner(ui, vec2(b.right() - 28., b.center().y), 0.9);
-                            } else if dev.is_offline {
-                                center(
-                                    ui,
-                                    sub(b, b.width() - 86., 0., 74., 58.),
-                                    "Offline",
-                                    12.,
-                                    Weight::Medium,
-                                    FAINT,
-                                );
-                            } else if available && hv > 0.05 {
-                                ui.painter().icon(
-                                    vec2(b.right() - 22., b.center().y),
-                                    16.,
-                                    Icon::ChevronRight,
-                                    MUTED.lerp(WHITE, hv),
-                                );
+                            if spin > 0.01 {
+                                spinner(ui, vec2(b.right() - 28., b.center().y), 0.9 * spin);
+                            }
+                            if spin < 0.99 {
+                                let old = ui.opacity;
+                                ui.opacity = old * (1. - spin);
+                                if dev.is_offline {
+                                    center(
+                                        ui,
+                                        sub(b, b.width() - 86., 0., 74., 58.),
+                                        "Offline",
+                                        12.,
+                                        Weight::Medium,
+                                        FAINT,
+                                    );
+                                } else if available && hv > 0.05 {
+                                    ui.painter().icon(
+                                        vec2(b.right() - 22., b.center().y),
+                                        16.,
+                                        Icon::ChevronRight,
+                                        MUTED.lerp(WHITE, hv),
+                                    );
+                                }
+                                ui.opacity = old;
                             }
                             if r.clicked() && !pending {
                                 if !connected {

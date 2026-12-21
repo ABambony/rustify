@@ -208,37 +208,11 @@ impl Desk {
             MUTED,
         )
     }
-    fn remote_volume_locked(&self) -> bool {
-        self.remote_target().is_some_and(|_| {
-            self.v
-                .connect
-                .cluster
-                .as_ref()
-                .and_then(|c| c.active())
-                .is_some_and(|d| d.disable_volume)
-        })
-    }
     pub fn mute(&mut self) {
-        if self.remote_volume_locked() {
-            return;
-        }
         let volume = self.extra.toggle_mute(self.audio.volume);
         self.set_volume_active(volume);
     }
     pub fn volume(&mut self, ui: &mut Ui, a: Rect) {
-        if self.remote_volume_locked() {
-            ui.painter()
-                .icon(vec2(a.left() + 12., a.center().y), 18., Icon::VolumeX, FAINT);
-            text(
-                ui,
-                sub(a, 28., 0., a.width() - 28., a.height()),
-                "On device",
-                12.5,
-                Weight::Medium,
-                FAINT,
-            );
-            return;
-        }
         let remote = self.remote_target().map(str::to_owned);
         let mut v = remote
             .as_deref()
