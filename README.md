@@ -55,7 +55,7 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
 ## Download
 
 <!-- downloads:start -->
-<table>
+<table align="center">
   <tr>
     <td align="center" valign="top" width="30%">
       <br>
