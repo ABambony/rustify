@@ -547,16 +547,24 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     } else {
         p.fill(b, Corner::Capsule, Color::white(h * 0.115 + t * 0.065));
     }
-    p.icon(
-        b.center(),
-        if mode {
-            b.width().min(b.height()).min(40.) * (0.63 + 0.025 * h)
-        } else {
-            b.width().min(b.height()) * (0.56 + 0.035 * h)
-        },
-        i,
-        MUTED.lerp(WHITE, h).lerp(c, t),
-    );
+    let side = b.width().min(b.height());
+    let size = match i {
+        Icon::TrackDetails
+        | Icon::Lyrics
+        | Icon::MusicQueue
+        | Icon::Connect
+        | Icon::ArrowsOut
+        | Icon::ArrowsIn
+        | Icon::Volume
+        | Icon::VolumeLow
+        | Icon::VolumeX => {
+            let base = if a.width() >= 37. { 24. } else { 22. };
+            base + h - 2. * d
+        }
+        _ if mode => side.min(40.) * (0.63 + 0.025 * h),
+        _ => side * (0.56 + 0.035 * h),
+    };
+    p.icon(b.center(), size, i, MUTED.lerp(WHITE, h).lerp(c, t));
     if r.hovered && !label.is_empty() {
         tooltip(ui.ctx, r.id, r.rect, label)
     }

@@ -238,22 +238,21 @@ impl Desk {
                     .map(|rv| rv.value)
             })
             .unwrap_or(self.audio.volume);
+        let (speaker, label) = if v == 0.0 {
+            (Icon::VolumeX, "Unmute  ·  M")
+        } else if v < 0.5 {
+            (Icon::VolumeLow, "Mute  ·  M")
+        } else {
+            (Icon::Volume, "Mute  ·  M")
+        };
         let mute = ui.add_enabled(!locked, |ui| {
-            icon(
-                ui,
-                "mute",
-                sub(a, 0., 0., 34., 34.),
-                if v == 0.0 {
-                    Icon::VolumeX
-                } else {
-                    Icon::Volume
-                },
-                "Mute  ·  M",
-                false,
-            )
+            icon(ui, "mute", sub(a, 0., 0., 34., 34.), speaker, label, false)
         });
         if mute {
             self.mute()
+        }
+        if a.width() <= 81. {
+            return;
         }
         let b = sub(a, 36., 1., a.width() - 36., 32.);
         let changed = ui
@@ -580,47 +579,38 @@ impl Desk {
         let vol = (xx - start - 50.).clamp(34., 193.);
         let start = xx - 6. - vol;
         self.dj_button(rect(start - 43., a.center().y - 19., 38., 38.));
-        if vol > 81. {
-            self.volume(ui, rect(start, a.top() + 30., vol, 34.))
-        } else if vol > 33.
-            && icon(
-                ui,
-                "mute",
-                rect(start, a.top() + 30., 34., 34.),
-                Icon::Volume,
-                "Mute",
-                false,
-            )
-        {
-            self.mute()
-        }
+        self.volume(ui, rect(start, a.top() + 30., vol, 34.));
         for (i, s, on) in [
-            (Icon::Info, "Track details", self.v.pane == Pane::Details),
             (
-                Icon::Mic,
+                Icon::TrackDetails,
+                "Track details",
+                self.v.pane == Pane::Details,
+            ),
+            (
+                Icon::Lyrics,
                 "Lyrics",
                 self.v.pane == Pane::Lyrics || self.v.expanded && self.v.stage.mode == 1,
             ),
-            (Icon::Queue, "Queue", self.v.pane == Pane::Queue),
-            (Icon::Devices, "Connect", self.v.pane == Pane::Connect),
+            (Icon::MusicQueue, "Queue", self.v.pane == Pane::Queue),
+            (Icon::Connect, "Connect", self.v.pane == Pane::Connect),
             (
                 if self.v.expanded {
-                    Icon::ChevronDown
+                    Icon::ArrowsIn
                 } else {
-                    Icon::Expand
+                    Icon::ArrowsOut
                 },
                 "Now Playing",
                 self.v.expanded,
             ),
         ] {
-            if i == Icon::Info && small {
+            if i == Icon::TrackDetails && small {
                 continue;
             }
             let b = rect(xx, a.center().y - step * 0.5, step, step);
             if icon(ui, s, b, i, s, on) {
                 match i {
-                    Icon::Info => self.v.pane = if on { Pane::None } else { Pane::Details },
-                    Icon::Devices => {
+                    Icon::TrackDetails => self.v.pane = if on { Pane::None } else { Pane::Details },
+                    Icon::Connect => {
                         self.v.pane = if on {
                             Pane::None
                         } else {
@@ -628,11 +618,11 @@ impl Desk {
                             Pane::Connect
                         }
                     }
-                    Icon::Mic if self.v.expanded => {
+                    Icon::Lyrics if self.v.expanded => {
                         self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }, ui.ctx.time)
                     }
-                    Icon::Mic => self.v.pane = if on { Pane::None } else { Pane::Lyrics },
-                    Icon::Queue => self.v.pane = if on { Pane::None } else { Pane::Queue },
+                    Icon::Lyrics => self.v.pane = if on { Pane::None } else { Pane::Lyrics },
+                    Icon::MusicQueue => self.v.pane = if on { Pane::None } else { Pane::Queue },
                     _ => self.expand_player(ui.ctx.time),
                 }
             }
