@@ -252,7 +252,13 @@ impl Desk {
                 .iter()
                 .take(30)
                 .any(|t| t.album.as_ref().is_some_and(|al| !al.name.is_empty()));
-        let title_w = if album { w * 0.43 - 36. } else { w - 267. };
+        let has_plays = ts.iter().any(|t| t.playcount.is_some());
+        let plays = has_plays && if album { w >= 900. } else { w >= 700. };
+        let title_w = if album {
+            (w * 0.43 - 36.).max(120.)
+        } else {
+            w - 267. - if plays { 151. } else { 0. }
+        };
         let head = row(ui, 28.);
         text(
             ui,
@@ -279,6 +285,16 @@ impl Desk {
                 Weight::Medium,
                 FAINT,
             )
+        }
+        if plays {
+            center(
+                ui,
+                sub(head, w - 302., 0., 126., 28.),
+                "Plays",
+                13.,
+                Weight::Medium,
+                FAINT,
+            );
         }
         ui.painter().icon(
             vec2(head.right() - 84., head.center().y),
@@ -365,11 +381,24 @@ impl Desk {
                 self.open(ui.ctx, &uri)
             }
             if let Some(al) = t.album.as_ref().filter(|_| album) {
-                let a = sub(b, title_w + 119., 0., w - title_w - 295., 58.);
+                let album_w = (w - title_w - 295. - if plays { 140. } else { 0. }).max(60.);
+                let a = sub(b, title_w + 119., 0., album_w, 58.);
                 let (link, h) = hit(ui, id.with("album"), a, &al.name);
                 text(ui, a, &al.name, 14., Weight::Regular, MUTED.lerp(WHITE, h));
                 if link.clicked() && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
+                }
+            }
+            if plays {
+                if let Some(n) = t.playcount {
+                    center(
+                        ui,
+                        sub(b, w - 302., 0., 126., 58.),
+                        &format_count(n),
+                        13.,
+                        Weight::Regular,
+                        MUTED,
+                    );
                 }
             }
             if !local_files::is_local_uri(&t.uri)
@@ -392,14 +421,26 @@ impl Desk {
                 Weight::Regular,
                 MUTED,
             );
-            if icon(
+            let menu_open = matches!(
+                &self.v.menu,
+                Some(menus::Menu::Song(song, _)) if song.uri == t.uri
+            );
+            let dots_vis = ui
+                .ctx
+                .animate_bool(id.with("dots-vis"), inside || menu_open, Tuning::new(0.22, 1.0))
+                .clamp(0., 1.);
+            let old_opacity = ui.opacity;
+            ui.opacity = old_opacity * dots_vis;
+            let dots_clicked = icon(
                 ui,
                 id.with("dots"),
                 sub(b, w - 42., 11., 36., 36.),
                 Icon::Ellipsis,
                 "Song options",
                 false,
-            ) || r.secondary_clicked
+            );
+            ui.opacity = old_opacity;
+            if dots_clicked || r.secondary_clicked
             {
                 let source = editable.and_then(|l| {
                     l.uids

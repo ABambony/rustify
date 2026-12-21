@@ -3047,7 +3047,7 @@ mod tests {
             "stats": {"monthlyListeners": 42, "followers": 7},
             "visuals": {"avatarImage": {"sources": [{"url": "https://img/av", "width": 640}]}},
             "discography": {
-                "topTracks": {"items": [{"track": {"uri": "spotify:track:t", "name": "T", "duration": {"totalMilliseconds": 5}}}]},
+                "topTracks": {"items": [{"track": {"uri": "spotify:track:t", "name": "T", "duration": {"totalMilliseconds": 5}, "playcount": "27489481"}}]},
                 "albums": {"items": [{"releases": {"items": [rel]}}]},
                 "singles": {"items": []}, "compilations": {"items": []},
                 "popularReleasesAlbums": {"items": []}
@@ -3059,6 +3059,7 @@ mod tests {
         assert_eq!(a.monthly_listeners, 42);
         assert_eq!(a.top_tracks.len(), 1);
         assert_eq!(a.top_tracks[0].artist_names, "Artist");
+        assert_eq!(a.top_tracks[0].playcount, Some(27_489_481));
         assert_eq!(a.albums.len(), 1);
         assert_eq!(a.albums[0].title, "X");
     }

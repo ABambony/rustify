@@ -337,11 +337,12 @@ impl Desk {
         let dialog = matches!(m, Edit { .. } | Delete(..) | Clear);
         let options = self.options(&m);
         let w = if dialog { 428. } else { 278. };
+        let pad = if dialog { 22. } else { 10. };
         let h = match &m {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
             Delete(..) | Clear => 206.,
-            _ => (options.len() as f32 * 36. + 24.).clamp(74., ctx.screen.height() - 40.),
+            _ => (options.len() as f32 * 38. + 24.).clamp(74., ctx.screen.height() - 40.),
         };
         let area = if dialog {
             Rect::from_center_size(ctx.screen.center(), vec2(w, h))
@@ -360,15 +361,19 @@ impl Desk {
         ctx.painter(block, s).fill(
             s,
             0.,
-            Color::black(if dialog { 0.52 * t } else { 0.17 * t }),
+            Color::black(if dialog { 0.52 * t } else { 0.14 * t }),
         );
         let mut close = escape || ctx.pressed_outside(area);
         let mut selected = None;
         let offset = 1. - presence;
-        Panel::new(("options",self.v.menu_time.to_bits()),area.scale_from_center(1.-0.08*offset,1.-0.12*offset)).presence(1.-offset).order(Order::Popup).padding(if dialog{22.}else{9.}).corner(24.).show(ctx,|ui|{
+        Panel::new(("options",self.v.menu_time.to_bits()),area.scale_from_center(1.-0.08*offset,1.-0.12*offset))
+            .presence(1.-offset)
+            .order(Order::Popup)
+            .padding(pad)
+            .corner(if dialog { 24. } else { 22. })
+            .show(ctx,|ui|{
  if closing || close { freeze_menu(ui); }
  let a=ui.available();
- ui.painter().fill(a.expand(if dialog{21.}else{8.}),23.,Color::hex(0x171424).fade(0.82));
  match &mut m{
  Edit{uri,name,desc,folder}=>{
  let create=uri.is_empty();
@@ -396,11 +401,18 @@ impl Desk {
  ScrollArea::new().show(ui,|ui|{
  ui.spacing=0.;
  for(n,(i,label,d))in options.into_iter().enumerate(){
- let b=row(ui,36.);
+ let b=row(ui,38.);
  if !ui.clip.intersects(&b){continue}
- let(r,h)=hit(ui,n,b,&label);let c=if i==Icon::Trash{PINK}else{WHITE};
- ui.painter().fill(b,11.,Color::white(0.12*h));ui.painter().icon(vec2(b.left()+19.,b.center().y),18.,i,c);
- text(ui,sub(b,40.,0.,b.width()-50.,36.),&label,14.5,Weight::Medium,c);
+ let(r,h)=hit(ui,n,b,&label);
+ let down=press(ui,&r);
+ let item=b.shrink(down*1.5);
+ let danger=i==Icon::Trash;
+ let icon_color=if danger||i==Icon::Heart{PINK}else{MUTED.lerp(WHITE,h)};
+ let mut p=ui.painter();
+ p.fill(item,12.,Color::white(0.105*h));
+ p.stroke(item,12.,1.,Color::white(0.075*h));
+ p.icon(vec2(item.left()+20.,item.center().y),18.,i,icon_color);
+ text(ui,sub(item,42.,0.,item.width()-52.,38.),&label,14.5,Weight::Medium,if danger{PINK}else{WHITE});
  if r.clicked(){selected=Some(d)}
  }
  });
