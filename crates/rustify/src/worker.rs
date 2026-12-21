@@ -9,8 +9,8 @@ pub enum Event {
     Saved(String, u64, bool),
     Page(Route, u64, Result<Arc<Page>, &'static str>),
     Art(String, Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>),
-    Canvas(String, Option<canvas::CanvasInfo>),
-    Movie(String, Vec<Arc<Vec<u8>>>),
+    Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
+    Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
@@ -236,15 +236,20 @@ impl Jobs {
             let _ = save_recent_searches(&pf, &[uri]).await;
         });
     }
-    pub fn canvas_meta(&self, u: String) -> tokio::task::JoinHandle<()> {
+    pub fn canvas_meta(&self, u: String, token: u64) -> tokio::task::JoinHandle<()> {
         let j = self.clone();
         tokio::spawn(async move {
             let pf = Pathfinder::new(j.api.clone());
-            let info = canvas::load_canvas(&pf, &u).await.ok().flatten();
-            j.send(Event::Canvas(u, info));
+            let result = canvas::load_canvas(&pf, &u).await.map_err(|_| ());
+            j.send(Event::Canvas(u, token, result));
         })
     }
-    pub fn movie(&self, u: String, info: canvas::CanvasInfo) -> tokio::task::JoinHandle<()> {
+    pub fn movie(
+        &self,
+        u: String,
+        info: canvas::CanvasInfo,
+        token: u64,
+    ) -> tokio::task::JoinHandle<()> {
         let j = self.clone();
         tokio::spawn(async move {
             let frames = async {
@@ -258,7 +263,7 @@ impl Jobs {
             }
             .await
             .unwrap_or_default();
-            j.send(Event::Movie(u, frames));
+            j.send(Event::Movie(u, token, frames));
         })
     }
 }

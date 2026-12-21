@@ -734,21 +734,30 @@ impl Desk {
                     }
                 }
                 Event::Art(u, img) => self.art.insert(ctx, u, img),
-                Event::Canvas(u, info) => {
-                    if self.movie.uri == u {
+                Event::Canvas(u, token, result) => {
+                    if self.movie.uri == u
+                        && self.movie.token == token
+                        && self.movie.meta_task.is_some()
+                    {
                         self.movie.meta_task = None;
-                        let has = info.is_some();
-                        self.movie.info = info;
-                        self.movie.available = Some(has);
+                        match result {
+                            Ok(Some(info)) => self.movie.meta_loaded(info),
+                            Ok(None) => self.movie.meta_missing(),
+                            Err(()) => self.movie.meta_failed(ctx.time),
+                        }
                     }
                 }
-                Event::Movie(u, frames) => {
-                    if self.movie.uri == u && self.movie.task.is_some() {
-                        let ok = !frames.is_empty();
-                        self.movie.frames = frames;
-                        self.movie.available = Some(ok);
+                Event::Movie(u, token, frames) => {
+                    if self.movie.uri == u
+                        && self.movie.token == token
+                        && self.movie.task.is_some()
+                    {
                         self.movie.task = None;
-                        self.movie.start = ctx.time;
+                        if frames.is_empty() {
+                            self.movie.video_failed(ctx.time);
+                        } else {
+                            self.movie.video_loaded(ctx.time, frames);
+                        }
                     }
                 }
                 Event::History(searches) => {
@@ -841,10 +850,21 @@ impl Desk {
                 self.movie.available = Some(false);
             }
         }
+        let can_canvas =
+            cfg!(windows) && uri.starts_with("spotify:track:") && !ctx.software_renderer();
         let panel = (self.v.pane == Pane::Details || self.v.expanded)
             && !ctx.software_renderer() && !uri.is_empty();
-        if panel && self.movie.available.is_none() && self.movie.meta_task.is_none() {
-            self.movie.meta_task = Some(self.jobs.canvas_meta(uri.to_owned()));
+        // Look up Canvas metadata as soon as a track starts, so opening Now Playing does not
+        // depend on the first request completing. Failures are retried instead of cached as
+        // "unavailable", which used to last until the next track change.
+        if can_canvas
+            && self.extra.canvas
+            && self.movie.available.is_none()
+            && self.movie.meta_task.is_none()
+            && self.movie.meta_due(ctx.time)
+        {
+            let token = self.movie.next_token();
+            self.movie.meta_task = Some(self.jobs.canvas_meta(uri.to_owned(), token));
         }
         let visible = panel && (self.v.pane == Pane::Details || self.v.stage.mode == 0);
         if !visible || !self.extra.canvas {
@@ -858,10 +878,11 @@ impl Desk {
         if self.movie.available == Some(true)
             && self.movie.frames.is_empty()
             && self.movie.task.is_none()
+            && self.movie.video_due(ctx.time)
         {
             if let Some(info) = self.movie.info.clone() {
-                let uri = self.movie.uri.clone();
-                self.movie.task = Some(self.jobs.movie(uri, info));
+                let token = self.movie.next_token();
+                self.movie.task = Some(self.jobs.movie(uri.to_owned(), info, token));
             }
         }
     }

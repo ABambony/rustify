@@ -1,6 +1,10 @@
 use super::*;
 use menus::Menu;
 use worker::{FPS, VH, VW};
+const CANVAS_RETRY_DELAYS: [f64; 3] = [1.5, 4., 10.];
+fn canvas_retry_delay(failures: u32) -> f64 {
+    CANVAS_RETRY_DELAYS[(failures.saturating_sub(1) as usize).min(CANVAS_RETRY_DELAYS.len() - 1)]
+}
 #[derive(Default)]
 pub struct Movie {
     pub uri: String,
@@ -11,6 +15,11 @@ pub struct Movie {
     pub frames: Vec<Arc<Vec<u8>>>,
     pub start: f64,
     pub last_visible: f64,
+    pub token: u64,
+    pub meta_retry_at: f64,
+    pub meta_failures: u32,
+    pub video_retry_at: f64,
+    pub video_failures: u32,
     tex: Option<ImageId>,
     last: usize,
 }
@@ -23,7 +32,9 @@ impl Movie {
             t.abort()
         }
         self.release_video(ctx);
-        *self = Self::default()
+        let token = self.token;
+        *self = Self::default();
+        self.token = token;
     }
     pub fn release_video(&mut self, ctx: &mut Context) {
         if let Some(t) = self.task.take() {
@@ -34,6 +45,55 @@ impl Movie {
         }
         self.frames.clear();
         self.last = 0;
+        self.video_retry_at = 0.;
+        self.video_failures = 0;
+    }
+    pub fn next_token(&mut self) -> u64 {
+        self.token = self.token.wrapping_add(1).max(1);
+        self.token
+    }
+    pub fn meta_due(&self, now: f64) -> bool {
+        now >= self.meta_retry_at
+    }
+    pub fn video_due(&self, now: f64) -> bool {
+        now >= self.video_retry_at
+    }
+    pub fn meta_loaded(&mut self, info: canvas::CanvasInfo) {
+        self.info = Some(info);
+        self.available = Some(true);
+        self.meta_failures = 0;
+        self.meta_retry_at = 0.;
+    }
+    pub fn meta_missing(&mut self) {
+        self.info = None;
+        self.available = Some(false);
+        self.meta_failures = 0;
+        self.meta_retry_at = 0.;
+    }
+    pub fn meta_failed(&mut self, now: f64) {
+        self.info = None;
+        self.available = None;
+        self.meta_failures = self.meta_failures.saturating_add(1);
+        self.meta_retry_at = now + canvas_retry_delay(self.meta_failures);
+    }
+    pub fn video_loaded(&mut self, now: f64, frames: Vec<Arc<Vec<u8>>>) {
+        self.frames = frames;
+        self.available = Some(true);
+        self.video_failures = 0;
+        self.video_retry_at = 0.;
+        self.start = now;
+        self.last = 0;
+    }
+    pub fn video_failed(&mut self, now: f64) {
+        self.frames.clear();
+        self.last = 0;
+        self.video_failures = self.video_failures.saturating_add(1);
+        if self.video_failures >= 3 {
+            self.available = Some(false);
+            self.video_retry_at = f64::INFINITY;
+        } else {
+            self.video_retry_at = now + canvas_retry_delay(self.video_failures);
+        }
     }
     pub fn light(&self) -> Option<(Color, Color)> {
         let data = self.frames.get(self.last)?;
@@ -91,6 +151,15 @@ impl Movie {
         }
     }
 }
+fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> f32 {
+    if let Some(seek) = seek {
+        return seek.clamp(0., 1.);
+    }
+    // Match the normal 8 Hz playback tick so a 60 fps lyric sweep does not
+    // redraw the distant progress bar and its glass every frame.
+    let ms = position_ms / 125 * 125;
+    (ms as f32 / duration_ms.max(1) as f32).clamp(0., 1.)
+}
 pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
     if l.sync_type == "UNSYNCED" {
         return None;
@@ -99,12 +168,8 @@ pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
 }
 impl Desk {
     pub fn progress(&mut self, ui: &mut Ui, a: Rect) {
-        let duration = self.audio.duration_ms;
-        let mut pos = self
-            .v
-            .seek
-            .unwrap_or(self.audio.position_ms as f32 / duration.max(1) as f32)
-            .clamp(0., 1.);
+        let duration = self.audio.duration_ms.max(1);
+        let mut pos = displayed_progress(self.audio.position_ms, duration, self.v.seek);
         let pad = if duration >= 3600000 { 62. } else { 46. };
         let b = sub(a, pad, 0., a.width() - 2. * pad, 32.);
         let r = ui.in_rect("seek", b, |ui| {
@@ -717,5 +782,51 @@ mod tests {
         assert_eq!(active_line(&l, 1400), Some(1));
         l.sync_type = "UNSYNCED".into();
         assert_eq!(active_line(&l, 1400), None)
+    }
+    #[test]
+    fn progress_updates_once_per_playback_tick() {
+        assert_eq!(displayed_progress(124, 1000, None), 0.);
+        assert_eq!(displayed_progress(125, 1000, None), 0.125);
+        assert_eq!(displayed_progress(999, 1000, None), 0.875);
+        assert_eq!(displayed_progress(999, 1000, Some(0.42)), 0.42);
+    }
+    #[test]
+    fn canvas_metadata_errors_are_retried_not_cached_missing() {
+        let mut m = Movie::default();
+        m.meta_failed(10.);
+        assert_eq!(m.available, None);
+        assert!(!m.meta_due(11.4));
+        assert!(m.meta_due(12.));
+        m.meta_failed(12.);
+        assert!(!m.meta_due(15.9));
+        assert!(m.meta_due(16.));
+        m.meta_loaded(canvas::CanvasInfo::default());
+        assert_eq!(m.available, Some(true));
+        assert!(m.info.is_some());
+        assert!(m.meta_due(0.));
+        m.meta_missing();
+        assert_eq!(m.available, Some(false));
+        assert!(m.info.is_none());
+    }
+    #[test]
+    fn canvas_tokens_and_video_failures_keep_canvas_known() {
+        let mut m = Movie::default();
+        let first = m.next_token();
+        let second = m.next_token();
+        assert!(second > first);
+        m.meta_loaded(canvas::CanvasInfo::default());
+        m.video_failed(5.);
+        assert_eq!(m.available, Some(true));
+        assert!(!m.video_due(6.4));
+        assert!(m.video_due(6.5));
+        m.video_failed(7.);
+        assert_eq!(m.available, Some(true));
+        m.video_failed(12.);
+        assert_eq!(m.available, Some(false));
+        assert!(!m.video_due(100.));
+        m.video_loaded(20., vec![Arc::new(vec![0; 16])]);
+        assert_eq!(m.available, Some(true));
+        assert_eq!(m.frames.len(), 1);
+        assert!(m.video_due(20.));
     }
 }
