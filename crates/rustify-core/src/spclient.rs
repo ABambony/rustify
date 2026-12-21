@@ -72,6 +72,13 @@ fn shared_memory_cache() -> &'static Mutex<VecDeque<MemoryAudio>> {
     CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
+// One PlayPlay VM copy at a time keeps background fetches from stacking
+// several large decryption memory images.
+fn shared_playplay() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 impl SpClient {
     pub fn new(api: ApiClient) -> Self {
         Self { api }
@@ -670,17 +677,22 @@ impl SpClient {
                     .await?
             }
         };
-        let mut engine = PlayPlayEngine::new()
-            .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
-        let key = engine
-            .derive(&license)
-            .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
-        engine
-            .init_cipher(&key)
-            .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
-        engine
-            .decrypt(0, &mut enc)
-            .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+        {
+            let _playplay = shared_playplay()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut engine = PlayPlayEngine::new()
+                .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+            let key = engine
+                .derive(&license)
+                .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+            engine
+                .init_cipher(&key)
+                .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+            engine
+                .decrypt(0, &mut enc)
+                .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+        }
         // Some Spotify Ogg objects carry trailing container padding; decode
         // handles trimming, but keep decryption output byte-exact here.
         Ok((chosen.format, enc))
