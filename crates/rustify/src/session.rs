@@ -615,7 +615,16 @@ impl Desk {
     }
     pub fn set_volume_active(&mut self, volume: f32) {
         if let Some(id) = self.remote_target().map(str::to_owned) {
-            self.connect.set_volume(&id, volume);
+            let locked = self
+                .v
+                .connect
+                .cluster
+                .as_ref()
+                .and_then(|c| c.active())
+                .is_some_and(|d| d.id == id && d.disable_volume);
+            if !locked {
+                self.connect.set_volume(&id, volume);
+            }
         } else {
             self.player.set_volume(volume);
         }
@@ -790,7 +799,18 @@ impl Desk {
             }
         }
         if let Some((target, value)) = send_volume {
-            self.connect.set_volume(&target, value);
+            let locked = self
+                .v
+                .connect
+                .cluster
+                .as_ref()
+                .and_then(|c| c.device(&target))
+                .is_some_and(|d| d.disable_volume);
+            if !locked {
+                self.connect.set_volume(&target, value);
+            } else {
+                self.v.connect_volume = None;
+            }
         }
         if let Some((target, at)) = self.v.connect_pending.clone() {
             let active = self

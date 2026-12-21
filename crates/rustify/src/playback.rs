@@ -208,12 +208,26 @@ impl Desk {
             MUTED,
         )
     }
+    fn remote_volume_locked(&self) -> bool {
+        self.remote_target().is_some_and(|id| {
+            self.v
+                .connect
+                .cluster
+                .as_ref()
+                .and_then(|c| c.active())
+                .is_some_and(|d| d.id == id && d.disable_volume)
+        })
+    }
     pub fn mute(&mut self) {
+        if self.remote_volume_locked() {
+            return;
+        }
         let volume = self.extra.toggle_mute(self.audio.volume);
         self.set_volume_active(volume);
     }
     pub fn volume(&mut self, ui: &mut Ui, a: Rect) {
         let remote = self.remote_target().map(str::to_owned);
+        let locked = self.remote_volume_locked();
         let mut v = remote
             .as_deref()
             .and_then(|id| {
@@ -224,30 +238,35 @@ impl Desk {
                     .map(|rv| rv.value)
             })
             .unwrap_or(self.audio.volume);
-        if icon(
-            ui,
-            "mute",
-            sub(a, 0., 0., 34., 34.),
-            if v == 0.0 {
-                Icon::VolumeX
-            } else {
-                Icon::Volume
-            },
-            "Mute  ·  M",
-            false,
-        ) {
+        let mute = ui.add_enabled(!locked, |ui| {
+            icon(
+                ui,
+                "mute",
+                sub(a, 0., 0., 34., 34.),
+                if v == 0.0 {
+                    Icon::VolumeX
+                } else {
+                    Icon::Volume
+                },
+                "Mute  ·  M",
+                false,
+            )
+        });
+        if mute {
             self.mute()
         }
         let b = sub(a, 36., 1., a.width() - 36., 32.);
         let changed = ui
             .in_rect("volume", b, |ui| {
-                ui.add(
-                    Slider::new(&mut v, 0.0..=1.0)
-                        .scale(0.59)
-                        .width(b.width())
-                        .tint(WHITE)
-                        .track_color(Color::white(0.18)),
-                )
+                ui.add_enabled(!locked, |ui| {
+                    ui.add(
+                        Slider::new(&mut v, 0.0..=1.0)
+                            .scale(0.59)
+                            .width(b.width())
+                            .tint(WHITE)
+                            .track_color(Color::white(0.18)),
+                    )
+                })
             })
             .changed();
         if changed {

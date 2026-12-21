@@ -620,7 +620,8 @@ impl Client {
                     "Connect unavailable"
                 }
             })?;
-        if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        if !(200..=299).contains(&status) {
             let kind = if path.contains("/transfer/") {
                 "Transfer HTTP"
             } else if path.contains("/volume/") {
@@ -628,14 +629,22 @@ impl Client {
             } else {
                 "Command HTTP"
             };
-            diagnostic(kind, resp.status().as_u16() as u64);
+            diagnostic(kind, status as u64);
         }
-        match resp.status().as_u16() {
+        match status {
             200..=299 => resp
                 .bytes()
                 .await
                 .map(|b| b.to_vec())
                 .map_err(|_| "Incomplete response"),
+            400 => {
+                let text = resp.text().await.unwrap_or_default();
+                if text.contains("DEVICE_DOES_NOT_SUPPORT_COMMAND") {
+                    Err("Volume is controlled on the device")
+                } else {
+                    Err("Connect request failed")
+                }
+            }
             401 => {
                 let _ = self.session.refresh_after_unauthorized(&token).await;
                 Err("Refreshing session")
@@ -1276,6 +1285,7 @@ async fn handle_request(req: Request, client: &Client, view: &watch::Sender<Conn
         }
         Request::Volume { target, raw } => match client.set_volume(&target, raw).await {
             Ok(()) => optimistic_volume(view, &target, raw),
+            Err("Volume is controlled on the device") => {}
             Err(e) => set_error(view, e),
         },
     }
