@@ -1,37 +1,31 @@
 # Rustify for macOS
 
-The macOS build is intended to run on GitHub Actions (macOS runner) or on a Mac
-with Xcode Command Line Tools — a `.app` cannot be built on Windows/Linux
-without the Apple SDK.
+Download the universal DMG or ZIP from [Releases](https://github.com/Davidonchik/rustify/releases/latest).
+Both support Apple Silicon and Intel Macs running macOS 12 or later.
 
 ## Building with GitHub Actions
 
-The unified workflow lives in `.github/workflows/release.yml`. It builds
-Windows, Linux, and macOS, then automatically creates or updates a GitHub
-Release with all ready-to-download files and `SHA256SUMS.txt`.
+The **Release** workflow (`.github/workflows/release.yml`) builds both Mac
+architectures, combines them with `lipo`, and publishes the DMG and ZIP
+alongside the Windows and Linux packages and `SHA256SUMS.txt`.
 
-1. Create a GitHub repository and push the contents of `projects/rustify` (not
-   the whole `reverse` workspace):
+Maintainers: commit the new version in `Cargo.toml` and `Cargo.lock` along
+with `RELEASE_NOTES.md`. To publish a new version, run this from the
+repository root on the release commit:
 
-   ```sh
-   cd projects/rustify
-   git init
-   git add .
-   git commit -m "Rustify 0.1.2"
-   git branch -M main
-   git remote add origin git@github.com:<user>/<repo>.git
-   git push -u origin main
-   ```
+```sh
+version=$(awk -F '"' '/^version = "/ {print $2; exit}' Cargo.toml)
+test -n "$version" && git tag "v$version" && git push origin "refs/tags/v$version"
+```
 
-2. Start the build:
-   - manually: **Actions → Release → Run workflow**; or
-   - push a version tag matching `Cargo.toml`, for example `git tag v0.1.2 && git push origin v0.1.2`.
+For a local build on a Mac with Rust and Xcode Command Line Tools:
 
-3. Once finished, open **Releases** to find:
-   - `Rustify-<version>-macos-universal.dmg` and `.zip` (universal: Apple Silicon + Intel);
-   - Windows `.exe`;
-   - Linux `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, `.tar.gz`, and the raw binary;
-   - `SHA256SUMS.txt`.
+```sh
+cargo build --locked --release --workspace
+ARCH=$(uname -m) bash scripts/package-macos.sh target/release/Rustify target/release/rustify-cli
+```
+
+This creates a single-architecture app, DMG, and ZIP in `dist/macos/`.
 
 ## Running on a Mac
 

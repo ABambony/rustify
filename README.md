@@ -62,7 +62,7 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
       <img src="docs/downloads/windows.svg" width="60" alt=""><br>
       <strong>Windows</strong><br>
       <sub>x64 · Setup</sub><br><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/Rustify-0.1.3-windows-x86_64-Setup.exe"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for Windows"></a>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/Rustify-0.1.4-windows-x86_64-Setup.exe"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for Windows"></a>
       <br><br>
       <a href="#windows-installation">How to install</a>
     </td>
@@ -71,7 +71,7 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
       <img src="docs/downloads/macos.svg" width="60" alt=""><br>
       <strong>macOS</strong><br>
       <sub>Apple silicon &amp; Intel · 12+</sub><br><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/Rustify-0.1.3-macos-universal.dmg"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for macOS (DMG)"></a>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/Rustify-0.1.4-macos-universal.dmg"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for macOS (DMG)"></a>
       <br><br>
       <a href="MACOS.md#running-on-a-mac">First launch</a>
     </td>
@@ -80,20 +80,20 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
       <img src="docs/downloads/linux.svg" width="60" alt=""><br>
       <strong>Linux</strong><br>
       <sub>x86_64 · glibc 2.39+</sub><br><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/rustify_0.1.3_amd64.deb"><b>Ubuntu / Debian</b> · DEB</a><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/rustify-0.1.3-1.x86_64.rpm"><b>Fedora</b> · RPM</a><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/rustify-0.1.3-1-x86_64.pkg.tar.zst"><b>Arch / Manjaro</b> · PKG</a><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/Rustify-0.1.3-x86_64.AppImage"><b>Other distros</b> · AppImage</a>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/rustify_0.1.4_amd64.deb"><b>Ubuntu / Debian</b> · DEB</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/rustify-0.1.4-1.x86_64.rpm"><b>Fedora</b> · RPM</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/rustify-0.1.4-1-x86_64.pkg.tar.zst"><b>Arch / Manjaro</b> · PKG</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/Rustify-0.1.4-x86_64.AppImage"><b>Other distros</b> · AppImage</a>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <a href="https://github.com/Davidonchik/rustify/releases/tag/v0.1.3">Rustify 0.1.3</a>
-  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/Rustify-0.1.3-windows-x86_64.exe">Windows portable</a>
-  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/Rustify-0.1.3-macos-universal.zip">macOS ZIP</a>
-  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/rustify-0.1.3-linux-x86_64.tar.gz">Linux tar.gz</a>
-  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.3/SHA256SUMS.txt">SHA-256 checksums</a>
+  <a href="https://github.com/Davidonchik/rustify/releases/tag/v0.1.4">Rustify 0.1.4</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/Rustify-0.1.4-windows-x86_64.exe">Windows portable</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/Rustify-0.1.4-macos-universal.zip">macOS ZIP</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/rustify-0.1.4-linux-x86_64.tar.gz">Linux tar.gz</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.4/SHA256SUMS.txt">SHA-256 checksums</a>
 </p>
 
 <details>
@@ -104,28 +104,28 @@ Choose one block. The packages add Rustify to your application menu. AppImage ru
 **Ubuntu 24.04+ / Debian 13+**
 
 ```sh
-curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.3/rustify_0.1.3_amd64.deb &&
-sudo apt install ./rustify_0.1.3_amd64.deb
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.4/rustify_0.1.4_amd64.deb &&
+sudo apt install ./rustify_0.1.4_amd64.deb
 ```
 
 **Fedora**
 
 ```sh
-curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.3/rustify-0.1.3-1.x86_64.rpm &&
-sudo dnf install ./rustify-0.1.3-1.x86_64.rpm
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.4/rustify-0.1.4-1.x86_64.rpm &&
+sudo dnf install ./rustify-0.1.4-1.x86_64.rpm
 ```
 
 **Arch Linux / Manjaro**
 
 ```sh
-curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.3/rustify-0.1.3-1-x86_64.pkg.tar.zst &&
-sudo pacman -U ./rustify-0.1.3-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.4/rustify-0.1.4-1-x86_64.pkg.tar.zst &&
+sudo pacman -U ./rustify-0.1.4-1-x86_64.pkg.tar.zst
 ```
 
 **AppImage** · No root access required
 
 ```sh
-curl -fLo Rustify.AppImage https://github.com/Davidonchik/rustify/releases/download/v0.1.3/Rustify-0.1.3-x86_64.AppImage &&
+curl -fLo Rustify.AppImage https://github.com/Davidonchik/rustify/releases/download/v0.1.4/Rustify-0.1.4-x86_64.AppImage &&
 chmod +x Rustify.AppImage &&
 ./Rustify.AppImage
 ```
@@ -145,7 +145,7 @@ For a per-user installation, extract the Linux tar.gz and run `./install.sh` ins
 - Lyrics, Canvas (Windows), and Discord Rich Presence with a built-in application;
 - system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
 - Spotify DJ for eligible Premium accounts: open DJ beside the volume slider, then type a request, pick a suggestion, or let DJ choose. DJ's spoken introductions bypass the music equalizer. Use **Skip speech** to skip one introduction or **Auto-skip voice** to skip all of them;
-- [Spotify Connect receiver (beta)](#spotify-connect-beta) for playback control from your phone;
+- [Spotify Connect (beta)](#spotify-connect-beta) for two-way playback control and device switching;
 - GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
 - one running copy: launching Rustify again brings the open window forward, and reinstalling closes it automatically;
 - Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
@@ -160,17 +160,17 @@ Spotify Connect registers Rustify as a private session: you can still control pl
 
 ## Spotify Connect (beta)
 
-Starting with Rustify 0.1.2, you can control desktop playback from the Spotify app on your phone.
+Sign in to the same Spotify account on both devices and enable **Settings → Playback → Spotify Connect (beta)** in Rustify.
 
-1. Sign in to Rustify and the Spotify mobile app with the same account.
-2. Check **Settings → Playback → Spotify Connect (beta)** in Rustify.
-3. Start a track on your computer, then open the device picker in Spotify on your phone and select **Rustify**.
+- To control Rustify from your phone, select **Rustify** in Spotify’s device picker.
+- To control another device from Rustify, start playback on that device and use Rustify’s player bar.
+- To move playback, open **Connect** in the player bar and choose a device.
 
-Try pausing, skipping, seeking, adjusting the volume, or choosing a different track, album, or playlist. Support can vary by account and controller. Rustify uses Spotify's servers for discovery. Local network pairing and Jam are outside the scope of this beta.
+Remote volume control depends on the device. If the slider is disabled, adjust the volume on the device playing the music.
 
 ## Windows installation
 
-Version 0.1.2 runs directly from the downloaded `.exe`. Starting with 0.1.3, you can also install Rustify for your Windows account.
+Run the portable `.exe` directly or use **Setup** to install Rustify for your Windows account.
 
 Open **Setup** or choose **Settings → Install Rustify** in a portable copy. The default folder is `%LOCALAPPDATA%\Programs\Rustify`. Click the free space indicator to switch drives, or use **Browse** to choose a folder. The bar shows how much space is in use. Setup adds a Start menu shortcut and, by default, a desktop shortcut. Rustify opens automatically when installation finishes. You can delete the downloaded installer afterwards.
 
@@ -180,7 +180,7 @@ Updates replace `Rustify.exe` in place and show a short list of changes once on 
 
 | OS | Build / run |
 | --- | --- |
-| Windows | `cargo build --release --offline --workspace`, then run `target\release\Rustify.exe`. Run `.\scripts\package-windows.ps1` to create both downloads in `dist\windows`. |
+| Windows | `cargo build --locked --release --workspace`, then run `target\release\Rustify.exe`. Run `.\scripts\package-windows.ps1` to create both downloads in `dist\windows`. |
 | Linux | Build from source with `cargo build --release --workspace`; dependencies and run notes are in [LINUX.md](LINUX.md) |
 | macOS | The GitHub Actions workflow `.github/workflows/release.yml` builds universal `.app`/`.dmg`/`.zip` bundles; see [MACOS.md](MACOS.md) |
 
@@ -224,7 +224,7 @@ Tokens, keys, and `session.json` are never committed to the repository.
 - Widevine / MP4 video tracks (music videos, video podcasts) are not supported;
 - audiobooks on a free account may require Premium (PlayPlay license 403);
 - Canvas video is currently Windows-only;
-- Connect is experimental and receive-only. Queue editing, Jam, and controlling other devices from Rustify are unavailable;
+- Connect is experimental. Remote queue reordering, local network pairing, and Jam are unavailable;
 - Spotify DJ plays spoken introductions between tracks;
 - play history is not sent to the server (Recents are read-only).
 

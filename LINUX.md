@@ -1,5 +1,8 @@
 # Rustify for Linux
 
+Download a package for x86_64 from [Releases](https://github.com/Davidonchik/rustify/releases/latest).
+See the [installation commands](https://github.com/Davidonchik/rustify#download) for Debian, Fedora, Arch, and AppImage.
+
 ## Building from source
 
 You need Rust (edition 2021), `pkg-config`, and the development packages:
@@ -7,7 +10,7 @@ You need Rust (edition 2021), `pkg-config`, and the development packages:
 ```sh
 sudo apt install build-essential pkg-config libasound2-dev libssl-dev \
   libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev libzstd-dev zlib1g-dev
-cargo build --release --workspace
+cargo build --locked --release --workspace
 ./target/release/Rustify
 ```
 
@@ -15,7 +18,8 @@ Prebuilt packages are published to GitHub Releases by
 `.github/workflows/release.yml`. You can also build them locally:
 
 ```sh
-./scripts/package-linux.sh
+sudo apt install rpm libarchive-tools file curl zstd
+bash scripts/package-linux.sh
 # outputs in dist/linux: .deb, .rpm, Arch .pkg.tar.zst, AppImage, .tar.gz,
 # raw binary for the in-app updater, and SHA256SUMS.txt
 ```
@@ -36,6 +40,7 @@ Login uses the in-app OAuth device flow; the Windows Spotify session and
 ## What works
 
 - catalog, search, library, playlists, likes, queue, autoplay, and lyrics;
+- Spotify Connect (beta): control playback and switch devices from the player bar;
 - Ogg/FLAC/local file playback via ALSA (`cpal`);
 - Basic/Pro equalizer and effects Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
 - glass UI (Vulkan via wgpu, Wayland/X11 via winit);
