@@ -361,8 +361,8 @@ impl Desk {
                 ui.painter().gradient(
                     full,
                     30.,
-                    Color::hex(0x17161e).fade(0.93),
-                    Color::hex(0x050507).fade(0.96),
+                    Color::hex(0x17161e).fade(0.78),
+                    Color::hex(0x050507).fade(0.86),
                     vec2(0.18, 1.),
                 );
                 ui.painter().stroke(full, 30., 1., Color::white(0.14));

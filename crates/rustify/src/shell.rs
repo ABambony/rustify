@@ -119,6 +119,7 @@ impl Desk {
         }
     }
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
+        self.v.right_targets.clear();
         let show_news = self.news.as_ref().is_some_and(|news| {
             news.visible()
                 || (matches!(self.route, Route::Home(_))
@@ -318,6 +319,7 @@ impl Desk {
             .show(ctx, |ui| self.bar(ui, bar));
         self.dj_panel(ctx);
         self.menu(ctx);
+        self.credits_modal(ctx);
         self.artist_modal(ctx);
         if show_news {
             if self.news.as_mut().is_some_and(|news| news.show(ctx)) {
@@ -782,6 +784,8 @@ impl Desk {
                             if !ui.clip.intersects(&b) {
                                 continue;
                             }
+                            let menu = Menu::library_item(item);
+                            self.v.right_targets.push((b, menu.clone()));
                             let (r, h) = hit(ui, &item.uri, b, &item.name);
                             let on = self.route.uri() == item.uri;
                             ui.painter().fill(
@@ -826,7 +830,8 @@ impl Desk {
                                 }
                             }
                             if r.secondary_clicked {
-                                self.popup(ui.ctx, Menu::Library(item.clone()))
+                                let menu = Menu::library_item(item);
+                                self.popup(ui.ctx, menu)
                             }
                         }
                     })

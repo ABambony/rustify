@@ -403,6 +403,9 @@ impl Desk {
         };
         ui.opacity = page_alpha;
         if !old && interactive {
+            self.v
+                .right_targets
+                .push((active, Menu::track(song.clone(), None)));
             let (r, _) = hit(ui, "toggle", active, "Play or pause");
             if r.clicked() {
                 self.toggle()
@@ -656,7 +659,16 @@ impl Desk {
                     "Featured artist"
                 };
                 if !ar.uri.is_empty() {
-                    if link_text(
+                    let link_w = ui
+                        .ctx
+                        .measure(&ar.name, 15.5, Weight::Semibold)
+                        .x
+                        .min(name_a.width());
+                    self.v.right_targets.push((
+                        rect(name_a.left(), name_a.top(), link_w, name_a.height()),
+                        Menu::artist(ar.clone()),
+                    ));
+                    let (clicked, secondary) = link_text_ex(
                         ui,
                         ("credit-artist", n),
                         name_a,
@@ -664,7 +676,10 @@ impl Desk {
                         15.5,
                         Weight::Semibold,
                         WHITE,
-                    ) {
+                    );
+                    if secondary {
+                        self.popup(ui.ctx, Menu::artist(ar.clone()));
+                    } else if clicked {
                         self.v.expanded = false;
                         self.open(ui.ctx, &ar.uri);
                     }
@@ -736,6 +751,9 @@ impl Desk {
             if let Some(item) = next {
                 let b = row(ui, 58.);
                 let t = &item.track;
+                self.v
+                    .right_targets
+                    .push((b, Menu::track(t.clone(), None)));
                 let (resp, hover) = hit(ui, "next-track", b, &t.title);
                 ui.painter().fill(b, 14., Color::white(hover * 0.08));
                 self.cover(ui, sub(b, 0., 3., 52., 52.), &t.art, false, Icon::Music);
@@ -748,7 +766,8 @@ impl Desk {
                     WHITE,
                 );
                 let artists = sub(b, 62., 29., b.width() - 66., 20.);
-                if let Some(uri) = artist_links(
+                let mut targets = Vec::new();
+                let hit = artist_links(
                     ui,
                     ui.make_id(("next-artists", &song.uri)),
                     artists,
@@ -757,14 +776,25 @@ impl Desk {
                     13.,
                     Weight::Regular,
                     MUTED,
-                ) {
-                    self.v.expanded = false;
-                    self.open(ui.ctx, &uri);
+                    &mut targets,
+                );
+                for (rect, artist) in targets {
+                    self.v.right_targets.push((rect, Menu::artist(artist)));
+                }
+                let mut artist_menu = false;
+                if let Some(hit) = hit {
+                    if hit.secondary {
+                        self.popup(ui.ctx, Menu::artist(hit.artist));
+                        artist_menu = true;
+                    } else {
+                        self.v.expanded = false;
+                        self.open(ui.ctx, &hit.artist.uri);
+                    }
                 }
                 if resp.clicked() {
                     self.player.play_upcoming(0);
                 }
-                if resp.secondary_clicked {
+                if resp.secondary_clicked && !artist_menu {
                     self.popup(ui.ctx, Menu::track(t.clone(), None));
                 }
             } else {
@@ -784,6 +814,17 @@ impl Desk {
                         if !ui.clip.intersects(&b) {
                             continue;
                         }
+                        let menu = if item.kind == EntityKind::Artist
+                            || item.uri.starts_with("spotify:artist:")
+                        {
+                            Menu::artist(ArtistRef {
+                                uri: item.uri.clone(),
+                                name: item.title.clone(),
+                            })
+                        } else {
+                            Menu::Details(item.uri.clone(), item.title.clone(), false)
+                        };
+                        self.v.right_targets.push((b, menu.clone()));
                         let (r, h) = hit(ui, ("recent", n), b, &item.title);
                         ui.painter().fill(b, 14., Color::white(h * 0.08));
                         self.cover(
@@ -812,6 +853,9 @@ impl Desk {
                         if r.clicked() {
                             self.v.pane = Pane::None;
                             self.open(ui.ctx, &item.uri)
+                        }
+                        if r.secondary_clicked {
+                            self.popup(ui.ctx, menu)
                         }
                     }
                 })
@@ -1012,7 +1056,8 @@ impl Desk {
             } else {
                 heading(ui, &song.title);
                 let artist_line = row(ui, 22.);
-                if let Some(uri) = artist_links(
+                let mut targets = Vec::new();
+                let hit = artist_links(
                     ui,
                     ui.make_id(("companion-artists", &song.uri)),
                     artist_line,
@@ -1021,10 +1066,19 @@ impl Desk {
                     14.,
                     Weight::Regular,
                     MUTED,
-                ) {
-                    self.v.expanded = false;
-                    self.open(ui.ctx, &uri);
-                    self.v.pane = Pane::None;
+                    &mut targets,
+                );
+                for (rect, artist) in targets {
+                    self.v.right_targets.push((rect, Menu::artist(artist)));
+                }
+                if let Some(hit) = hit {
+                    if hit.secondary {
+                        self.popup(ui.ctx, Menu::artist(hit.artist));
+                    } else {
+                        self.v.expanded = false;
+                        self.open(ui.ctx, &hit.artist.uri);
+                        self.v.pane = Pane::None;
+                    }
                 }
             }
             let b = row(ui, 40.);
@@ -1050,7 +1104,32 @@ impl Desk {
                             .measure(&p.name, 18., Weight::Bold)
                             .x
                             .min(name_rect.width());
-                        if link_text(ui, "artist", name_rect, &p.name, 18., Weight::Bold, WHITE) {
+                        let link_w = name_w.min(name_rect.width());
+                        self.v.right_targets.push((
+                            rect(name_rect.left(), name_rect.top(), link_w, name_rect.height()),
+                            Menu::artist(ArtistRef {
+                                uri: p.uri.clone(),
+                                name: p.name.clone(),
+                            }),
+                        ));
+                        let (clicked, secondary) = link_text_ex(
+                            ui,
+                            "artist",
+                            name_rect,
+                            &p.name,
+                            18.,
+                            Weight::Bold,
+                            WHITE,
+                        );
+                        if secondary {
+                            self.popup(
+                                ui.ctx,
+                                Menu::artist(ArtistRef {
+                                    uri: p.uri.clone(),
+                                    name: p.name.clone(),
+                                }),
+                            );
+                        } else if clicked {
                             self.v.expanded = false;
                             self.open(ui.ctx, &p.uri);
                             self.v.pane = Pane::None

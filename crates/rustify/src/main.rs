@@ -2,6 +2,7 @@
 mod artist_modal;
 mod chrome;
 mod connect;
+mod credits;
 mod dj;
 mod equalizer;
 mod instance;
@@ -249,6 +250,7 @@ impl App for Rustify {
                 d.v.media_error = media.sync(&a).is_err();
             }
             d.audio = a;
+            d.sleep_poll(None);
             d.sync_discord();
         }
     }

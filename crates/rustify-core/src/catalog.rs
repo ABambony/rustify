@@ -231,6 +231,25 @@ pub struct ArtistPage {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct CreditPerson {
+    pub name: String,
+    pub role: String,
+    pub uri: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CreditGroup {
+    pub name: String,
+    pub people: Vec<CreditPerson>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TrackCredits {
+    pub groups: Vec<CreditGroup>,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct UserProfileView {
     pub uri: String,
     pub username: String,
@@ -1537,6 +1556,77 @@ pub fn parse_artist(v: &Value, uri: &str) -> ArtistPage {
         early_year,
         editorial_playlists,
     }
+}
+
+pub fn parse_track_credits(v: &Value) -> TrackCredits {
+    let trait_val = v.pointer("/data/trackUnion/creditsTrait").unwrap_or(&Value::Null);
+    let mut groups: Vec<CreditGroup> = Vec::new();
+    if let Some(items) = trait_val
+        .pointer("/contributors/items")
+        .and_then(Value::as_array)
+    {
+        for item in items {
+            let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let role = item.get("role").and_then(Value::as_str).unwrap_or("").to_string();
+            let group = item
+                .pointer("/roleGroup/name")
+                .and_then(Value::as_str)
+                .unwrap_or("Credits");
+            let person = CreditPerson {
+                name: name.to_string(),
+                role,
+                uri: item
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .filter(|u| !u.is_empty())
+                    .map(String::from),
+            };
+            if let Some(existing) = groups.iter_mut().find(|g| g.name == group) {
+                existing.people.push(person);
+            } else {
+                groups.push(CreditGroup {
+                    name: group.to_string(),
+                    people: vec![person],
+                });
+            }
+        }
+    }
+    let sources = trait_val
+        .pointer("/sources/items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("name").and_then(Value::as_str))
+                .filter(|name| !name.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    TrackCredits { groups, sources }
+}
+
+pub async fn load_track_credits(
+    pf: &Pathfinder,
+    track_uri: &str,
+) -> Result<TrackCredits, SpotifyError> {
+    let def = rustify_proto::graphql::find("queryTrackCreditsGroupedModal")
+        .ok_or_else(|| SpotifyError::Status {
+            status: 0,
+            body: "missing queryTrackCreditsGroupedModal definition".into(),
+        })?;
+    let v = pf
+        .query(
+            def.name,
+            def.hash,
+            serde_json::json!({ "trackUri": track_uri }),
+        )
+        .await?;
+    crate::pathfinder::ensure_no_errors(&v)?;
+    Ok(parse_track_credits(&v))
 }
 
 pub fn parse_uri_kind(uri: &str) -> (EntityKind, String) {

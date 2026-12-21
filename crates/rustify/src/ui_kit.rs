@@ -168,7 +168,7 @@ fn draw_text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color,
     )
 }
 /// Draws clickable text that highlights and underlines on hover.
-pub fn link_text(
+pub fn link_text_ex(
     ui: &mut Ui,
     key: impl Hash,
     a: Rect,
@@ -176,13 +176,13 @@ pub fn link_text(
     size: f32,
     weight: Weight,
     base: Color,
-) -> bool {
+) -> (bool, bool) {
     if label.is_empty() || a.width() < 2. {
-        return false;
+        return (false, false);
     }
     let w = ui.ctx.measure(label, size, weight).x.min(a.width());
     if w < 2. {
-        return false;
+        return (false, false);
     }
     let b = rect(a.left(), a.top(), w, a.height());
     let (r, h) = hit(ui, key, b, label);
@@ -197,11 +197,16 @@ pub fn link_text(
             ACCENT.fade(h.min(1.)),
         );
     }
-    r.clicked()
+    (r.clicked(), r.secondary_clicked)
+}
+
+pub struct ArtistHit {
+    pub artist: ArtistRef,
+    pub secondary: bool,
 }
 
 /// Renders a comma-separated artist line with individual hoverable links.
-/// Returns the clicked artist URI, if any.
+/// Returns the activated artist and whether it was a secondary (right) click.
 pub fn artist_links(
     ui: &mut Ui,
     id: Id,
@@ -211,7 +216,8 @@ pub fn artist_links(
     size: f32,
     weight: Weight,
     base: Color,
-) -> Option<String> {
+    targets: &mut Vec<(Rect, ArtistRef)>,
+) -> Option<ArtistHit> {
     if artists.is_empty() {
         text(ui, a, fallback, size, weight, base);
         return None;
@@ -238,8 +244,14 @@ pub fn artist_links(
         let b = rect(x, a.top(), w.min(max_w), a.height());
         let clickable = ar.uri.starts_with("spotify:") && !local_files::is_local_uri(&ar.uri);
         if clickable {
-            if link_text(ui, id.with(("artist", i)), b, &ar.name, size, weight, base) {
-                clicked = Some(ar.uri.clone());
+            targets.push((b, ar.clone()));
+            let (left, right) =
+                link_text_ex(ui, id.with(("artist", i)), b, &ar.name, size, weight, base);
+            if left || right {
+                clicked = Some(ArtistHit {
+                    artist: ar.clone(),
+                    secondary: right,
+                });
             }
         } else {
             draw_text(ui, b, &ar.name, size, weight, base, false);

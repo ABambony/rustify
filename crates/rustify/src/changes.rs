@@ -29,6 +29,8 @@ impl Change {
         match self {
             Like(_, true) => "Added to Liked Songs",
             Like(_, false) => "Removed from Liked Songs",
+            Save(i, true) if i.kind == LibraryKind::Artist => "Following",
+            Save(i, false) if i.kind == LibraryKind::Artist => "Unfollowed",
             Save(_, true) => "Saved to Your Library",
             Save(_, false) => "Removed from Your Library",
             Follow(_, true) => "Following",
@@ -281,8 +283,10 @@ impl Desk {
         let Some(undo) = self.pending.take() else {
             return;
         };
+        let mut add_after: Option<(String, Track)> = None;
         match res {
             Err(msg) => {
+                self.v.create_add_track = None;
                 if let Some((u, value)) = undo.membership {
                     self.v.membership.insert(u, value);
                 }
@@ -303,7 +307,11 @@ impl Desk {
                     }
                 }
                 if let Some(u) = new {
-                    self.go(Route::item(&u))
+                    if let Some(track) = self.v.create_add_track.take() {
+                        add_after = Some((u, track));
+                    } else {
+                        self.go(Route::item(&u))
+                    }
                 }
             }
         }
@@ -311,6 +319,9 @@ impl Desk {
             if k == Route::library() || self.pages.contains_key(&k) {
                 self.reload(k)
             }
+        }
+        if let Some((u, track)) = add_after {
+            self.change(ctx, Change::Add(u, track));
         }
     }
     pub fn like(&mut self, ctx: &mut Context, t: &Track) {

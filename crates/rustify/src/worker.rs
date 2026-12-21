@@ -18,6 +18,9 @@ pub enum Event {
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
+    Radio(String, String, Result<Vec<Track>, &'static str>),
+    LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
+    Credits(String, Result<TrackCredits, &'static str>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -234,6 +237,52 @@ impl Jobs {
         tokio::spawn(async move {
             let pf = Pathfinder::new(j.api.clone());
             let _ = save_recent_searches(&pf, &[uri]).await;
+        });
+    }
+    pub fn radio(&self, label: String, context: String, seed: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let sp = SpClient::new(j.api.clone());
+            let pf = Pathfinder::new(j.api.clone());
+            let mut seed = seed;
+            if seed.is_empty() && context.starts_with("spotify:artist:") {
+                if let Ok(artist) = load_artist(&pf, &context).await {
+                    seed = artist
+                        .top_tracks
+                        .first()
+                        .map(|t| t.uri.clone())
+                        .unwrap_or_default();
+                }
+            }
+            if seed.is_empty() {
+                seed = context.clone();
+            }
+            let result = load_autoplay(&sp, &j.api, &context, &seed)
+                .await
+                .map_err(|_| "Couldn't start radio. Try again.");
+            j.send(Event::Radio(label, context, result));
+        });
+    }
+    pub fn library_folder(&self, folder: String, request: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let user = (!j.user.is_empty()).then_some(j.user.as_str());
+            let result = load_library_folder(&pf, user, Some(&folder))
+                .await
+                .map(|library| library.items)
+                .map_err(|_| "Couldn't load this folder.");
+            j.send(Event::LibraryFolder(folder, request, result));
+        });
+    }
+    pub fn credits(&self, uri: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let result = load_track_credits(&pf, &uri)
+                .await
+                .map_err(|_| "Couldn't load credits.");
+            j.send(Event::Credits(uri, result));
         });
     }
     pub fn canvas_meta(&self, u: String, token: u64) -> tokio::task::JoinHandle<()> {

@@ -187,6 +187,8 @@ pub struct Extras {
     pub search_history_v2: bool,
     #[serde(default)]
     pub hidden_recent: Vec<String>,
+    #[serde(default)]
+    pub blocked_artists: Vec<String>,
     pub eq_enabled: bool,
     #[serde(default = "flat_eq")]
     pub eq_gains: [f32; EQ_BANDS],
@@ -292,7 +294,15 @@ pub struct View {
     pub menu: Option<menus::Menu>,
     pub menu_pos: Vec2,
     pub menu_time: f64,
+    pub menu_focus: bool,
     pub menu_exit: Option<menus::MenuExit>,
+    pub submenu: Option<menus::Submenu>,
+    pub submenu_pos: Vec2,
+    pub submenu_time: f64,
+    pub right_targets: Vec<(Rect, menus::Menu)>,
+    pub create_add_track: Option<Track>,
+    pub sleep: Option<SleepTimer>,
+    pub credits: Option<credits::Modal>,
     pub logout: bool,
     pub shelves: HashMap<Id, usize>,
     pub descriptions: HashSet<Id>,
@@ -337,6 +347,11 @@ pub struct View {
     pub bar_since: f64,
     pub bar_sign: f32,
 }
+pub enum SleepTimer {
+    Minutes { until: std::time::Instant, minutes: u64 },
+    EndOfTrack { uri: String },
+}
+
 pub fn friendly(e: &str) -> &'static str {
     if e.contains("429") {
         "Spotify rate limit reached. Wait a minute and try again."

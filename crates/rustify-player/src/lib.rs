@@ -138,6 +138,7 @@ pub enum PlayerCommand {
     CycleRepeat,
     SetRepeat(RepeatMode),
     SetAutoAdvance(bool),
+    SetBlockedArtists(Vec<String>),
     SetOutput(Option<String>),
     ClearQueue,
     PlayNext(Track),
@@ -263,6 +264,10 @@ impl Player {
         self.send(PlayerCommand::SetAutoAdvance(on));
     }
 
+    pub fn set_blocked_artists(&self, artists: Vec<String>) {
+        self.send(PlayerCommand::SetBlockedArtists(artists));
+    }
+
     pub fn play_next(&self, track: Track) {
         self.send(PlayerCommand::PlayNext(track));
     }
@@ -299,6 +304,7 @@ pub struct QueueModel {
     before_dj: Option<(bool, RepeatMode, bool)>,
     revision: u64,
     skip_dj_speech: bool,
+    blocked_artists: HashSet<String>,
 }
 
 impl Default for QueueModel {
@@ -321,6 +327,7 @@ impl Default for QueueModel {
             before_dj: None,
             revision: 0,
             skip_dj_speech: false,
+            blocked_artists: HashSet::new(),
         }
     }
 }
@@ -355,6 +362,17 @@ fn shuffle_with_seed(len: usize, first: usize, mut seed: u64) -> Vec<usize> {
 impl QueueModel {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_blocked_artists(&mut self, artists: Vec<String>) {
+        self.blocked_artists = artists.into_iter().collect();
+    }
+
+    fn is_blocked(&self, track: &Track) -> bool {
+        track
+            .artists
+            .iter()
+            .any(|a| !a.uri.is_empty() && self.blocked_artists.contains(&a.uri))
     }
 
     pub fn set_context(&mut self, label: String, uri: String, tracks: Vec<Track>, start: usize) {
@@ -415,7 +433,7 @@ impl QueueModel {
     pub fn append_autoplay(&mut self, tracks: Vec<Track>) -> usize {
         let mut added = 0;
         for t in tracks {
-            if t.uri.is_empty() || !self.seen_uris.insert(t.uri.clone()) {
+            if t.uri.is_empty() || self.is_blocked(&t) || !self.seen_uris.insert(t.uri.clone()) {
                 continue;
             }
             self.autoplay_tracks.push(t);
@@ -508,7 +526,7 @@ impl QueueModel {
     pub fn next_track(&mut self, auto: bool) -> Option<Track> {
         while let Some(track) = self.up_next.first().cloned() {
             self.up_next.remove(0);
-            if track.is_playable() {
+            if track.is_playable() && !self.is_blocked(&track) {
                 return Some(track);
             }
         }
@@ -519,7 +537,10 @@ impl QueueModel {
             };
             self.context_index = idx;
             if let Some(track) = self.context_tracks.get(idx) {
-                if track.is_playable() && !(self.skip_dj_speech && track.narration.is_some()) {
+                if track.is_playable()
+                    && !self.is_blocked(track)
+                    && !(self.skip_dj_speech && track.narration.is_some())
+                {
                     self.autoplay_current = None;
                     return Some(track.clone());
                 }
@@ -529,7 +550,7 @@ impl QueueModel {
             let idx = self.autoplay_next;
             self.autoplay_next += 1;
             if let Some(track) = self.autoplay_tracks.get(idx).cloned() {
-                if track.is_playable() {
+                if track.is_playable() && !self.is_blocked(&track) {
                     self.autoplay_current = Some(idx);
                     return Some(track);
                 }
@@ -544,43 +565,69 @@ impl QueueModel {
         if len == 0 {
             return None;
         }
-        if let Some(cur) = self.autoplay_current {
-            if cur > 0 {
-                let idx = cur - 1;
-                self.autoplay_current = Some(idx);
-                self.autoplay_next = cur;
-                return self.autoplay_tracks.get(idx).cloned();
+        if let Some(mut cur) = self.autoplay_current {
+            while cur > 0 {
+                cur -= 1;
+                if let Some(t) = self.autoplay_tracks.get(cur) {
+                    if t.is_playable() && !self.is_blocked(t) {
+                        self.autoplay_current = Some(cur);
+                        self.autoplay_next = cur + 1;
+                        return Some(t.clone());
+                    }
+                }
             }
-            // First autoplay track: step back onto the last context track.
             self.autoplay_current = None;
             self.autoplay_next = 0;
-            return self.context_tracks.get(self.context_index).cloned();
+            if let Some(t) = self.context_tracks.get(self.context_index) {
+                if t.is_playable() && !self.is_blocked(t) {
+                    return Some(t.clone());
+                }
+            }
         }
         if self.shuffle {
             if self.shuffle_order.len() != len {
                 self.reset_shuffle(self.context_index.min(len - 1));
                 return None;
             }
-            if self.shuffle_pos > 0 {
+            while self.shuffle_pos > 0 {
                 self.shuffle_pos -= 1;
                 let idx = self.shuffle_order[self.shuffle_pos];
-                if let Some(t) = self.context_tracks.get(idx).cloned() {
-                    self.context_index = idx;
-                    return Some(t);
+                if let Some(t) = self.context_tracks.get(idx) {
+                    if t.is_playable() && !self.is_blocked(t) {
+                        self.context_index = idx;
+                        return Some(t.clone());
+                    }
                 }
             }
             None
         } else if self.skip_dj_speech && self.before_dj.is_some() {
-            self.context_index = (0..self.context_index).rev()
-                .find(|i| self.context_tracks[*i].narration.is_none())?;
-            self.context_tracks.get(self.context_index).cloned()
-        } else if self.context_index > 0 {
-            self.context_index -= 1;
-            self.context_tracks.get(self.context_index).cloned()
-        } else if self.repeat == RepeatMode::Context {
-            self.context_index = len - 1;
-            self.context_tracks.last().cloned()
+            let idx = (0..self.context_index).rev().find(|i| {
+                let t = &self.context_tracks[*i];
+                t.narration.is_none() && !self.is_blocked(t)
+            })?;
+            self.context_index = idx;
+            self.context_tracks.get(idx).cloned()
         } else {
+            if self.context_index > 0 {
+                for idx in (0..self.context_index).rev() {
+                    if let Some(t) = self.context_tracks.get(idx) {
+                        if t.is_playable() && !self.is_blocked(t) {
+                            self.context_index = idx;
+                            return Some(t.clone());
+                        }
+                    }
+                }
+            }
+            if self.repeat == RepeatMode::Context {
+                for idx in (0..len).rev() {
+                    if let Some(t) = self.context_tracks.get(idx) {
+                        if t.is_playable() && !self.is_blocked(t) {
+                            self.context_index = idx;
+                            return Some(t.clone());
+                        }
+                    }
+                }
+            }
             None
         }
     }
@@ -608,6 +655,9 @@ impl QueueModel {
     pub fn upcoming(&self, limit: usize) -> Vec<UpcomingItem> {
         let mut out = Vec::new();
         for (i, t) in self.up_next.iter().enumerate() {
+            if self.is_blocked(t) {
+                continue;
+            }
             if out.len() >= limit {
                 return out;
             }
@@ -625,10 +675,12 @@ impl QueueModel {
             while n < len && out.len() < limit {
                 let idx = self.shuffle_order[n];
                 if let Some(t) = self.context_tracks.get(idx) {
-                    out.push(UpcomingItem {
-                        source: UpcomingSource::Context(idx),
-                        track: t.clone(),
-                    });
+                    if !self.is_blocked(t) {
+                        out.push(UpcomingItem {
+                            source: UpcomingSource::Context(idx),
+                            track: t.clone(),
+                        });
+                    }
                 }
                 n += 1;
             }
@@ -637,10 +689,12 @@ impl QueueModel {
                 while n < len && out.len() < limit {
                     let idx = self.shuffle_order[n];
                     if let Some(t) = self.context_tracks.get(idx) {
-                        out.push(UpcomingItem {
-                            source: UpcomingSource::Context(idx),
-                            track: t.clone(),
-                        });
+                        if !self.is_blocked(t) {
+                            out.push(UpcomingItem {
+                                source: UpcomingSource::Context(idx),
+                                track: t.clone(),
+                            });
+                        }
                     }
                     n += 1;
                 }
@@ -648,6 +702,9 @@ impl QueueModel {
         } else {
             for idx in self.context_index + 1..len {
                 if self.skip_dj_speech && self.context_tracks[idx].narration.is_some() {
+                    continue;
+                }
+                if self.is_blocked(&self.context_tracks[idx]) {
                     continue;
                 }
                 if out.len() >= limit {
@@ -664,6 +721,9 @@ impl QueueModel {
                         break;
                     }
                     if let Some(t) = self.context_tracks.get(idx) {
+                        if self.is_blocked(t) {
+                            continue;
+                        }
                         out.push(UpcomingItem {
                             source: UpcomingSource::Context(idx),
                             track: t.clone(),
@@ -676,10 +736,12 @@ impl QueueModel {
             let mut idx = self.autoplay_next;
             while idx < self.autoplay_tracks.len() && out.len() < limit {
                 if let Some(t) = self.autoplay_tracks.get(idx) {
-                    out.push(UpcomingItem {
-                        source: UpcomingSource::Autoplay(idx),
-                        track: t.clone(),
-                    });
+                    if !self.is_blocked(t) {
+                        out.push(UpcomingItem {
+                            source: UpcomingSource::Autoplay(idx),
+                            track: t.clone(),
+                        });
+                    }
                 }
                 idx += 1;
             }
@@ -1391,6 +1453,11 @@ impl Engine {
             PlayerCommand::ToggleShuffle | PlayerCommand::SetShuffle(_)
             | PlayerCommand::SetRepeat(_) | PlayerCommand::CycleRepeat | PlayerCommand::SetAutoAdvance(_)
                 if self.queue.before_dj.is_some() => {}
+            PlayerCommand::SetBlockedArtists(artists) => {
+                self.queue.set_blocked_artists(artists);
+                self.sync_queue_state();
+                self.publish();
+            }
             PlayerCommand::SetVolume(v) => {
                 self.state.volume = v.clamp(0.0, 1.5);
                 self.publish();
@@ -1857,6 +1924,43 @@ mod tests {
             playable: true,
             ..Default::default()
         }
+    }
+
+    fn artist_track(id: &str, artist: &str) -> Track {
+        let mut t = track(id);
+        t.artists = vec![rustify_core::catalog::ArtistRef {
+            uri: format!("spotify:artist:{artist}"),
+            name: artist.into(),
+        }];
+        t
+    }
+
+    #[test]
+    fn blocked_artists_are_skipped_everywhere() {
+        let mut q = QueueModel::new();
+        q.set_blocked_artists(vec!["spotify:artist:a".into()]);
+        let tracks = vec![
+            artist_track("1", "a"),
+            artist_track("2", "b"),
+            artist_track("3", "a"),
+            artist_track("4", "c"),
+        ];
+        q.set_context("Mix".into(), "spotify:playlist:1".into(), tracks, 1);
+        q.add_to_queue(artist_track("q1", "a"));
+        q.add_to_queue(artist_track("q2", "c"));
+        let up: Vec<_> = q.upcoming(10).into_iter().map(|u| u.track.title).collect();
+        assert_eq!(up, ["q2", "4"]);
+        assert_eq!(q.next_track(true).unwrap().title, "q2");
+        assert_eq!(q.next_track(true).unwrap().title, "4");
+        assert!(q.next_track(true).is_none());
+        assert_eq!(q.previous_track().unwrap().title, "2");
+        assert!(q.previous_track().is_none());
+        q.set_single(artist_track("5", "b"));
+        assert_eq!(q.append_autoplay(vec![artist_track("x", "a"), artist_track("y", "b")]), 1);
+        assert_eq!(q.next_track(true).unwrap().title, "y");
+        q.set_blocked_artists(vec![]);
+        q.set_context("Mix".into(), "spotify:playlist:1".into(), vec![artist_track("1", "a"), artist_track("2", "b")], 0);
+        assert_eq!(q.next_track(true).unwrap().title, "2");
     }
 
     #[test]

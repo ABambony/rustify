@@ -65,6 +65,7 @@ impl Desk {
         player.equalizer().configure(extra.eq_config());
         player.send(PlayerCommand::SetOutput(extra.output.clone()));
         player.set_auto_advance(prefs.auto_advance);
+        player.set_blocked_artists(extra.blocked_artists.clone());
         player.set_shuffle(prefs.shuffle);
         player.set_repeat(match prefs.repeat.as_str() {
             "track" => RepeatMode::Track,
@@ -445,6 +446,95 @@ impl Desk {
             })
         }
     }
+    pub fn artist_blocked(&self, uri: &str) -> bool {
+        self.extra.blocked_artists.iter().any(|u| u == uri)
+    }
+    pub fn track_blocked(&self, track: &Track) -> bool {
+        track.artists.iter().any(|a| self.artist_blocked(&a.uri))
+    }
+    pub fn sleep_status(&self) -> Option<String> {
+        match self.v.sleep.as_ref()? {
+            SleepTimer::Minutes { until, .. } => {
+                let secs = until
+                    .saturating_duration_since(Instant::now())
+                    .as_secs()
+                    .max(1);
+                Some(format!("{}:{:02}", secs / 60, secs % 60))
+            }
+            SleepTimer::EndOfTrack { .. } => Some("End of track".into()),
+        }
+    }
+    pub fn set_sleep_minutes(&mut self, ctx: &mut Context, minutes: u64) {
+        let until = Instant::now() + Duration::from_secs(minutes * 60);
+        self.v.sleep = Some(SleepTimer::Minutes { until, minutes });
+        ctx.toast(
+            Some(Icon::Clock),
+            &format!(
+                "Sleep timer set for {} minute{}",
+                minutes,
+                if minutes == 1 { "" } else { "s" }
+            ),
+        );
+        ctx.request_repaint();
+    }
+    pub fn set_sleep_end_of_track(&mut self, ctx: &mut Context) {
+        let Some(uri) = self.audio.now_playing.as_ref().map(|t| t.uri.clone()) else {
+            ctx.toast(Some(Icon::Info), "Nothing is playing.");
+            return;
+        };
+        self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
+        ctx.toast(Some(Icon::Clock), "Sleep timer set for the end of this track");
+        ctx.request_repaint();
+    }
+    pub fn clear_sleep(&mut self, ctx: Option<&mut Context>) {
+        self.v.sleep = None;
+        if let Some(c) = ctx {
+            c.toast(Some(Icon::Clock), "Sleep timer turned off");
+            c.request_repaint();
+        }
+    }
+    pub fn sleep_poll(&mut self, ctx: Option<&mut Context>) {
+        let Some(timer) = self.v.sleep.take() else {
+            return;
+        };
+        let mut ended = false;
+        match timer {
+            SleepTimer::Minutes { until, minutes } => {
+                if Instant::now() >= until {
+                    if self.audio.is_playing() {
+                        self.player.send(PlayerCommand::SetPaused(true));
+                    }
+                    ended = true;
+                } else {
+                    self.v.sleep = Some(SleepTimer::Minutes { until, minutes });
+                }
+            }
+            SleepTimer::EndOfTrack { uri } => {
+                let now_uri = self.audio.now_playing.as_ref().map(|t| t.uri.clone());
+                if now_uri.as_deref() == Some(uri.as_str()) {
+                    if self.audio.is_playing()
+                        && self.audio.duration_ms > 0
+                        && self.audio.position_ms + 900 >= self.audio.duration_ms
+                    {
+                        self.player.send(PlayerCommand::SetPaused(true));
+                        ended = true;
+                    } else {
+                        self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
+                    }
+                } else if let Some(new_uri) = now_uri {
+                    self.v.sleep = Some(SleepTimer::EndOfTrack { uri: new_uri });
+                } else {
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            if let Some(c) = ctx {
+                c.toast(Some(Icon::Moon), "Sleep timer ended");
+                c.request_repaint();
+            }
+        }
+    }
     pub fn check_saved(&mut self, u: &str) {
         if self.v.membership.contains_key(u) || self.pending.is_some() {
             return;
@@ -519,14 +609,29 @@ impl Desk {
         if ts.is_empty() {
             return;
         }
+        let tracks: Vec<Track> = if self.extra.blocked_artists.is_empty() {
+            ts.to_vec()
+        } else {
+            ts.iter().filter(|t| !self.track_blocked(t)).cloned().collect()
+        };
         self.dj.cancel();
         self.v.started = true;
         self.v.pending_play = None;
         self.v.restore = None;
+        if tracks.is_empty() {
+            return;
+        }
+        let start = ts
+            .get(idx)
+            .and_then(|t| tracks.iter().position(|x| x.uri == t.uri))
+            .unwrap_or(0);
         self.player
-            .play_context(label.into(), uri.into(), ts.to_vec(), idx)
+            .play_context(label.into(), uri.into(), tracks, start)
     }
     pub fn single(&mut self, t: &Track) {
+        if self.track_blocked(t) {
+            return;
+        }
         self.dj.cancel();
         self.v.started = true;
         self.v.pending_play = None;
@@ -629,6 +734,7 @@ impl Desk {
         self.track_transition(ctx, &next);
         self.audio = next;
         self.dj_tick(ctx);
+        self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
             Quality::Low
         } else {
@@ -792,6 +898,53 @@ impl Desk {
                 }
                 Event::ArtistYear(uri, year) => {
                     self.v.artist_years.insert(uri, year);
+                }
+                Event::Radio(label, context, result) => match result {
+                    Ok(tracks) => {
+                        let tracks: Vec<Track> = tracks
+                            .into_iter()
+                            .filter(|t| !self.track_blocked(t))
+                            .collect();
+                        if tracks.is_empty() {
+                            ctx.toast(Some(Icon::Warning), "No playable tracks for this radio.");
+                        } else {
+                            self.start(&label, &context, &tracks, 0);
+                        }
+                    }
+                    Err(msg) => ctx.toast(Some(Icon::Warning), msg),
+                },
+                Event::LibraryFolder(folder, request, result) => {
+                    if let Some(menus::Submenu::Pick(pick)) = self.v.submenu.as_mut() {
+                        if pick.request == request
+                            && pick
+                                .folder
+                                .as_ref()
+                                .is_some_and(|f| f.uri == folder)
+                        {
+                            pick.loading = false;
+                            match result {
+                                Ok(items) => pick.items = Some(items),
+                                Err(msg) => {
+                                    pick.items = Some(Vec::new());
+                                    ctx.toast(Some(Icon::Warning), msg);
+                                }
+                            }
+                        }
+                    }
+                }
+                Event::Credits(uri, result) => {
+                    if let Some(m) = self
+                        .v
+                        .credits
+                        .as_mut()
+                        .filter(|m| m.track.uri == uri)
+                    {
+                        match result {
+                            Ok(data) => m.data = Some(data),
+                            Err(_) => m.error = true,
+                        }
+                        ctx.request_repaint();
+                    }
                 }
             }
         }

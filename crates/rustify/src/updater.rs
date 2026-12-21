@@ -905,8 +905,8 @@ impl Updater {
                 ui.painter().gradient(
                     full,
                     30.,
-                    Color::hex(0x2a335f).fade(0.94),
-                    Color::hex(0x0b0c1a).fade(0.96),
+                    Color::hex(0x2a335f).fade(0.76),
+                    Color::hex(0x0b0c1a).fade(0.86),
                     vec2(0.16, 1.),
                 );
                 ui.painter().stroke(full, 30., 1., Color::white(0.17));

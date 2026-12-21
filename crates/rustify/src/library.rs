@@ -122,6 +122,10 @@ impl Desk {
             } else {
                 (false, false, 0.)
             };
+            if interactive {
+                let menu = Menu::library_item(item);
+                self.v.right_targets.push((b, menu));
+            }
             ui.painter().fill(b, 14., Color::white(0.035 + h * 0.075));
             self.cover(
                 ui,
@@ -182,7 +186,7 @@ impl Desk {
                         false,
                     )
                 {
-                    self.popup(ui.ctx, Menu::Library(item.clone()))
+                    self.popup(ui.ctx, Menu::library_item(item))
                 }
                 if clicked {
                     if item.kind == Folder {
@@ -218,6 +222,9 @@ impl Desk {
         self.audio.is_playing() && (self.current(u) || self.audio.is_context_active(u))
     }
     pub fn play_index(&mut self, name: &str, u: &str, ts: &[Track], idx: usize) {
+        if ts.get(idx).is_some_and(|t| self.track_blocked(t)) {
+            return;
+        }
         if self.current(&ts[idx].uri)
             && self.audio.context_uri == u
             && self.audio.context_index == idx
@@ -315,6 +322,15 @@ impl Desk {
             let t = &ts[i];
             let b = sub(area, 0., 60. * i as f32, w, 58.);
             let id = ui.make_id(("track", limit, i, &t.uri));
+            let source = editable.and_then(|l| {
+                l.uids
+                    .get(i)
+                    .filter(|x| !x.is_empty())
+                    .map(|x| (u.to_owned(), x.clone()))
+            });
+            self.v
+                .right_targets
+                .push((b, Menu::track(t.clone(), source.clone())));
             let (r, _) = hit(ui, id, b, &t.title);
             let on = self.current(&t.uri);
             let inside = r.hovered
@@ -368,7 +384,8 @@ impl Desk {
                 WHITE.lerp(ACCENT, active),
             );
             let artists = sub(b, 102., 29., title_w, 22.);
-            if let Some(uri) = artist_links(
+            let mut artist_targets = Vec::new();
+            let artist_hit = artist_links(
                 ui,
                 id.with("artists"),
                 artists,
@@ -377,8 +394,21 @@ impl Desk {
                 13.5,
                 Weight::Regular,
                 MUTED,
-            ) {
-                self.open(ui.ctx, &uri)
+                &mut artist_targets,
+            );
+            for (rect, artist) in artist_targets {
+                self.v
+                    .right_targets
+                    .push((rect, Menu::artist(artist)));
+            }
+            let mut artist_menu = false;
+            if let Some(hit) = artist_hit {
+                if hit.secondary {
+                    self.popup(ui.ctx, Menu::artist(hit.artist));
+                    artist_menu = true;
+                } else {
+                    self.open(ui.ctx, &hit.artist.uri);
+                }
             }
             if let Some(al) = t.album.as_ref().filter(|_| album) {
                 let album_w = (w - title_w - 295. - if plays { 140. } else { 0. }).max(60.);
@@ -440,14 +470,7 @@ impl Desk {
                 false,
             );
             ui.opacity = old_opacity;
-            if dots_clicked || r.secondary_clicked
-            {
-                let source = editable.and_then(|l| {
-                    l.uids
-                        .get(i)
-                        .filter(|x| !x.is_empty())
-                        .map(|x| (u.to_owned(), x.clone()))
-                });
+            if dots_clicked || (r.secondary_clicked && !artist_menu) {
                 self.popup(ui.ctx, Menu::track(t.clone(), source))
             }
             if r.clicked() {
@@ -456,7 +479,11 @@ impl Desk {
                     self.extra.remember(&q);
                     self.remember_history(recent_item_from_track(t));
                 }
-                self.play_index(name, u, ts, i)
+                if self.track_blocked(t) {
+                    ui.ctx.toast(Some(Icon::Warning), "This artist is blocked.");
+                } else {
+                    self.play_index(name, u, ts, i)
+                }
             }
         }
     }

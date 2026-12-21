@@ -325,7 +325,8 @@ impl Desk {
                 );
                 if !a.artists.is_empty() {
                     let ar = row(ui, 24.);
-                    if let Some(uri) = artist_links(
+                    let mut targets = Vec::new();
+                    let hit = artist_links(
                         ui,
                         ui.make_id(("album-artists", &a.uri)),
                         ar,
@@ -334,8 +335,19 @@ impl Desk {
                         14.,
                         Weight::Medium,
                         MUTED,
-                    ) {
-                        self.open(ui.ctx, &uri)
+                        &mut targets,
+                    );
+                    for (rect, artist) in targets {
+                        self.v
+                            .right_targets
+                            .push((rect, Menu::artist(artist)));
+                    }
+                    if let Some(hit) = hit {
+                        if hit.secondary {
+                            self.popup(ui.ctx, Menu::artist(hit.artist));
+                        } else {
+                            self.open(ui.ctx, &hit.artist.uri);
+                        }
                     }
                 }
                 self.tracks(ui, &a.title, &a.uri, &a.tracks, None, None);
@@ -438,6 +450,11 @@ impl Desk {
                     let b = row(ui, 82.);
                     if !ui.clip.intersects(&b) {
                         continue;
+                    }
+                    if let Some(track) = tracks.get(i) {
+                        self.v
+                            .right_targets
+                            .push((b, Menu::track(track.clone(), None)));
                     }
                     let (r, h) = hit(ui, &e.uri, b, &e.name);
                     surface(ui, b, 18., h);
@@ -550,6 +567,17 @@ impl Desk {
                     if !a.intersects(&ui.clip) {
                         continue;
                     }
+                    let menu = if item.kind == EntityKind::Artist
+                        || item.uri.starts_with("spotify:artist:")
+                    {
+                        Menu::artist(ArtistRef {
+                            uri: item.uri.clone(),
+                            name: item.title.clone(),
+                        })
+                    } else {
+                        Menu::Details(item.uri.clone(), item.title.clone(), false)
+                    };
+                    self.v.right_targets.push((a, menu.clone()));
                     let (r, h) = hit(ui, ("recent", n), a, &item.title);
                     ui.painter().fill(a, 14., Color::white(0.08 * h));
                     self.cover(
@@ -594,6 +622,9 @@ impl Desk {
                     }
                     if r.clicked() {
                         self.open(ui.ctx, &item.uri)
+                    }
+                    if r.secondary_clicked {
+                        self.popup(ui.ctx, menu)
                     }
                 }
                 self.paging(ui, s.next_offset, 50)
@@ -1122,6 +1153,8 @@ impl Desk {
         if let Some(t) = &c.track {
             if self.current(&t.uri) {
                 self.toggle()
+            } else if self.track_blocked(t) {
+                ctx.toast(Some(Icon::Warning), "This artist is blocked.");
             } else {
                 let page = self.pages.get(&self.route).cloned();
                 let context =
@@ -1153,14 +1186,8 @@ impl Desk {
         }
     }
     fn card_menu(&mut self, ctx: &mut Context, c: &Card) {
-        self.popup(
-            ctx,
-            if let Some(t) = &c.track {
-                Menu::track(t.clone(), None)
-            } else {
-                Menu::Details(c.uri.clone(), c.title.clone(), false)
-            },
-        )
+        let menu = self.card_target(c);
+        self.popup(ctx, menu)
     }
     fn reveal(&self, ui: &mut Ui, a: Rect) -> f32 {
         if self.extra.reduce {
@@ -1194,7 +1221,22 @@ impl Desk {
         ui.opacity = old;
         clicked
     }
+    fn card_target(&self, c: &Card) -> Menu {
+        if let Some(t) = &c.track {
+            Menu::track(t.clone(), None)
+        } else if c.kind == EntityKind::Artist || c.uri.starts_with("spotify:artist:") {
+            Menu::artist(ArtistRef {
+                uri: c.uri.clone(),
+                name: c.title.clone(),
+            })
+        } else {
+            Menu::Details(c.uri.clone(), c.title.clone(), false)
+        }
+    }
+
     fn quick(&mut self, ui: &mut Ui, a: Rect, c: &Card) {
+        let menu = self.card_target(c);
+        self.v.right_targets.push((a, menu));
         let (r, _) = hit(ui, ("quick", &c.uri), a, &c.title);
         let h = card_hover(ui, &r);
         let d = press(ui, &r);
@@ -1313,6 +1355,8 @@ impl Desk {
             if !b.intersects(&a.shrink(1.)) {
                 continue;
             }
+            let menu = self.card_target(c);
+            self.v.right_targets.push((b, menu));
             let (r, _) = hit(ui, (id, "card", i), b, &c.title);
             let h = card_hover(ui, &r);
             let d = press(ui, &r);

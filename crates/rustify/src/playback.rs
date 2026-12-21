@@ -395,7 +395,12 @@ impl Desk {
                 if r.clicked() {
                     self.expand_player(ui.ctx.time)
                 }
-                if let Some(uri) = artist_links(
+                self.v.right_targets.push((
+                    cover.union(title).union(ar),
+                    Menu::track(t.clone(), None),
+                ));
+                let mut artist_targets = Vec::new();
+                let artist_hit = artist_links(
                     ui,
                     ui.make_id("bar-artists"),
                     ar,
@@ -404,14 +409,27 @@ impl Desk {
                     14.,
                     Weight::Regular,
                     MUTED,
-                ) {
-                    self.open(ui.ctx, &uri)
+                    &mut artist_targets,
+                );
+                for (rect, artist) in artist_targets {
+                    self.v.right_targets.push((rect, Menu::artist(artist)));
                 }
-                secondary = r.secondary_clicked
-                    || ui.ctx.input.secondary_clicked
-                        && ui.ctx.input.pointer.is_some_and(|p| {
-                            cover.contains(p) || title.contains(p) || ar.contains(p)
-                        });
+                let mut artist_menu = false;
+                if let Some(hit) = artist_hit {
+                    if hit.secondary {
+                        self.popup(ui.ctx, Menu::artist(hit.artist));
+                        artist_menu = true;
+                    } else {
+                        self.open(ui.ctx, &hit.artist.uri);
+                    }
+                }
+                secondary = self.v.menu.is_none()
+                    && !artist_menu
+                    && (r.secondary_clicked
+                        || ui.ctx.input.secondary_clicked
+                            && ui.ctx.input.pointer.is_some_and(|p| {
+                                cover.contains(p) || title.contains(p) || ar.contains(p)
+                            }));
             }
             if !small
                 && t.narration.is_none()
@@ -651,6 +669,9 @@ impl Desk {
                     }
                     if let Some(t) = &audio.now_playing {
                         let b = row(ui, 68.);
+                        self.v
+                            .right_targets
+                            .push((b, Menu::track(t.clone(), None)));
                         surface(ui, b, 17., 0.3);
                         self.cover(ui, sub(b, 7., 7., 54., 54.), &t.art, false, Icon::Music);
                         text(
@@ -669,9 +690,12 @@ impl Desk {
                             Weight::Semibold,
                             WHITE,
                         );
-                        if hit(ui, "current", b, &t.title).0.clicked() {
+                        let current = hit(ui, "current", b, &t.title).0;
+                        if current.clicked() {
                             self.v.expanded = true;
                             self.v.pane = Pane::None
+                        } else if current.secondary_clicked {
+                            self.popup(ui.ctx, Menu::track(t.clone(), None))
                         }
                     }
                     if audio.upcoming.is_empty() {
@@ -719,6 +743,9 @@ impl Desk {
                                 continue;
                             }
                             let t = &item.track;
+                            self.v
+                                .right_targets
+                                .push((b, Menu::track(t.clone(), None)));
                             let (r, h) = hit(ui, n, b, &t.title);
                             ui.painter().fill(b, 14., Color::white(h * 0.09));
                             self.cover(ui, sub(b, 4., 6., 46., 46.), &t.art, false, Icon::Music);
@@ -731,7 +758,8 @@ impl Desk {
                                 WHITE,
                             );
                             let artists = sub(b, 61., 30., b.width() - 66., 21.);
-                            if let Some(uri) = artist_links(
+                            let mut artist_targets = Vec::new();
+                            let artist_hit = artist_links(
                                 ui,
                                 ui.make_id(("queue-artists", n)),
                                 artists,
@@ -740,13 +768,26 @@ impl Desk {
                                 13.,
                                 Weight::Regular,
                                 MUTED,
-                            ) {
-                                self.open(ui.ctx, &uri)
+                                &mut artist_targets,
+                            );
+                            for (rect, artist) in artist_targets {
+                                self.v
+                                    .right_targets
+                                    .push((rect, Menu::artist(artist)));
+                            }
+                            let mut artist_menu = false;
+                            if let Some(hit) = artist_hit {
+                                if hit.secondary {
+                                    self.popup(ui.ctx, Menu::artist(hit.artist));
+                                    artist_menu = true;
+                                } else {
+                                    self.open(ui.ctx, &hit.artist.uri);
+                                }
                             }
                             if r.clicked() {
                                 self.player.play_upcoming(n)
                             }
-                            if r.secondary_clicked {
+                            if r.secondary_clicked && !artist_menu {
                                 self.popup(ui.ctx, Menu::track(t.clone(), None))
                             }
                         }
