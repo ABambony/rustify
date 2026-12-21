@@ -658,24 +658,12 @@ impl Desk {
                     };
                     text(
                         ui,
-                        sub(b, 0., 0., b.width() - 80., 40.),
+                        sub(b, 0., 0., b.width() - 45., 40.),
                         title,
                         21.,
                         Weight::Bold,
                         WHITE,
                     );
-                    if pane == Pane::Connect && self.v.connect.connected {
-                        if icon(
-                            ui,
-                            "connect-refresh",
-                            sub(b, b.width() - 78., 2., 36., 36.),
-                            Icon::Repeat,
-                            "Refresh devices",
-                            false,
-                        ) {
-                            self.connect.refresh();
-                        }
-                    }
                 } else {
                     text(ui, b, "Lyrics", 23., Weight::Bold, WHITE);
                     if icon(

@@ -548,23 +548,25 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
         p.fill(b, Corner::Capsule, Color::white(h * 0.115 + t * 0.065));
     }
     let side = b.width().min(b.height());
+    // Keep toolbar glyphs on the same raster and pixel grid throughout the press.
     let size = match i {
         Icon::TrackDetails
         | Icon::Lyrics
         | Icon::MusicQueue
         | Icon::Connect
         | Icon::ArrowsOut
-        | Icon::ArrowsIn
-        | Icon::Volume
-        | Icon::VolumeLow
-        | Icon::VolumeX => {
-            let base = if a.width() >= 37. { 24. } else { 22. };
-            base + h - 2. * d
+        | Icon::ArrowsIn => {
+            if a.width() >= 37. {
+                22.
+            } else {
+                20.
+            }
         }
+        Icon::Volume | Icon::VolumeLow | Icon::VolumeX => 22.,
         _ if mode => side.min(40.) * (0.63 + 0.025 * h),
         _ => side * (0.56 + 0.035 * h),
     };
-    p.icon(b.center(), size, i, MUTED.lerp(WHITE, h).lerp(c, t));
+    p.icon(a.center(), size, i, MUTED.lerp(WHITE, h).lerp(c, t));
     if r.hovered && !label.is_empty() {
         tooltip(ui.ctx, r.id, r.rect, label)
     }
