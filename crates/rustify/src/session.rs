@@ -7,6 +7,27 @@ fn restore_for_account(saved: &str, current: &str) -> bool {
     saved.is_empty() || current.is_empty() || saved.eq_ignore_ascii_case(current)
 }
 
+fn merge_search_history(
+    local: &[RecentItem],
+    server: &[RecentItem],
+    hidden: &[String],
+) -> Vec<RecentItem> {
+    let hidden: HashSet<&str> = hidden.iter().map(String::as_str).collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in local.iter().chain(server) {
+        if item.uri.is_empty()
+            || hidden.contains(item.uri.as_str())
+            || !seen.insert(item.uri.clone())
+        {
+            continue;
+        }
+        out.push(item.clone());
+    }
+    out.truncate(80);
+    out
+}
+
 impl Desk {
     pub fn new(s: AuthSession) -> Self {
         let prefs = user_data::load_preferences();
@@ -18,6 +39,11 @@ impl Desk {
                 ..Default::default()
             });
         let discord_migrated = extra.migrate_discord_default();
+        let search_history_migrated = !extra.search_history_v2;
+        if search_history_migrated {
+            extra.local_recent.clear();
+            extra.search_history_v2 = true;
+        }
         extra.validate_eq();
         let cached_access = extra.dj_access;
         let account = s.username().unwrap_or_default();
@@ -86,7 +112,7 @@ impl Desk {
             news: updater::News::startup(),
             v: View::default(),
         };
-        if discord_migrated || new_id {
+        if discord_migrated || new_id || search_history_migrated {
             d.save();
         }
         if !cfg!(test) {
@@ -126,31 +152,11 @@ impl Desk {
         d
     }
     pub fn history_items(&self) -> Vec<RecentItem> {
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        let hidden: HashSet<&str> = self
-            .extra
-            .hidden_recent
-            .iter()
-            .map(String::as_str)
-            .collect();
-        for src in [
+        merge_search_history(
             &self.extra.local_recent,
             &self.v.history_searches,
-            &self.v.history_played,
-        ] {
-            for item in src {
-                if item.uri.is_empty()
-                    || hidden.contains(item.uri.as_str())
-                    || !seen.insert(item.uri.clone())
-                {
-                    continue;
-                }
-                out.push(item.clone());
-            }
-        }
-        out.truncate(80);
-        out
+            &self.extra.hidden_recent,
+        )
     }
     pub fn refresh_history(&mut self, now: f64, force: bool) {
         if self.v.history_loading || (!force && now - self.v.history_at < 30.) {
@@ -160,7 +166,7 @@ impl Desk {
         self.v.history_at = now;
         self.jobs.history();
     }
-    pub fn remember_history(&mut self, item: RecentItem, sync_server: bool) {
+    pub fn remember_history(&mut self, item: RecentItem) {
         if item.uri.is_empty() || local_files::is_local_uri(&item.uri) {
             return;
         }
@@ -168,9 +174,7 @@ impl Desk {
         self.extra.local_recent.retain(|x| x.uri != item.uri);
         self.extra.local_recent.insert(0, item.clone());
         self.extra.local_recent.truncate(80);
-        if sync_server {
-            self.jobs.save_recent_search(item.uri);
-        }
+        self.jobs.save_recent_search(item.uri);
         self.save();
     }
     pub fn remove_history_item(&mut self, uri: &str) {
@@ -179,8 +183,10 @@ impl Desk {
             self.v.history_searches.remove(pos);
             was_search = true;
         }
-        self.v.history_played.retain(|x| x.uri != uri);
-        self.extra.local_recent.retain(|x| x.uri != uri);
+        if let Some(pos) = self.extra.local_recent.iter().position(|x| x.uri == uri) {
+            self.extra.local_recent.remove(pos);
+            was_search = true;
+        }
         if !self.extra.hidden_recent.iter().any(|u| u == uri) {
             self.extra.hidden_recent.push(uri.to_string());
         }
@@ -190,10 +196,15 @@ impl Desk {
         }
     }
     pub fn clear_history(&mut self) {
-        let mut search_uris = Vec::new();
-        for it in &self.v.history_searches {
-            search_uris.push(it.uri.clone());
-        }
+        let mut search_uris: Vec<String> = self
+            .v
+            .history_searches
+            .iter()
+            .chain(&self.extra.local_recent)
+            .map(|it| it.uri.clone())
+            .collect();
+        search_uris.sort();
+        search_uris.dedup();
         for it in self.history_items() {
             if !self.extra.hidden_recent.iter().any(|u| u == &it.uri) {
                 self.extra.hidden_recent.push(it.uri);
@@ -203,7 +214,6 @@ impl Desk {
         self.extra.local_recent.clear();
         self.extra.history.clear();
         self.v.history_searches.clear();
-        self.v.history_played.clear();
         self.save();
         if !search_uris.is_empty() {
             self.jobs.remove_recent_searches(search_uris);
@@ -741,12 +751,9 @@ impl Desk {
                         self.movie.start = ctx.time;
                     }
                 }
-                Event::History(searches, played) => {
+                Event::History(searches) => {
                     if let Some(s) = searches {
                         self.v.history_searches = s;
-                    }
-                    if let Some(p) = played {
-                        self.v.history_played = p;
                     }
                     self.v.history_loading = false;
                     self.v.history_at = ctx.time;
@@ -776,33 +783,6 @@ impl Desk {
                 }
                 Event::ArtistYear(uri, year) => {
                     self.v.artist_years.insert(uri, year);
-                }
-            }
-        }
-        if self.audio.playing || self.audio.audio_loading {
-            if let Some(t) = self.audio.now_playing.clone() {
-                if self.v.last_history_uri.as_deref() != Some(t.uri.as_str())
-                    && t.narration.is_none()
-                    && !local_files::is_local_uri(&t.uri)
-                {
-                    self.v.last_history_uri = Some(t.uri.clone());
-                    let kind = if t.uri.starts_with("spotify:episode:") {
-                        EntityKind::Other
-                    } else {
-                        EntityKind::Track
-                    };
-                    self.remember_history(
-                        RecentItem {
-                            uri: t.uri,
-                            kind,
-                            title: t.title,
-                            subtitle: t.artist_names,
-                            art: t.art,
-                            color: t.color,
-                            added_at: String::new(),
-                        },
-                        false,
-                    );
                 }
             }
         }
@@ -906,7 +886,15 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::restore_for_account;
+    use super::{merge_search_history, restore_for_account, RecentItem};
+
+    fn recent(uri: &str) -> RecentItem {
+        RecentItem {
+            uri: uri.into(),
+            title: uri.into(),
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn playback_snapshot_follows_the_same_account() {
@@ -915,5 +903,26 @@ mod tests {
         assert!(restore_for_account("", "listener"));
         assert!(restore_for_account("listener", ""));
         assert!(!restore_for_account("first", "second"));
+    }
+
+    #[test]
+    fn search_history_keeps_only_local_and_server_searches() {
+        let local = vec![recent("spotify:track:clicked"), recent("spotify:album:x")];
+        let server = vec![
+            recent("spotify:track:clicked"),
+            recent("spotify:artist:y"),
+            recent("spotify:track:hidden"),
+        ];
+        let hidden = vec!["spotify:track:hidden".to_string()];
+        let items = merge_search_history(&local, &server, &hidden);
+        let uris: Vec<_> = items.iter().map(|item| item.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            vec![
+                "spotify:track:clicked",
+                "spotify:album:x",
+                "spotify:artist:y"
+            ]
+        );
     }
 }

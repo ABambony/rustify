@@ -180,8 +180,11 @@ pub struct Extras {
     pub lyric_size: usize,
     pub offset: i32,
     pub no_sweep: bool,
+    /// Offline cache of search-history entities; listening history is separate.
     #[serde(default)]
     pub local_recent: Vec<RecentItem>,
+    #[serde(default)]
+    pub search_history_v2: bool,
     #[serde(default)]
     pub hidden_recent: Vec<String>,
     pub eq_enabled: bool,
@@ -314,11 +317,9 @@ pub struct View {
     pub search_history_open: bool,
     pub search_rect: Rect,
     pub history_searches: Vec<RecentItem>,
-    pub history_played: Vec<RecentItem>,
     pub history_loading: bool,
     pub history_at: f64,
     pub search_filter: usize,
-    pub last_history_uri: Option<String>,
     pub transition: Transition,
     pub transition_at: f64,
     pub next_transition: Option<Transition>,
@@ -383,6 +384,21 @@ pub fn recent_item_from_card(c: &Card) -> RecentItem {
         subtitle: strip_html(&c.subtitle),
         art: c.art.clone(),
         color: c.color,
+        added_at: String::new(),
+    }
+}
+pub fn recent_item_from_track(t: &Track) -> RecentItem {
+    RecentItem {
+        uri: t.uri.clone(),
+        kind: if t.uri.starts_with("spotify:episode:") {
+            EntityKind::Other
+        } else {
+            EntityKind::Track
+        },
+        title: t.title.clone(),
+        subtitle: t.artist_names.clone(),
+        art: t.art.clone(),
+        color: t.color,
         added_at: String::new(),
     }
 }

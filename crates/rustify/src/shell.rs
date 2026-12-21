@@ -397,7 +397,7 @@ impl Desk {
                         if loading {
                             "Loading history…"
                         } else {
-                            "No recent searches or plays yet."
+                            "No recent searches yet."
                         },
                         14.,
                         Weight::Regular,

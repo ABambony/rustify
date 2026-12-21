@@ -411,7 +411,9 @@ impl Desk {
             }
             if r.clicked() {
                 if let Route::Search(q) = &self.route {
-                    self.extra.remember(q)
+                    let q = q.clone();
+                    self.extra.remember(&q);
+                    self.remember_history(recent_item_from_track(t));
                 }
                 self.play_index(name, u, ts, i)
             }

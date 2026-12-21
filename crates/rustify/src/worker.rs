@@ -11,7 +11,7 @@ pub enum Event {
     Art(String, Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>),
     Canvas(String, Option<canvas::CanvasInfo>),
     Movie(String, Vec<Arc<Vec<u8>>>),
-    History(Option<Vec<RecentItem>>, Option<Vec<RecentItem>>),
+    History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
     Scanned(bool),
@@ -218,9 +218,8 @@ impl Jobs {
         let j = self.clone();
         tokio::spawn(async move {
             let pf = Pathfinder::new(j.api.clone());
-            let (searches, played) =
-                tokio::join!(load_recent_searches(&pf), load_recents(&pf, 0, 40));
-            j.send(Event::History(searches.ok(), played.ok().map(|p| p.items)));
+            let searches = load_recent_searches(&pf).await.ok();
+            j.send(Event::History(searches));
         });
     }
     pub fn remove_recent_searches(&self, uris: Vec<String>) {

@@ -1117,7 +1117,7 @@ impl Desk {
         if let Route::Search(q) = &self.route {
             let q = q.clone();
             self.extra.remember(&q);
-            self.remember_history(recent_item_from_card(c), true);
+            self.remember_history(recent_item_from_card(c));
         }
         if let Some(t) = &c.track {
             if self.current(&t.uri) {
