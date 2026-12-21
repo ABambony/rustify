@@ -15,6 +15,7 @@ impl Desk {
             });
         let discord_migrated = extra.migrate_discord_default();
         extra.validate_eq();
+        let cached_access = extra.dj_access;
         let (tx, rx) = mpsc::channel();
         let jobs = Jobs {
             api: ApiClient::from_session(&s),
@@ -29,6 +30,7 @@ impl Desk {
         let player = Player::spawn_with(s.clone(), cache);
         let audio = player.snapshot();
         player.set_volume(prefs.volume);
+        player.send(PlayerCommand::SkipDjSpeech(extra.skip_dj_speech));
         player.equalizer().configure(extra.eq_config());
         player.send(PlayerCommand::SetOutput(extra.output.clone()));
         player.set_auto_advance(prefs.auto_advance);
@@ -43,12 +45,20 @@ impl Desk {
             extra.connect_id = uuid::Uuid::new_v4().simple().to_string();
         }
         let mut d = Self {
+            #[cfg(windows)]
+            setup_child: None,
+            dj: Default::default(),
+            dj_access: if cfg!(test) {
+                Some(true)
+            } else {
+                cached_access
+            },
             connect: connect::Receiver::spawn(
                 s,
                 jobs.clone(),
                 player.clone(),
                 extra.connect_id.clone(),
-                !extra.no_connect,
+                !extra.no_connect && !cfg!(test),
             ),
             media: None,
             jobs,
@@ -68,12 +78,16 @@ impl Desk {
             art: Art::default(),
             movie: Default::default(),
             updater: Default::default(),
+            news: updater::News::startup(),
             v: View::default(),
         };
         if discord_migrated || new_id {
             d.save();
         }
-        if d.extra.discord {
+        if !cfg!(test) {
+            d.jobs.dj_access();
+        }
+        if d.extra.discord && !cfg!(test) {
             d.presence = discord::spawn()
         }
         for r in [
@@ -189,17 +203,27 @@ impl Desk {
         }
     }
     pub fn save(&mut self) {
+        // Headless playback tests use a muted player and a temporary queue.
+        if cfg!(test) {
+            return;
+        }
         let a = self.player.snapshot();
         let p = &mut self.prefs;
         if self.v.snapshot_ready {
             p.volume = a.volume;
-            p.shuffle = a.shuffle;
-            p.auto_advance = a.auto_advance;
-            p.repeat = format!("{:?}", a.repeat).to_lowercase();
+            if a.context_uri != rustify_core::dj::URI {
+                p.shuffle = a.shuffle;
+                p.auto_advance = a.auto_advance;
+                p.repeat = format!("{:?}", a.repeat).to_lowercase();
+            }
         }
-        if let Some(t) = &a.now_playing {
+        if let Some(t) = a.now_playing.as_ref().filter(|t| t.narration.is_none()) {
             p.last_track_uri = t.uri.clone();
-            p.last_context_uri = a.context_uri.clone();
+            p.last_context_uri = if a.context_uri == rustify_core::dj::URI {
+                t.uri.clone()
+            } else {
+                a.context_uri.clone()
+            };
             p.last_context_label = a.context_label.clone();
             p.last_position_ms = if a.position_ms >= a.duration_ms {
                 0
@@ -258,6 +282,10 @@ impl Desk {
         }
     }
     pub fn go(&mut self, r: Route) {
+        if r.uri() == rustify_core::dj::URI {
+            self.open_dj();
+            return;
+        }
         if r != self.route {
             self.v.past.push(self.route.clone());
             self.v.forward.clear();
@@ -282,8 +310,7 @@ impl Desk {
         };
         let old_route = self.route.clone();
         let old_page = self.pages.get(&old_route).cloned();
-        let keep_home_nav =
-            matches!(r, Route::Home(_)) && matches!(old_route, Route::Home(_));
+        let keep_home_nav = matches!(r, Route::Home(_)) && matches!(old_route, Route::Home(_));
         if !keep_home_nav {
             self.v.home_prev = None;
             self.v.home_pending = false;
@@ -459,13 +486,8 @@ impl Desk {
                 return;
             }
             self.v.last_presence = Some((t.uri.clone(), a.paused, stamp));
-            let activity = discord::DiscordActivity::for_track(
-                &t.title,
-                &t.artist_names,
-                a.position_ms,
-                a.playing,
-                a.paused,
-            );
+            let duration = if a.duration_ms > 0 { a.duration_ms } else { t.duration_ms };
+            let activity = discord::DiscordActivity::for_track(t, a.position_ms, duration, a.paused);
             if a.paused {
                 p.set_paused(activity)
             } else {
@@ -479,6 +501,7 @@ impl Desk {
         if ts.is_empty() {
             return;
         }
+        self.dj.cancel();
         self.v.started = true;
         self.v.pending_play = None;
         self.v.restore = None;
@@ -486,12 +509,19 @@ impl Desk {
             .play_context(label.into(), uri.into(), ts.to_vec(), idx)
     }
     pub fn single(&mut self, t: &Track) {
+        self.dj.cancel();
         self.v.started = true;
         self.v.pending_play = None;
         self.v.restore = None;
         self.player.play_track(t.clone())
     }
     pub fn play_route(&mut self, ctx: &mut Context, r: Route) {
+        if r.uri() == rustify_core::dj::URI {
+            self.open_dj();
+            self.dj_pick(ctx);
+            return;
+        }
+        self.dj.cancel();
         if self.audio.is_context_active(r.uri()) && self.audio.error.is_none() {
             self.toggle();
             return;
@@ -575,9 +605,12 @@ impl Desk {
         }
     }
     pub fn tick(&mut self, ctx: &mut Context) {
+        #[cfg(windows)]
+        setup::handoff(ctx, &mut self.setup_child);
         let next = self.player.snapshot();
         self.track_transition(ctx, &next);
         self.audio = next;
+        self.dj_tick(ctx);
         ctx.quality = if self.extra.eco {
             Quality::Low
         } else {
@@ -590,7 +623,15 @@ impl Desk {
                 Event::Outputs(list) => self.v.outputs = Some(list),
                 Event::Account(plan, market) => {
                     self.v.plan = plan;
-                    self.v.market = market
+                    self.v.market = market;
+                    if self.dj_access != Some(true) && !cfg!(test) {
+                        self.jobs.dj_access()
+                    }
+                }
+                Event::DjAccess(value) => {
+                    if let Some(allowed) = value {
+                        self.set_dj_access(allowed);
+                    }
                 }
                 Event::Saved(u, rev, value) => {
                     if rev == self.v.revision {
@@ -619,6 +660,7 @@ impl Desk {
                                 }
                             }
                             if let Page::Profile(user) = p.as_ref() {
+                                self.art.preload_avatar(&self.jobs, &user.avatar, ctx.time);
                                 if self.jobs.user != user.username && !user.username.is_empty() {
                                     self.jobs.user = user.username.clone();
                                     self.reload(Route::library())
@@ -683,7 +725,7 @@ impl Desk {
                     }
                 }
                 Event::Movie(u, frames) => {
-                    if self.movie.uri == u {
+                    if self.movie.uri == u && self.movie.task.is_some() {
                         let ok = !frames.is_empty();
                         self.movie.frames = frames;
                         self.movie.available = Some(ok);
@@ -732,6 +774,7 @@ impl Desk {
         if self.audio.playing || self.audio.audio_loading {
             if let Some(t) = self.audio.now_playing.clone() {
                 if self.v.last_history_uri.as_deref() != Some(t.uri.as_str())
+                    && t.narration.is_none()
                     && !local_files::is_local_uri(&t.uri)
                 {
                     self.v.last_history_uri = Some(t.uri.clone());
@@ -755,6 +798,7 @@ impl Desk {
                 }
             }
         }
+        self.art.trim(ctx);
         self.sync_canvas(ctx);
         self.resolve(ctx);
         if self.audio.error_serial != self.v.error_serial {
@@ -777,6 +821,7 @@ impl Desk {
             self.v.saved_at = ctx.time
         }
         let busy = self.movie.busy()
+            || self.dj.busy()
             || !self.loading.is_empty()
             || self.pending.is_some()
             || !self.art.idle()
@@ -799,22 +844,30 @@ impl Desk {
             .audio
             .now_playing
             .as_ref()
-            .map(|t| t.uri.clone())
+            .map(|t| t.uri.as_str())
             .unwrap_or_default();
         if uri != self.movie.uri {
             self.movie.clear(ctx);
-            if !uri.is_empty() {
-                self.movie.uri = uri.clone();
-                if uri.starts_with("spotify:track:") {
-                    self.movie.available = None;
-                    self.movie.meta_task = Some(self.jobs.canvas_meta(uri));
-                } else {
-                    self.movie.available = Some(false);
-                }
+            self.movie.uri = uri.to_owned();
+            if !cfg!(windows) || !uri.starts_with("spotify:track:") {
+                self.movie.available = Some(false);
             }
         }
-        if self.extra.canvas
-            && self.movie.available == Some(true)
+        let panel = (self.v.pane == Pane::Details || self.v.expanded)
+            && !ctx.software_renderer() && !uri.is_empty();
+        if panel && self.movie.available.is_none() && self.movie.meta_task.is_none() {
+            self.movie.meta_task = Some(self.jobs.canvas_meta(uri.to_owned()));
+        }
+        let visible = panel && (self.v.pane == Pane::Details || self.v.stage.mode == 0);
+        if !visible || !self.extra.canvas {
+            // Let the closing animation finish and avoid decoding again on a quick reopen.
+            if !self.extra.canvas || ctx.time - self.movie.last_visible > 1. {
+                self.movie.release_video(ctx);
+            }
+            return;
+        }
+        self.movie.last_visible = ctx.time;
+        if self.movie.available == Some(true)
             && self.movie.frames.is_empty()
             && self.movie.task.is_none()
         {

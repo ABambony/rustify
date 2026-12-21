@@ -52,6 +52,8 @@ pub enum Order {
     Bar,
     /// Floating windows.
     Window,
+    /// Controls that float over windows but stay behind modal backdrops.
+    Popover,
     /// Alerts and sheets, which block everything below.
     Modal,
     /// Menus and other popups.

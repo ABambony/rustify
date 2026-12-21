@@ -342,9 +342,7 @@ mod linux {
                     "LoopStatus" => {
                         zbus::block_on(iface.loop_status_changed(iface_ref.signal_emitter()))
                     }
-                    "Shuffle" => {
-                        zbus::block_on(iface.shuffle_changed(iface_ref.signal_emitter()))
-                    }
+                    "Shuffle" => zbus::block_on(iface.shuffle_changed(iface_ref.signal_emitter())),
                     _ => Ok(()),
                 };
                 result.map_err(|_| ())?;
@@ -432,13 +430,7 @@ mod linux {
             }
             if let Some(pos) = seek_signal {
                 self.conn
-                    .emit_signal(
-                        None::<&str>,
-                        OBJECT_PATH,
-                        PLAYER_IFACE,
-                        "Seeked",
-                        &(pos,),
-                    )
+                    .emit_signal(None::<&str>, OBJECT_PATH, PLAYER_IFACE, "Seeked", &(pos,))
                     .map_err(|_| ())?;
             }
             Ok(())
@@ -562,8 +554,14 @@ mod linux {
             let identity: OwnedValue = reply.body().deserialize().unwrap();
             assert_eq!(String::try_from(identity).unwrap(), "Rustify");
 
-            conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(PLAYER_IFACE), "PlayPause", &())
-                .unwrap();
+            conn.call_method(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                Some(PLAYER_IFACE),
+                "PlayPause",
+                &(),
+            )
+            .unwrap();
             state.playing = false;
             state.paused = true;
             media.sync(&state).unwrap();
@@ -772,9 +770,8 @@ mod macos {
                 let title = NSString::from_str(&song.title);
                 let artist = NSString::from_str(&song.artist_names);
                 let duration = NSNumber::numberWithDouble(a.duration_ms as f64 / 1000.0);
-                let elapsed = NSNumber::numberWithDouble(
-                    a.position_ms.min(a.duration_ms) as f64 / 1000.0,
-                );
+                let elapsed =
+                    NSNumber::numberWithDouble(a.position_ms.min(a.duration_ms) as f64 / 1000.0);
                 let rate = NSNumber::numberWithDouble(if playing { 1.0 } else { 0.0 });
                 let mut keys: Vec<&NSString> = unsafe {
                     vec![

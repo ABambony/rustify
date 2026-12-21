@@ -49,7 +49,7 @@ fn parse_version(raw: &str) -> (u32, u32, u32) {
     )
 }
 
-fn version_newer(latest: &str, current: &str) -> bool {
+pub(super) fn version_newer(latest: &str, current: &str) -> bool {
     parse_version(latest) > parse_version(current)
 }
 
@@ -59,10 +59,7 @@ fn checksum_from_sums(text: &str, asset: &str) -> Option<String> {
         let Some(hash) = fields.next() else { continue };
         let Some(name) = fields.next() else { continue };
         let name = name.trim_start_matches('*');
-        if name == asset
-            && hash.len() == 64
-            && hash.bytes().all(|b| b.is_ascii_hexdigit())
-        {
+        if name == asset && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Some(hash.to_ascii_lowercase());
         }
     }
@@ -171,7 +168,11 @@ fn dir_writable(dir: &Path) -> bool {
         return false;
     }
     let probe = dir.join(format!(".rustify-write-{}", unique_suffix()));
-    match fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
         Ok(f) => {
             drop(f);
             let _ = fs::remove_file(&probe);
@@ -217,7 +218,9 @@ impl Drop for StagedUpdate {
                 let _ = fs::remove_file(stage);
             }
             StagedInstall::MacApp {
-                new_app, script_dir, ..
+                new_app,
+                script_dir,
+                ..
             } => {
                 let _ = fs::remove_dir_all(new_app);
                 let _ = fs::remove_dir_all(script_dir);
@@ -317,7 +320,9 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
     let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
     let stage = exe.with_file_name(format!(
         "{}.{}.update",
-        exe.file_name().and_then(|s| s.to_str()).unwrap_or("Rustify.exe"),
+        exe.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Rustify.exe"),
         unique_suffix()
     ));
     if fs::rename(part, &stage).is_err() {
@@ -336,16 +341,25 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
         .map(PathBuf::from);
     let (target, user_desktop) = if let Some(app) = appimage {
         (app, false)
-    } else if exe.parent().is_some_and(dir_writable) && exe.parent().is_some_and(|p| p != Path::new("/usr/bin")) && exe.parent().is_some_and(|p| p != Path::new("/usr/sbin")) {
+    } else if exe.parent().is_some_and(dir_writable)
+        && exe.parent().is_some_and(|p| p != Path::new("/usr/bin"))
+        && exe.parent().is_some_and(|p| p != Path::new("/usr/sbin"))
+    {
         (exe.clone(), false)
     } else {
         (update_dir().join("Rustify"), true)
     };
-    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(update_dir);
+    let parent = target
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(update_dir);
     fs::create_dir_all(&parent).map_err(|e| format!("updates folder: {e}"))?;
     let stage = parent.join(format!(
         ".{}.{}.update",
-        target.file_name().and_then(|s| s.to_str()).unwrap_or("Rustify"),
+        target
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Rustify"),
         unique_suffix()
     ));
     if fs::rename(part, &stage).is_err() {
@@ -445,16 +459,29 @@ fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, Stri
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-fn stage_update(r: &UpdateRelease, part: &Path, _progress: &DownloadProgress) -> Result<StagedUpdate, String> {
+fn stage_update(
+    r: &UpdateRelease,
+    part: &Path,
+    _progress: &DownloadProgress,
+) -> Result<StagedUpdate, String> {
     let (stage, target, desktop) = finalize_update(r, part)?;
     Ok(StagedUpdate {
-        install: StagedInstall::ReplaceExe { stage, target, spawn: target.clone(), user_desktop: desktop },
+        install: StagedInstall::ReplaceExe {
+            stage,
+            target,
+            spawn: target.clone(),
+            user_desktop: desktop,
+        },
         cleanup: true,
     })
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
-fn stage_update(_r: &UpdateRelease, part: &Path, _progress: &DownloadProgress) -> Result<StagedUpdate, String> {
+fn stage_update(
+    _r: &UpdateRelease,
+    part: &Path,
+    _progress: &DownloadProgress,
+) -> Result<StagedUpdate, String> {
     let (stage, target, user_desktop) = finalize_update(_r, part)?;
     let spawn = target.clone();
     Ok(StagedUpdate {
@@ -469,17 +496,18 @@ fn stage_update(_r: &UpdateRelease, part: &Path, _progress: &DownloadProgress) -
 }
 
 #[cfg(target_os = "macos")]
-fn stage_update(r: &UpdateRelease, part: &Path, _progress: &DownloadProgress) -> Result<StagedUpdate, String> {
+fn stage_update(
+    r: &UpdateRelease,
+    part: &Path,
+    _progress: &DownloadProgress,
+) -> Result<StagedUpdate, String> {
     Ok(StagedUpdate {
         install: finalize_update(r, part)?,
         cleanup: true,
     })
 }
 
-fn download_update(
-    r: &UpdateRelease,
-    progress: &DownloadProgress,
-) -> Result<StagedUpdate, String> {
+fn download_update(r: &UpdateRelease, progress: &DownloadProgress) -> Result<StagedUpdate, String> {
     let part = update_dir().join(format!("{}.{}.part", r.asset, unique_suffix()));
     download_to_part(r, &part, progress)?;
     match stage_update(r, &part, progress) {
@@ -514,11 +542,17 @@ fn write_user_desktop(exe: &Path) {
 }
 
 fn prune_previous() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     let Some(dir) = exe.parent() else { return };
-    let Some(name) = exe.file_name().and_then(|s| s.to_str()) else { return };
+    let Some(name) = exe.file_name().and_then(|s| s.to_str()) else {
+        return;
+    };
     let prefix = format!("{name}.");
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let file = entry.file_name();
         let Some(name) = file.to_str() else { continue };
@@ -539,7 +573,10 @@ impl StagedUpdate {
             } => {
                 let backup = target.with_file_name(format!(
                     "{}.{}.previous",
-                    target.file_name().and_then(|s| s.to_str()).unwrap_or("Rustify"),
+                    target
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Rustify"),
                     unique_suffix()
                 ));
                 if target.exists() {
@@ -675,7 +712,8 @@ impl Updater {
         }
         if let Some(t) = &self.transfer {
             let total = self.offer.as_ref().map_or(1, |r| r.size.max(1));
-            let pct = (t.progress.bytes.load(Ordering::Relaxed) as f32 / total as f32 * 100.).clamp(0., 100.);
+            let pct = (t.progress.bytes.load(Ordering::Relaxed) as f32 / total as f32 * 100.)
+                .clamp(0., 100.);
             return format!("Downloading update… {:.0}%", pct);
         }
         if self.ready.is_some() {
@@ -795,7 +833,11 @@ impl Updater {
         }
         let open = self.closing_at.is_none();
         let t = if reduce {
-            if open { 1. } else { 0. }
+            if open {
+                1.
+            } else {
+                0.
+            }
         } else if let Some(start) = self.closing_at {
             (1. - stage::phase(now, start, 0.20)).clamp(0., 1.)
         } else {
@@ -839,12 +881,10 @@ impl Updater {
             .offer
             .as_ref()
             .map(|r| {
-                self.transfer
-                    .as_ref()
-                    .map_or(0., |t| {
-                        (t.progress.bytes.load(Ordering::Relaxed) as f32 / r.size.max(1) as f32)
-                            .clamp(0., 1.)
-                    })
+                self.transfer.as_ref().map_or(0., |t| {
+                    (t.progress.bytes.load(Ordering::Relaxed) as f32 / r.size.max(1) as f32)
+                        .clamp(0., 1.)
+                })
             })
             .unwrap_or(0.);
         let paused = self
@@ -886,7 +926,11 @@ impl Updater {
                 let detail = if downloading {
                     format!(
                         "{}  ·  {:.0}%",
-                        if paused { "Paused" } else { "Downloading update" },
+                        if paused {
+                            "Paused"
+                        } else {
+                            "Downloading update"
+                        },
                         fraction * 100.
                     )
                 } else if ready {
@@ -909,7 +953,11 @@ impl Updater {
                     Color::white(0.64),
                 );
                 let primary_label = if downloading {
-                    if paused { "Resume" } else { "Pause" }
+                    if paused {
+                        "Resume"
+                    } else {
+                        "Pause"
+                    }
                 } else if ready {
                     "Update & Restart"
                 } else if failed {
@@ -932,11 +980,8 @@ impl Updater {
                 } else {
                     "Not Now"
                 };
-                clicked_secondary = update_secondary(
-                    ui,
-                    sub(full, 26., 188., full.width() - 52., 52.),
-                    secondary,
-                );
+                clicked_secondary =
+                    update_secondary(ui, sub(full, 26., 188., full.width() - 52., 52.), secondary);
             });
         if clicked_primary && open {
             if let Some(t) = &self.transfer {
@@ -968,7 +1013,7 @@ impl Updater {
     }
 }
 
-fn update_primary(
+pub(super) fn update_primary(
     ui: &mut Ui,
     slot: Rect,
     label: &str,
@@ -993,8 +1038,12 @@ fn update_primary(
     if response.hovered {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
     }
-    let hover = ui.ctx.animate_bool(id.with("hover"), response.hovered, Tuning::SNAP);
-    let press = ui.ctx.animate_bool(id.with("down"), response.held, Tuning::PRESS);
+    let hover = ui
+        .ctx
+        .animate_bool(id.with("hover"), response.hovered, Tuning::SNAP);
+    let press = ui
+        .ctx
+        .animate_bool(id.with("down"), response.held, Tuning::PRESS);
     let f = ui
         .ctx
         .animate(id.with("progress"), progress, Tuning::new(0.18, 1.0))
@@ -1014,7 +1063,12 @@ fn update_primary(
         if t < 0.98 {
             let base = Color::hex(0x4f95ff).lerp(Color::hex(0x6cb2ff), hover);
             let bottom = Color::hex(0x2f70f2).lerp(Color::hex(0x4e92ff), hover);
-            p.shadow(body, Corner::Capsule, 15., Color::hex(0x3f7dff).fade((0.28 + 0.12 * hover) * (1. - t)));
+            p.shadow(
+                body,
+                Corner::Capsule,
+                15.,
+                Color::hex(0x3f7dff).fade((0.28 + 0.12 * hover) * (1. - t)),
+            );
             p.gradient(body, Corner::Capsule, base, bottom, vec2(0.15, 1.));
             p.stroke(body, Corner::Capsule, 1., Color::white(0.18 * (1. - t)));
         }
@@ -1041,20 +1095,13 @@ fn update_primary(
     }
     if t < 0.6 {
         let alpha = ((0.6 - t) / 0.6).clamp(0., 1.);
-        center(
-            ui,
-            body,
-            label,
-            18.,
-            Weight::Bold,
-            Color::WHITE.fade(alpha),
-        );
+        center(ui, body, label, 18., Weight::Bold, Color::WHITE.fade(alpha));
     }
     ui.focus_ring(id, r, Corner::Capsule);
     response.clicked()
 }
 
-fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
+pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
     let id = ui.make_id("update-secondary");
     let response = ui.interact(id, slot, Sense::Click);
     ui.ctx.focusable(id);
@@ -1064,8 +1111,12 @@ fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
     if response.hovered {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
     }
-    let hover = ui.ctx.animate_bool(id.with("hover"), response.hovered, Tuning::SNAP);
-    let press = ui.ctx.animate_bool(id.with("down"), response.held, Tuning::PRESS);
+    let hover = ui
+        .ctx
+        .animate_bool(id.with("hover"), response.hovered, Tuning::SNAP);
+    let press = ui
+        .ctx
+        .animate_bool(id.with("down"), response.held, Tuning::PRESS);
     let body = slot.shrink(press * 1.5);
     let mut p = ui.painter();
     p.gradient(
@@ -1082,9 +1133,167 @@ fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
     response.clicked()
 }
 
+// Keep the short in-app list available offline, including for manual upgrades.
+fn highlights() -> impl Iterator<Item = &'static str> {
+    include_str!("../../../RELEASE_NOTES.md")
+        .lines()
+        .skip_while(|line| *line != "## What’s new")
+        .skip(1)
+        .take_while(|line| !line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter(|line| cfg!(windows) || !line.starts_with("Windows:"))
+        .take(3)
+}
+
+fn pending_news(dir: &Path, current: &str) -> bool {
+    let path = dir.join("last-version");
+    match fs::read_to_string(&path) {
+        Ok(old) => version_newer(current, &old),
+        // Versions through 0.1.2 saved preferences but no version marker.
+        Err(_) if dir.join("interface.json").is_file() || dir.join("prefs.json").is_file() => true,
+        Err(_) => {
+            remember_version(dir, current);
+            false
+        }
+    }
+}
+
+fn remember_version(dir: &Path, current: &str) {
+    let tmp = dir.join(format!("last-version.{}.tmp", unique_suffix()));
+    if fs::create_dir_all(dir)
+        .and_then(|_| fs::write(&tmp, current))
+        .and_then(|_| fs::rename(&tmp, dir.join("last-version")))
+        .is_err()
+    {
+        let _ = fs::remove_file(tmp);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct News {
+    opened: Option<f64>,
+    closing: Option<f64>,
+    pending: Option<PathBuf>,
+}
+
+impl News {
+    pub fn startup() -> Option<Self> {
+        if cfg!(test) {
+            return None;
+        }
+        let dir = user_data::data_dir();
+        pending_news(&dir, CURRENT_VERSION).then_some(Self {
+            pending: Some(dir),
+            ..Self::default()
+        })
+    }
+
+    pub fn visible(&self) -> bool {
+        self.opened.is_some()
+    }
+
+    pub fn show(&mut self, ctx: &mut Context) -> bool {
+        let now = ctx.time;
+        let open = *self.opened.get_or_insert(now);
+        let t = if ctx.theme.reduce_motion {
+            if self.closing.is_some() {
+                return true;
+            }
+            1.
+        } else if let Some(start) = self.closing {
+            1. - stage::phase(now, start, 0.18)
+        } else {
+            stage::phase(now, open, 0.36)
+        };
+        if self.closing.is_some() && t <= 0.001 {
+            return true;
+        }
+        if t < 1. || self.closing.is_some() {
+            ctx.request_repaint();
+        }
+        let screen = ctx.screen;
+        let layer = ctx.layer(Id::new("news-scrim"), Order::Modal);
+        let top = if cfg!(windows) { 36. } else { 0. };
+        let body = sub(screen, 0., top, screen.width(), screen.height() - top);
+        ctx.interact(Id::new("news-block"), body, screen, layer, Sense::Click);
+        let blur = !ctx.theme.reduce_motion && ctx.quality != Quality::Low;
+        let mut p = ctx.painter(layer, screen);
+        if blur && t > 0.01 {
+            p.blur(body, 0., 6. * t);
+        }
+        p.fill(body, 0., Color::black(0.42 * t));
+        drop(p);
+        let mut done = ctx.input.take_key(Key::Escape)
+            || ctx.input.take_key(Key::Enter)
+            || ctx.input.take_key(Key::Space);
+        welcome_panel("updated", screen, t, 0.)
+            .order(Order::Popup)
+            .show(ctx, |ui| {
+                let a = ui.available();
+                welcome_header(
+                    ui,
+                    "Rustify updated",
+                    &format!("What’s new in {CURRENT_VERSION}"),
+                    t,
+                    false,
+                );
+                let first = 201. - (highlights().count() as f32 - 1.) * 20.;
+                for (i, line) in highlights().enumerate() {
+                    let y = first + i as f32 * 40.;
+                    ui.painter()
+                        .icon(sub(a, 22., y, 24., 32.).center(), 17., Icon::Check, ACCENT);
+                    text(
+                        ui,
+                        sub(a, 56., y, a.width() - 62., 32.),
+                        line,
+                        15.,
+                        Weight::Medium,
+                        WHITE,
+                    );
+                }
+                done |=
+                    update_primary(ui, sub(a, 0., 306., a.width(), 58.), "OK", false, 0., false);
+            });
+        if t >= 0.95 || done {
+            if let Some(dir) = self.pending.take() {
+                remember_version(&dir, CURRENT_VERSION);
+            }
+        }
+        if done {
+            self.closing.get_or_insert(now);
+            ctx.request_repaint();
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn news_once_after_upgrade_only() {
+        let dir = std::env::temp_dir().join(format!("rustify-news-{}", unique_suffix()));
+        assert!(!pending_news(&dir, "0.1.2"));
+        assert!(pending_news(&dir, "0.1.3"));
+        assert_eq!(
+            fs::read_to_string(dir.join("last-version")).unwrap(),
+            "0.1.2"
+        );
+        remember_version(&dir, "0.1.3");
+        assert!(!pending_news(&dir, "0.1.3"));
+        assert!(!pending_news(&dir, "0.1.2"));
+        assert!(!pending_news(&dir, "0.1.3"));
+        fs::remove_file(dir.join("last-version")).unwrap();
+        fs::write(dir.join("interface.json"), "{}").unwrap();
+        assert!(pending_news(&dir, CURRENT_VERSION));
+        remember_version(&dir, CURRENT_VERSION);
+        assert!(!pending_news(&dir, CURRENT_VERSION));
+        fs::remove_dir_all(dir).unwrap();
+        assert!(include_str!("../../../RELEASE_NOTES.md")
+            .starts_with(&format!("# Rustify {CURRENT_VERSION}")));
+        assert!((1..=3).contains(&highlights().count()));
+    }
 
     #[test]
     fn compares_versions() {
@@ -1098,7 +1307,10 @@ mod tests {
     #[test]
     fn parses_sha256sums() {
         let h = "a".repeat(64);
-        let text = format!("{h}  Rustify-0.2.0-windows-x86_64.exe\n{}  *other.zip\n", "b".repeat(64));
+        let text = format!(
+            "{h}  Rustify-0.2.0-windows-x86_64.exe\n{}  *other.zip\n",
+            "b".repeat(64)
+        );
         assert_eq!(
             checksum_from_sums(&text, "Rustify-0.2.0-windows-x86_64.exe").as_deref(),
             Some(h.as_str())

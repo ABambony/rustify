@@ -164,7 +164,12 @@ impl Desk {
                     }
                     1 => {
                         if s.tracks.is_empty() {
-                            empty(ui, Icon::Search, "No tracks found", "Try another filter or query.")
+                            empty(
+                                ui,
+                                Icon::Search,
+                                "No tracks found",
+                                "Try another filter or query.",
+                            )
                         } else {
                             any = true;
                             heading(ui, &format!("Tracks  ·  {}", s.tracks.len()));
@@ -202,8 +207,13 @@ impl Desk {
                     }
                 }
                 if !any && filter != 0 {
-                    if filter == 2 || filter == 3 || filter == 4 || filter == 5
-                        || filter == 6 || filter == 7 || filter == 8
+                    if filter == 2
+                        || filter == 3
+                        || filter == 4
+                        || filter == 5
+                        || filter == 6
+                        || filter == 7
+                        || filter == 8
                     {
                         let label = SEARCH_FILTERS[filter];
                         empty(
@@ -365,7 +375,16 @@ impl Desk {
                 }
             }
             Page::Track(t) => {
-                self.hero(ui, "Song", &t.title, &t.artist_names, &t.art, false, false, false);
+                self.hero(
+                    ui,
+                    "Song",
+                    &t.title,
+                    &t.artist_names,
+                    &t.art,
+                    false,
+                    false,
+                    false,
+                );
                 self.controls(
                     ui,
                     &t.title,
@@ -619,7 +638,10 @@ impl Desk {
                 rect(x, pic.top() + 80., iw, 24.),
                 &format!(
                     "{} public playlists   ·   {} followers   ·   {} following",
-                    format_count(p.total_public_playlists.max(p.public_playlists.len() as u64)),
+                    format_count(
+                        p.total_public_playlists
+                            .max(p.public_playlists.len() as u64)
+                    ),
                     format_count(p.followers),
                     format_count(p.following)
                 ),
@@ -683,7 +705,8 @@ impl Desk {
                 ui,
                 &format!(
                     "Public playlists  ·  {}",
-                    p.total_public_playlists.max(p.public_playlists.len() as u64)
+                    p.total_public_playlists
+                        .max(p.public_playlists.len() as u64)
                 ),
                 &p.public_playlists,
                 0,
@@ -1064,18 +1087,14 @@ impl Desk {
         } else {
             None
         };
-        let dir = if self.v.home_dir == 0. { 1. } else { self.v.home_dir };
+        let dir = if self.v.home_dir == 0. {
+            1.
+        } else {
+            self.v.home_dir
+        };
         let mut max_h = 0f32;
         if let Some(old) = &prev {
-            let old_h = self.home_layer(
-                ui,
-                old,
-                vec2(-dir * 36. * ease, 0.),
-                1. - ease,
-                top,
-                w,
-                0,
-            );
+            let old_h = self.home_layer(ui, old, vec2(-dir * 36. * ease, 0.), 1. - ease, top, w, 0);
             max_h = max_h.max(old_h);
         }
         let new_alpha = if prev.is_some() { ease } else { 1. };
@@ -1105,14 +1124,14 @@ impl Desk {
                 self.toggle()
             } else {
                 let page = self.pages.get(&self.route).cloned();
-                let context = page.as_deref().and_then(Page::playback).and_then(
-                    |(label, uri, tracks)| {
-                        let idx = tracks.iter().position(|x| x.uri == t.uri)?;
-                        (tracks.len() > 1).then(|| {
-                            (label.to_string(), uri.to_string(), tracks.to_vec(), idx)
-                        })
-                    },
-                );
+                let context =
+                    page.as_deref()
+                        .and_then(Page::playback)
+                        .and_then(|(label, uri, tracks)| {
+                            let idx = tracks.iter().position(|x| x.uri == t.uri)?;
+                            (tracks.len() > 1)
+                                .then(|| (label.to_string(), uri.to_string(), tracks.to_vec(), idx))
+                        });
                 if let Some((label, uri, ts, idx)) = context {
                     self.start(&label, &uri, &ts, idx);
                 } else {

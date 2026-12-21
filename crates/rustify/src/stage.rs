@@ -115,7 +115,11 @@ impl Desk {
             .unwrap_or((Color::black(0.03), Color::black(0.15)));
         let lyrics_dim = ui
             .ctx
-            .animate_bool(id.with("lyrics-dim"), self.v.stage.mode == 1, Tuning::SMOOTH)
+            .animate_bool(
+                id.with("lyrics-dim"),
+                self.v.stage.mode == 1,
+                Tuning::SMOOTH,
+            )
             .clamp(0., 1.);
         {
             let mut p = ui.painter();
@@ -375,7 +379,9 @@ impl Desk {
                 ui.opacity *= 1. - show
             }
             let cb = b.scale_from_center(1. - 0.24 * show, 1. - 0.24 * show);
-            if (fx.sx - 1.).abs() > 0.001 || fx.shade > 0.001 {
+            if song.narration.is_some() {
+                dj::artwork(ui, cb, &self.audio);
+            } else if (fx.sx - 1.).abs() > 0.001 || fx.shade > 0.001 {
                 self.cover_squashed(ui, cb, &song.art, false, Icon::Music, 1., fx.shade);
             } else {
                 self.cover(ui, cb, &song.art, false, Icon::Music);
@@ -447,11 +453,7 @@ impl Desk {
         let gap: f32 = 16.;
         let credits_h: f32 = 36. + 34. + song.artists.len().max(1) as f32 * 54.;
         let next_h: f32 = 132.;
-        let about_w = if col >= 860. {
-            (col - gap) * 0.49
-        } else {
-            col
-        };
+        let about_w = if col >= 860. { (col - gap) * 0.49 } else { col };
         let bio = match about.as_deref() {
             Some(Page::Artist(p)) => strip_html(&p.bio),
             _ => String::new(),
@@ -464,9 +466,12 @@ impl Desk {
         let bio_h = if preview.is_empty() {
             0.
         } else {
-            ui.layout_text(&preview, &TextStyle::new(14.).wrap((about_w - 36.).max(10.)))
-                .size
-                .y
+            ui.layout_text(
+                &preview,
+                &TextStyle::new(14.).wrap((about_w - 36.).max(10.)),
+            )
+            .size
+            .y
         };
         let about_h: f32 = if bio_h > 0. {
             (330. + bio_h).max(428.)
@@ -512,8 +517,7 @@ impl Desk {
         };
         let (open_r, hover) = hit(ui, ("about-open", &song.uri), card, "Open artist details");
         if hover > 0.01 {
-            ui.painter()
-                .fill(card, 24., Color::white(0.035 * hover));
+            ui.painter().fill(card, 24., Color::white(0.035 * hover));
         }
         let mut open_uri: Option<String> = None;
         ui.in_rect(("about", &song.uri), card.shrink(18.), |ui| {
@@ -646,7 +650,11 @@ impl Desk {
                 let b = row(ui, 50.);
                 let tw = (b.width() - 106.).max(80.);
                 let name_a = sub(b, 0., 4., tw, 22.);
-                let role = if n == 0 { "Main artist" } else { "Featured artist" };
+                let role = if n == 0 {
+                    "Main artist"
+                } else {
+                    "Featured artist"
+                };
                 if !ar.uri.is_empty() {
                     if link_text(
                         ui,
@@ -663,7 +671,14 @@ impl Desk {
                 } else {
                     text(ui, name_a, &ar.name, 15.5, Weight::Semibold, WHITE);
                 }
-                text(ui, sub(b, 0., 28., tw, 18.), role, 12.5, Weight::Regular, MUTED);
+                text(
+                    ui,
+                    sub(b, 0., 28., tw, 18.),
+                    role,
+                    12.5,
+                    Weight::Regular,
+                    MUTED,
+                );
                 if !ar.uri.is_empty() {
                     let on = self.saved(&ar.uri);
                     if pill(
@@ -892,7 +907,8 @@ impl Desk {
             self.extra.switch_eq_output(output);
             self.v.eq = Default::default();
             self.player.equalizer().configure(self.extra.eq_config());
-            self.player.send(PlayerCommand::SetOutput(self.extra.output.clone()));
+            self.player
+                .send(PlayerCommand::SetOutput(self.extra.output.clone()));
             self.save();
         }
     }
@@ -1034,15 +1050,7 @@ impl Desk {
                             .measure(&p.name, 18., Weight::Bold)
                             .x
                             .min(name_rect.width());
-                        if link_text(
-                            ui,
-                            "artist",
-                            name_rect,
-                            &p.name,
-                            18.,
-                            Weight::Bold,
-                            WHITE,
-                        ) {
+                        if link_text(ui, "artist", name_rect, &p.name, 18., Weight::Bold, WHITE) {
                             self.v.expanded = false;
                             self.open(ui.ctx, &p.uri);
                             self.v.pane = Pane::None

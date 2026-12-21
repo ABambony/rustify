@@ -10,6 +10,7 @@ pub struct Movie {
     pub task: Option<tokio::task::JoinHandle<()>>,
     pub frames: Vec<Arc<Vec<u8>>>,
     pub start: f64,
+    pub last_visible: f64,
     tex: Option<ImageId>,
     last: usize,
 }
@@ -21,13 +22,18 @@ impl Movie {
         if let Some(t) = self.meta_task.take() {
             t.abort()
         }
+        self.release_video(ctx);
+        *self = Self::default()
+    }
+    pub fn release_video(&mut self, ctx: &mut Context) {
         if let Some(t) = self.task.take() {
             t.abort()
         }
         if let Some(id) = self.tex.take() {
             ctx.remove_image(id)
         }
-        *self = Self::default()
+        self.frames.clear();
+        self.last = 0;
     }
     pub fn light(&self) -> Option<(Color, Color)> {
         let data = self.frames.get(self.last)?;
@@ -222,7 +228,15 @@ impl Desk {
                                 cover.height() * (1. - 0.05 * ang.sin()),
                             ),
                         );
-                        self.cover_squashed(ui, cb, &old.art, false, Icon::Music, 1., ang.sin() * 0.4);
+                        self.cover_squashed(
+                            ui,
+                            cb,
+                            &old.art,
+                            false,
+                            Icon::Music,
+                            1.,
+                            ang.sin() * 0.4,
+                        );
                     }
                 } else {
                     let q = ((ease - 0.5) / 0.5).clamp(0., 1.);
@@ -240,6 +254,8 @@ impl Desk {
                     );
                     self.cover_squashed(ui, cb, &t.art, false, Icon::Music, 1., ang.sin() * 0.32);
                 }
+            } else if t.narration.is_some() {
+                dj::artwork(ui, cover, &audio);
             } else {
                 self.cover(ui, cover, &t.art, false, Icon::Music);
             }
@@ -333,6 +349,7 @@ impl Desk {
                         });
             }
             if !small
+                && t.narration.is_none()
                 && !local_files::is_local_uri(&t.uri)
                 && icon(
                     ui,
@@ -345,7 +362,7 @@ impl Desk {
             {
                 self.like(ui.ctx, t)
             }
-            if secondary {
+            if secondary && t.narration.is_none() {
                 self.popup(ui.ctx, Menu::track(t.clone(), None))
             }
         } else {
@@ -396,6 +413,27 @@ impl Desk {
                 audio.repeat != RepeatMode::Off,
             ),
         ] {
+            if audio.context_uri == rustify_core::dj::URI
+                && matches!(i, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne)
+            {
+                if dx > 0.
+                    && audio
+                        .now_playing
+                        .as_ref()
+                        .is_some_and(|t| t.narration.is_some())
+                    && icon(
+                        ui,
+                        "skip-dj",
+                        rect(x + dx - 19., y + 3., 38., 38.),
+                        Icon::Music,
+                        "Skip speech",
+                        false,
+                    )
+                {
+                    self.dj_skip_speech(ui.ctx);
+                }
+                continue;
+            }
             if icon(ui, s, rect(x + dx - 19., y + 3., 38., 38.), i, s, on) {
                 match i {
                     Icon::Shuffle => self.player.toggle_shuffle(),
@@ -411,8 +449,9 @@ impl Desk {
         let step = if small { 32. } else { 37. };
         let n = if small { 4. } else { 5. };
         let mut xx = right - step * n;
-        let vol = (xx - start - 6.).min(193.);
+        let vol = (xx - start - 50.).clamp(34., 193.);
         let start = xx - 6. - vol;
+        self.dj_button(rect(start - 43., a.center().y - 19., 38., 38.));
         if vol > 81. {
             self.volume(ui, rect(start, a.top() + 30., vol, 34.))
         } else if vol > 33.

@@ -80,6 +80,7 @@ impl Episode {
             track_number: 0,
             disc_number: 0,
             playcount: None,
+            narration: None,
         }
     }
 }

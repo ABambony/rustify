@@ -2,6 +2,7 @@
 mod artist_modal;
 mod chrome;
 mod connect;
+mod dj;
 mod equalizer;
 mod media;
 mod model;
@@ -15,6 +16,8 @@ mod native;
 mod pages;
 mod playback;
 mod session;
+#[cfg(windows)]
+mod setup;
 mod shell;
 #[cfg(test)]
 mod smoke;
@@ -61,6 +64,7 @@ struct Rustify {
     task: Option<tokio::task::JoinHandle<()>>,
     desk: Option<Desk>,
     glow: Option<ImageId>,
+    login_since: Option<f64>,
 }
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
@@ -121,140 +125,111 @@ impl Rustify {
         Auth::Start("Your code expired. Request a new one.")
     }
     fn login_screen(&mut self, ctx: &mut Context) {
-        let boxarea = Rect::from_center_size(ctx.screen.center(), vec2(444., 434.));
-        Panel::new("sign", boxarea)
-            .corner(44.)
-            .padding(34.)
-            .show(ctx, |ui| {
-                let a = ui.available();
-                let cx = a.center().x;
-                let y = a.top();
-                logo(ui, rect(cx - 30., y, 60., 60.));
-                center(
-                    ui,
-                    rect(a.left(), y + 68., a.width(), 48.),
-                    "Rustify",
-                    36.,
-                    Weight::Bold,
-                    WHITE,
-                );
-                match &self.auth {
-                    Auth::Waiting {
-                        code,
-                        url,
+        use updater::{update_primary, update_secondary};
+        let t = if ctx.theme.reduce_motion {
+            1.
+        } else {
+            stage::phase(ctx.time, *self.login_since.get_or_insert(ctx.time), 0.36)
+        };
+        if t < 1. {
+            ctx.request_repaint();
+        }
+        welcome_panel("sign", ctx.screen, t, 0.).show(ctx, |ui| {
+            let a = ui.available();
+            let w = a.width();
+            let primary = sub(a, 142., 306., w - 142., 58.);
+            let secondary = sub(a, 0., 306., 130., 58.);
+            match &self.auth {
+                Auth::Waiting {
+                    code,
+                    url,
+                    base,
+                    end,
+                } => {
+                    welcome_header(
+                        ui,
+                        "Connect Spotify",
+                        "Enter this code on the Spotify pairing page.",
+                        t,
+                        false,
+                    );
+                    let code_box = sub(a, 80., 147., w - 160., 68.);
+                    surface(ui, code_box, 21., 0.25);
+                    center(ui, code_box.shrink(8.), code, 36., Weight::Bold, ACCENT);
+                    center(
+                        ui,
+                        sub(a, 0., 222., w, 26.),
                         base,
-                        end,
-                    } => {
-                        center(
-                            ui,
-                            rect(a.left(), y + 120., a.width(), 28.),
-                            "Enter this code on your other device",
-                            15.,
-                            Weight::Medium,
-                            MUTED,
-                        );
-                        center(
-                            ui,
-                            rect(a.left(), y + 152., a.width(), 54.),
-                            code,
-                            40.,
-                            Weight::Bold,
-                            ACCENT,
-                        );
-                        center(
-                            ui,
-                            rect(a.left(), y + 203., a.width(), 26.),
-                            base,
-                            14.,
-                            Weight::Medium,
-                            WHITE,
-                        );
-                        if pill(
-                            ui,
-                            "open",
-                            rect(cx - 121., y + 246., 242., 44.),
-                            "Open in browser",
-                            Some(Icon::Share),
-                            true,
-                        ) && url.starts_with("https://")
-                        {
-                            ui.ctx
-                                .host_commands
-                                .push(rust_glass::context::HostCommand::OpenUrl(url.clone()))
-                        }
-                        let secs = end.saturating_duration_since(Instant::now()).as_secs();
-                        center(
-                            ui,
-                            rect(a.left(), y + 294., a.width(), 28.),
-                            &format!("Waiting for approval  ·  {}:{:02}", secs / 60, secs % 60),
-                            14.,
-                            Weight::Medium,
-                            MUTED,
-                        );
-                        if pill(
-                            ui,
-                            "cancel",
-                            rect(cx - 52., y + 330., 104., 36.),
-                            "Cancel",
-                            None,
-                            false,
-                        ) || ui.ctx.input.take_key(Key::Escape)
-                        {
-                            if let Some(task) = self.task.take() {
-                                task.abort()
-                            }
-                            self.rx = mpsc::channel().1;
-                            self.auth = Auth::Start("Sign in when you’re ready.");
-                        }
+                        14.,
+                        Weight::Medium,
+                        WHITE,
+                    );
+                    if update_primary(ui, primary, "Open in browser", false, 0., false)
+                        && url.starts_with("https://")
+                    {
+                        ui.ctx
+                            .host_commands
+                            .push(rust_glass::context::HostCommand::OpenUrl(url.clone()))
                     }
-                    Auth::Start(msg) => {
-                        center(
-                            ui,
-                            rect(a.left(), y + 137., a.width(), 32.),
-                            "Your music, on this device",
-                            22.,
-                            Weight::Semibold,
-                            WHITE,
-                        );
-                        center(
-                            ui,
-                            rect(a.left(), y + 177., a.width(), 28.),
-                            msg,
-                            14.,
-                            Weight::Regular,
-                            MUTED,
-                        );
-                        if pill(
-                            ui,
-                            "signin",
-                            rect(cx - 127., y + 238., 254., 48.),
-                            "Sign in with Spotify",
-                            Some(Icon::Music),
-                            true,
-                        ) {
-                            self.connect(true)
+                    let secs = end.saturating_duration_since(Instant::now()).as_secs();
+                    center(
+                        ui,
+                        sub(a, 0., 249., w, 28.),
+                        &format!("Waiting for approval  ·  {}:{:02}", secs / 60, secs % 60),
+                        14.,
+                        Weight::Medium,
+                        MUTED,
+                    );
+                    ui.ctx.request_repaint_after(Duration::from_millis(250));
+                    if update_secondary(ui, secondary, "Cancel")
+                        || ui.ctx.input.take_key(Key::Escape)
+                    {
+                        if let Some(task) = self.task.take() {
+                            task.abort()
                         }
-                        if !signed_out().exists()
-                            && pill(
-                                ui,
-                                "retry",
-                                rect(cx - 98., y + 300., 196., 38.),
-                                "Retry connection",
-                                None,
-                                false,
-                            )
-                        {
-                            self.connect(false)
-                        }
-                    }
-                    _ => {
-                        ui.in_rect("busy", rect(cx - 14., y + 200., 28., 28.), |ui| {
-                            ui.spinner();
-                        });
+                        self.rx = mpsc::channel().1;
+                        self.auth = Auth::Start("Sign in when you’re ready.");
                     }
                 }
-            });
-        ctx.request_repaint_after(Duration::from_millis(100))
+                Auth::Start(msg) => {
+                    welcome_header(ui, "Welcome to Rustify", msg, t, false);
+                    let retry = !signed_out().exists();
+                    center(
+                        ui,
+                        sub(a, 0., 178., w, 32.),
+                        "Sign in through your browser",
+                        18.,
+                        Weight::Semibold,
+                        WHITE,
+                    );
+                    center(
+                        ui,
+                        sub(a, 0., 213., w, 28.),
+                        "Use a one-time code to link this device to Spotify.",
+                        14.,
+                        Weight::Regular,
+                        MUTED,
+                    );
+                    let slot = if retry {
+                        primary
+                    } else {
+                        sub(a, 0., 306., w, 58.)
+                    };
+                    if update_primary(ui, slot, "Sign in with Spotify", false, 0., false) {
+                        self.connect(true)
+                    } else if retry && update_secondary(ui, secondary, "Retry") {
+                        self.connect(false)
+                    }
+                }
+                _ => {
+                    welcome_header(ui, "Rustify", "Connecting to Spotify…", t, true);
+                    ui.in_rect("busy", sub(a, w * 0.5 - 14., 210., 28., 28.), |ui| {
+                        ui.spinner();
+                    });
+                    ui.ctx.request_repaint_after(Duration::from_millis(100));
+                }
+            }
+        });
     }
 }
 impl App for Rustify {
@@ -293,6 +268,7 @@ impl App for Rustify {
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
         ctx.theme.accent = ACCENT;
+        ctx.theme.focus_ring = false;
         ctx.theme.body_size = 15.;
         ctx.theme.glass_tint = 0.22;
         ctx.theme.thick.blur = 32.;
@@ -308,6 +284,7 @@ impl App for Rustify {
             match event {
                 Auth::Ready(s) => {
                     self.desk = Some(Desk::new(s));
+                    self.login_since = None;
                     self.auth = Auth::Checking;
                 }
                 Auth::Approved(s) => {
@@ -337,7 +314,7 @@ impl App for Rustify {
                 }
             }
         } else {
-            background(ctx, self.glow.unwrap(), 0x8364ff);
+            background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx)
         }
         if let Some(w) = &self.window {
@@ -365,6 +342,10 @@ impl App for Rustify {
     }
 }
 fn main() -> Result<(), String> {
+    #[cfg(windows)]
+    if let Some(result) = setup::startup() {
+        return result;
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
@@ -378,6 +359,7 @@ fn main() -> Result<(), String> {
         task: None,
         desk: None,
         glow: None,
+        login_since: None,
     };
     run(
         Options {
@@ -392,6 +374,10 @@ fn main() -> Result<(), String> {
 }
 
 struct Desk {
+    #[cfg(windows)]
+    setup_child: Option<std::process::Child>,
+    dj: dj::PanelState,
+    dj_access: Option<bool>,
     connect: connect::Receiver,
     media: Option<media::Media>,
     jobs: Jobs,
@@ -411,5 +397,6 @@ struct Desk {
     art: Art,
     movie: playback::Movie,
     updater: updater::Updater,
+    news: Option<updater::News>,
     v: View,
 }

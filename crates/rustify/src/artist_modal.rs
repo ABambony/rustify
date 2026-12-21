@@ -6,12 +6,7 @@ impl Desk {
         if !uri.starts_with("spotify:artist:") {
             return;
         }
-        if self
-            .v
-            .artist_modal
-            .as_ref()
-            .is_some_and(|m| m.uri == uri)
-        {
+        if self.v.artist_modal.as_ref().is_some_and(|m| m.uri == uri) {
             return;
         }
         self.ensure(&Route::item(uri));
@@ -88,13 +83,7 @@ impl Desk {
         items
     }
 
-    fn modal_beta(
-        &mut self,
-        ui: &mut Ui,
-        p: &ArtistPage,
-        year: Option<u32>,
-        width: f32,
-    ) {
+    fn modal_beta(&mut self, ui: &mut Ui, p: &ArtistPage, year: Option<u32>, width: f32) {
         let items = Self::modal_beta_lines(p, year);
         if items.is_empty() {
             return;
@@ -127,8 +116,7 @@ impl Desk {
                 WHITE,
             );
             let badge = sub(head, hw + 10., 7., 42., 20.);
-            ui.painter()
-                .fill(badge, 7., Color::white(0.16));
+            ui.painter().fill(badge, 7., Color::white(0.16));
             center(ui, badge, "Beta", 11.5, Weight::Semibold, MUTED);
             ui.space(8.);
             let count = items.len();
@@ -169,7 +157,13 @@ impl Desk {
         if !p.bio_html.is_empty() {
             let layout = bio_layout(ui, &p.bio_html, width);
             let area = row(ui, layout.height);
-            clicked = draw_bio(ui, ui.make_id(("artist-bio", &p.uri)), area.min, &layout, MUTED);
+            clicked = draw_bio(
+                ui,
+                ui.make_id(("artist-bio", &p.uri)),
+                area.min,
+                &layout,
+                MUTED,
+            );
         } else if !p.bio.is_empty() {
             ui.styled_text(&p.bio, TextStyle::new(14.).wrap(width), MUTED);
         }
@@ -320,7 +314,11 @@ impl Desk {
         let now = ctx.time;
         let closing = m.closing_at.is_some();
         let t = if reduce {
-            if closing { 0. } else { 1. }
+            if closing {
+                0.
+            } else {
+                1.
+            }
         } else if let Some(closed) = m.closing_at {
             (1. - stage::phase(now, closed, 0.20)).clamp(0., 1.)
         } else {
@@ -376,25 +374,23 @@ impl Desk {
                 };
                 // Header strip: artist name + verified badge on the left,
                 // red traffic-light close button on the right (outside photos).
-                let head = rect(
-                    full.left() + 26.,
-                    full.top() + 9.,
-                    full.width() - 96.,
-                    34.,
-                );
+                let head = rect(full.left() + 26., full.top() + 9., full.width() - 96., 34.);
                 if let Some(p) = artist {
                     let name_w = ui
                         .ctx
                         .measure(&p.name, 16.5, Weight::Bold)
                         .x
                         .min(head.width() - 8.);
-                    text(ui, sub(head, 0., 0., name_w + 4., 34.), &p.name, 16.5, Weight::Bold, WHITE);
+                    text(
+                        ui,
+                        sub(head, 0., 0., name_w + 4., 34.),
+                        &p.name,
+                        16.5,
+                        Weight::Bold,
+                        WHITE,
+                    );
                     if p.verified && name_w + 26. <= head.width() {
-                        verified_badge(
-                            ui,
-                            vec2(head.left() + name_w + 13., head.center().y),
-                            18.,
-                        );
+                        verified_badge(ui, vec2(head.left() + name_w + 13., head.center().y), 18.);
                     }
                 }
                 let xb = rect(full.right() - 46., full.top() + 9., 34., 34.);
@@ -522,7 +518,11 @@ impl Desk {
                                     ui,
                                     ("artist-gallery", i),
                                     b,
-                                    if i == 0 { "Previous photo" } else { "Next photo" },
+                                    if i == 0 {
+                                        "Previous photo"
+                                    } else {
+                                        "Next photo"
+                                    },
                                 );
                                 r = Some(resp);
                                 h = hv;
@@ -580,14 +580,8 @@ impl Desk {
                                     let left_w = 188.;
                                     let gap = 26.;
                                     let right_w = w - left_w - gap;
-                                    let (layer, id, clip, mask, opacity, surface) = (
-                                        ui.layer,
-                                        ui.id,
-                                        ui.clip,
-                                        ui.mask,
-                                        ui.opacity,
-                                        ui.surface,
-                                    );
+                                    let (layer, id, clip, mask, opacity, surface) =
+                                        (ui.layer, ui.id, ui.clip, ui.mask, ui.opacity, ui.surface);
                                     let top = ui.next_pos().y;
                                     let mut lui = Ui::new(
                                         ui.ctx,
@@ -605,19 +599,13 @@ impl Desk {
                                         ui.ctx,
                                         layer,
                                         id.with("artist-modal-right"),
-                                        rect(
-                                            ui.max_rect.min.x + left_w + gap,
-                                            top,
-                                            right_w,
-                                            4000.,
-                                        ),
+                                        rect(ui.max_rect.min.x + left_w + gap, top, right_w, 4000.),
                                     );
                                     rui.clip = clip;
                                     rui.mask = mask;
                                     rui.opacity = opacity;
                                     rui.surface = surface;
-                                    if let Some(u) = self.modal_bio(&mut rui, p, right_w, year)
-                                    {
+                                    if let Some(u) = self.modal_bio(&mut rui, p, right_w, year) {
                                         if !closing {
                                             nav = Some(u);
                                         }

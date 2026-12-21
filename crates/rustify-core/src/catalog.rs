@@ -63,6 +63,8 @@ pub struct Track {
     pub track_number: u32,
     pub disc_number: u32,
     pub playcount: Option<u64>,
+    #[serde(skip)]
+    pub narration: Option<crate::dj::Clip>,
 }
 
 impl Track {
@@ -549,6 +551,7 @@ pub fn parse_track(v: &Value, fallback_uri: &str) -> Track {
         track_number,
         disc_number,
         playcount,
+        narration: None,
     }
 }
 

@@ -172,6 +172,9 @@ pub struct Extras {
     pub output: Option<String>,
     pub no_keys: bool,
     pub no_connect: bool,
+    pub skip_dj_speech: bool,
+    #[serde(default)]
+    pub dj_access: Option<bool>,
     pub connect_id: String,
     #[serde(default = "normal_size")]
     pub lyric_size: usize,
@@ -286,6 +289,7 @@ pub struct View {
     pub menu: Option<menus::Menu>,
     pub menu_pos: Vec2,
     pub menu_time: f64,
+    pub menu_exit: Option<menus::MenuExit>,
     pub logout: bool,
     pub shelves: HashMap<Id, usize>,
     pub descriptions: HashSet<Id>,

@@ -78,7 +78,7 @@ pub(crate) fn parse_fields(buf: &[u8]) -> Result<Vec<Field<'_>>, SpotifyError> {
             }
             2 => {
                 let len = read_varint(buf, &mut pos)? as usize;
-                if pos + len > buf.len() {
+                if len > buf.len() - pos {
                     return Err(SpotifyError::Io(std::io::Error::other("protobuf: len")));
                 }
                 bytes = &buf[pos..pos + len];

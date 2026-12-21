@@ -79,14 +79,21 @@ impl ApiClient {
     }
 
     pub async fn get_bytes(&self, url: &str, accept: &str) -> Result<Vec<u8>, SpotifyError> {
+        self.get_with_headers(url, &[("Accept", accept)]).await
+    }
+
+    pub async fn get_with_headers(&self, url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, SpotifyError> {
         let resp = self
             .send_auth(|token| {
-                self.http
+                let mut req = self.http
                     .get(url)
                     .header(AUTHORIZATION, format!("Bearer {token}"))
-                    .header(ACCEPT, accept)
                     .header(USER_AGENT, SPOTIFY_UA)
-                    .header("App-Platform", "Win32")
+                    .header("App-Platform", "Win32");
+                for (key, value) in headers {
+                    req = req.header(*key, *value);
+                }
+                req
             })
             .await?;
         decode_bytes(resp).await

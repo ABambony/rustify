@@ -17,6 +17,7 @@ pub enum Event {
     Scanned(bool),
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
+    DjAccess(Option<bool>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -28,6 +29,13 @@ pub struct Jobs {
 impl Jobs {
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
+    }
+    pub fn dj_access(&self) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let available = rustify_core::dj::available(&j.api).await;
+            j.send(Event::DjAccess(available))
+        });
     }
     pub fn artist_year(&self, uri: String, total: u64) {
         let j = self.clone();
@@ -110,11 +118,17 @@ impl Jobs {
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
         })
     }
-    pub fn image(&self, url: String) {
+    pub fn image(&self, url: String, avatar: bool) {
         let j = self.clone();
         tokio::spawn(async move {
-            let Ok(_slot) = j.limit.acquire().await else {
-                return;
+            // The profile photo has its own slot, even while Home is fetching covers.
+            let _slot = if avatar {
+                None
+            } else {
+                let Ok(slot) = j.limit.acquire().await else {
+                    return;
+                };
+                Some(slot)
             };
             let data = tokio::time::timeout(
                 Duration::from_secs(14),
@@ -204,14 +218,9 @@ impl Jobs {
         let j = self.clone();
         tokio::spawn(async move {
             let pf = Pathfinder::new(j.api.clone());
-            let (searches, played) = tokio::join!(
-                load_recent_searches(&pf),
-                load_recents(&pf, 0, 40)
-            );
-            j.send(Event::History(
-                searches.ok(),
-                played.ok().map(|p| p.items),
-            ));
+            let (searches, played) =
+                tokio::join!(load_recent_searches(&pf), load_recents(&pf, 0, 40));
+            j.send(Event::History(searches.ok(), played.ok().map(|p| p.items)));
         });
     }
     pub fn remove_recent_searches(&self, uris: Vec<String>) {

@@ -10,7 +10,7 @@ pub use spectrum::Spectrum;
 
 pub use eq::{EqShared, EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use flac::decode_flac;
-pub use local::{decode_file, decode_file_bytes, probe_duration_ms};
+pub use local::{decode_file, decode_file_bytes, probe_duration_ms, StreamDecoder};
 pub use ogg::{decode_ogg_vorbis, vorbis_info, DecodedAudio};
 pub use playback::Player;
 

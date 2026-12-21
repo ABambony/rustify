@@ -55,6 +55,66 @@ pub fn logo(ui: &mut Ui, a: Rect) {
         )
     }
 }
+pub fn welcome_panel(id: impl Hash, screen: Rect, t: f32, offset: f32) -> Panel {
+    let area = Rect::from_center_size(
+        screen.center() + vec2(0., offset + 15. * (1. - t)),
+        vec2(534., 422.),
+    );
+    Panel::new(id, area).corner(36.).padding(29.).presence(t)
+}
+
+pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bool) {
+    let a = ui.available();
+    let w = a.width();
+    let area = sub(a, 0., 0., w, 58.);
+    let time = (ui.ctx.time % 3600.) as f32;
+    let moving = !ui.ctx.theme.reduce_motion;
+    if moving && ui.ctx.input.focused {
+        ui.ctx.request_repaint_after(Duration::from_millis(if ui.ctx.quality == Quality::Low {
+            66
+        } else {
+            33
+        }));
+    }
+    let mut p = ui.painter();
+    for i in -19i32..=19 {
+        let n = i.abs() as f32;
+        let (x, width, height, alpha) = if n <= 2. {
+            (i as f32 * 11., 7.8, [58., 39., 20.][n as usize], 1.)
+        } else {
+            // Stagger the peaks on each side without moving the five-bar mark.
+            let level = if moving {
+                let phase = time * 6. + i as f32 * 0.18;
+                let wave = (phase - n * 0.72).sin();
+                let beat = (phase * 1.91 + n * 1.53).sin();
+                (0.53 + 0.29 * wave + 0.18 * beat).powi(2)
+            } else {
+                (n * 0.74).sin().powi(2) * 0.68
+            };
+            (
+                i.signum() as f32 * (24. + 10. * n),
+                4.,
+                (5. + level * if busy { 35. } else { 29. }) * (0.25 + 0.75 * t),
+                (20. - n) * (0.026 + 0.015 * level),
+            )
+        };
+        let bar = Rect::from_center_size(
+            area.center() + vec2(x, 0.),
+            vec2(width, height),
+        );
+        p.gradient(
+            bar,
+            Corner::Capsule,
+            Color::hex(0xffdbff).fade(alpha),
+            Color::hex(0x9670ff).fade(alpha),
+            vec2(0.2, 1.),
+        );
+    }
+    drop(p);
+    center(ui, sub(a, 0., 66., w, 38.), title, 30., Weight::Bold, WHITE);
+    center(ui, sub(a, 0., 105., w, 24.), subtitle, 14., Weight::Medium, MUTED);
+}
+
 pub fn row(ui: &mut Ui, h: f32) -> Rect {
     ui.allocate(vec2(ui.available_width(), h))
 }
@@ -309,11 +369,7 @@ pub fn bio_layout(ui: &mut Ui, html: &str, width: f32) -> BioLayout {
             for ch in text.chars() {
                 if ch.is_whitespace() {
                     if !word.is_empty() {
-                        tokens.push((
-                            std::mem::take(&mut word),
-                            uri.clone(),
-                            space,
-                        ));
+                        tokens.push((std::mem::take(&mut word), uri.clone(), space));
                     }
                     space = true;
                 } else {
@@ -335,7 +391,11 @@ pub fn bio_layout(ui: &mut Ui, html: &str, width: f32) -> BioLayout {
                 Weight::Regular
             };
             let ww = ui.ctx.measure(&word, size, weight).x;
-            let sp = if space_before && line_has { space_w } else { 0. };
+            let sp = if space_before && line_has {
+                space_w
+            } else {
+                0.
+            };
             if line_has && x + sp + ww > width {
                 y += line_h;
                 x = 0.;
@@ -383,7 +443,12 @@ pub fn draw_bio(
         let l = ui.layout_text(&w.text, &style);
         let pos = vec2((origin.x + w.x).round(), (origin.y + w.y).round());
         if let Some(uri) = &w.uri {
-            let a = rect(origin.x + w.x, origin.y + w.y, w.width.max(2.), layout.line_h);
+            let a = rect(
+                origin.x + w.x,
+                origin.y + w.y,
+                w.width.max(2.),
+                layout.line_h,
+            );
             let (r, h) = hit(ui, id.with(("bio-link", i)), a, &w.text);
             let c = WHITE.lerp(ACCENT, h);
             ui.painter().text(pos, &l, c);
@@ -589,15 +654,21 @@ pub fn spinner(ui: &mut Ui, mid: Vec2, alpha: f32) {
 }
 struct ImageEntry {
     id: ImageId,
+    bytes: usize,
     avg: u32,
     born: f64,
     seen: u64,
     aspect: f32,
     blur: ImageId,
 }
+// Base RGBA surfaces, before GPU mipmaps. Keep visible covers through transitions.
+const ART_BUDGET: usize = 48 * 1024 * 1024;
+const MAX_PENDING_ART: usize = 24;
+
 #[derive(Default)]
 pub struct Art {
     images: HashMap<String, ImageEntry>,
+    bytes: usize,
     pending: HashSet<String>,
     failed: HashMap<String, f64>,
     wall: Option<ImageId>,
@@ -605,13 +676,61 @@ pub struct Art {
     since: f64,
 }
 impl Art {
+    fn reserve(&mut self, url: &str, now: f64, avatar: bool) -> bool {
+        !url.is_empty()
+            && self.pending.len() < MAX_PENDING_ART + usize::from(avatar)
+            && !self.images.contains_key(url)
+            && !self.pending.contains(url)
+            && self.failed.get(url).is_none_or(|t| now - t > 60.)
+            && self.pending.insert(url.to_owned())
+    }
+
+    pub fn preload_avatar(&mut self, jobs: &Jobs, art: &ImageSet, now: f64) {
+        if let Some(url) = art.pick(80).filter(|url| self.reserve(url, now, true)) {
+            jobs.image(url, true);
+        }
+    }
+
+    fn lookup(&mut self, ctx: &Context, jobs: &Jobs, url: String) -> Option<(ImageId, f64, f32)> {
+        if let Some(e) = self.images.get_mut(&url) {
+            e.seen = ctx.frame;
+            return Some((e.id, e.born, e.aspect));
+        }
+        if self.reserve(&url, ctx.time, false) {
+            jobs.image(url, false);
+        }
+        None
+    }
+
     pub fn idle(&self) -> bool {
         self.pending.is_empty()
     }
     pub fn clear(&mut self, ctx: &mut Context) {
-        for e in self.images.values() {
+        for (_, e) in self.images.drain() {
             ctx.remove_image(e.id);
             ctx.remove_image(e.blur)
+        }
+        *self = Self::default();
+    }
+    pub fn trim(&mut self, ctx: &mut Context) {
+        while self.bytes > ART_BUDGET || self.images.len() > 160 {
+            let Some(key) = self
+                .images
+                .iter()
+                .filter(|(_, e)| {
+                    ctx.frame.saturating_sub(e.seen) > 1
+                        && Some(e.blur) != self.wall
+                        && Some(e.blur) != self.previous
+                })
+                .min_by_key(|(_, e)| e.seen)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            let e = self.images.remove(&key).unwrap();
+            self.bytes -= e.bytes;
+            ctx.remove_image(e.id);
+            ctx.remove_image(e.blur);
         }
     }
     pub fn insert(
@@ -622,22 +741,16 @@ impl Art {
     ) {
         self.pending.remove(&u);
         if let Some((w, h, bytes, avg, backdrop)) = data {
-            if self.images.len() >= 160 {
-                if let Some(k) = self
-                    .images
-                    .iter()
-                    .min_by_key(|(_, e)| e.seen)
-                    .map(|(k, _)| k.clone())
-                {
-                    if let Some(e) = self.images.remove(&k) {
-                        ctx.remove_image(e.id);
-                        ctx.remove_image(e.blur)
-                    }
-                }
+            if self.images.contains_key(&u) {
+                return;
             }
+            self.failed.remove(&u);
+            let size = bytes.len() + backdrop.len();
+            self.bytes += size;
             self.images.insert(
                 u,
                 ImageEntry {
+                    bytes: size,
                     blur: ctx.add_image(80, 80, backdrop),
                     id: ctx.add_image(w, h, bytes),
                     avg,
@@ -646,8 +759,10 @@ impl Art {
                     aspect: w as f32 / h as f32,
                 },
             );
+            self.trim(ctx);
             ctx.request_repaint()
         } else {
+            self.failed.retain(|_, t| ctx.time - *t <= 60.);
             self.failed.insert(u, ctx.time);
         }
     }
@@ -742,23 +857,7 @@ impl Desk {
             return;
         }
         let url = art.pick(if area.width() > 230. { 640 } else { 250 });
-        let loaded = url.and_then(|url| {
-            if let Some(e) = self.art.images.get_mut(&url) {
-                e.seen = ui.ctx.frame;
-                return Some((e.id, e.born, e.aspect));
-            }
-            if !self.art.pending.contains(&url)
-                && self
-                    .art
-                    .failed
-                    .get(&url)
-                    .is_none_or(|t| ui.ctx.time - t > 60.)
-            {
-                self.art.pending.insert(url.clone());
-                self.jobs.image(url);
-            }
-            None
-        });
+        let loaded = url.and_then(|url| self.art.lookup(ui.ctx, &self.jobs, url));
         let alpha = if ui.ctx.theme.reduce_motion {
             1.
         } else {
@@ -820,23 +919,7 @@ impl Desk {
         } else {
             80
         });
-        let loaded = url.and_then(|url| {
-            if let Some(e) = self.art.images.get_mut(&url) {
-                e.seen = ui.ctx.frame;
-                return Some((e.id, e.born, e.aspect));
-            }
-            if !self.art.pending.contains(&url)
-                && self
-                    .art
-                    .failed
-                    .get(&url)
-                    .is_none_or(|t| ui.ctx.time - t > 60.)
-            {
-                self.art.pending.insert(url.clone());
-                self.jobs.image(url);
-            }
-            None
-        });
+        let loaded = url.and_then(|url| self.art.lookup(ui.ctx, &self.jobs, url));
         let alpha = (if ui.ctx.theme.reduce_motion {
             1.
         } else {
@@ -877,7 +960,13 @@ impl Desk {
                 let h = aspect / target;
                 (0., (1. - h) * 0.5, 1., h)
             };
-            p.image(a, corner, id, rect(ux, uy, uw, uh), WHITE.fade(alpha.min(1.)))
+            p.image(
+                a,
+                corner,
+                id,
+                rect(ux, uy, uw, uh),
+                WHITE.fade(alpha.min(1.)),
+            )
         }
         if shade > 0.001 {
             p.fill(a, corner, Color::black(shade));
@@ -891,6 +980,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn profile_photo_has_one_extra_slot_and_is_deduplicated() {
+        let mut art = Art::default();
+        for i in 0..MAX_PENDING_ART {
+            assert!(art.reserve(&i.to_string(), 0., false));
+        }
+        assert!(!art.reserve("cover", 0., false));
+        assert!(art.reserve("avatar", 0., true));
+        assert!(!art.reserve("other", 0., true));
+        art.pending.clear();
+        assert!(art.reserve("avatar", 0., true));
+        assert!(!art.reserve("avatar", 0., false));
+        assert!(!art.reserve("avatar", 0., true));
+        let mut ctx = Context::new();
+        art.insert(&mut ctx, "avatar".into(), Some((1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4])));
+        assert!(!art.reserve("avatar", 1., true));
+    }
+
+    #[test]
+    fn artwork_trim_keeps_visible_and_wallpaper() {
+        let mut ctx = Context::new();
+        let mut art = Art::default();
+        for key in ["wall", "old", "visible"] {
+            let image = (1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4]);
+            art.insert(&mut ctx, key.into(), Some(image));
+        }
+        art.wall = Some(art.images["wall"].blur);
+        ctx.frame += 3;
+        art.images.get_mut("visible").unwrap().seen = ctx.frame - 1;
+        art.images.get_mut("old").unwrap().bytes += ART_BUDGET;
+        art.bytes += ART_BUDGET;
+        art.trim(&mut ctx);
+        assert_eq!(art.images.len(), 2);
+        assert!(!art.images.contains_key("old"));
+        assert_eq!(art.bytes, (4 + 80 * 80 * 4) * 2);
+        art.clear(&mut ctx);
+        assert_eq!(art.bytes, 0);
+        assert!(art.images.is_empty() && art.wall.is_none());
+    }
+
+    #[test]
     fn parses_bio_links_paragraphs_and_entities() {
         let html = "Hello &#34;world&#34;.\n\nWith <a href=\"spotify:artist:a1\" data-name=\"A\">Artist One</a> and more.\n\nEnd.";
         let blocks = parse_bio_blocks(html);
@@ -900,7 +1029,10 @@ mod tests {
         assert_eq!(blocks[1][0].0, "With ");
         assert_eq!(
             blocks[1][1],
-            ("Artist One".to_string(), Some("spotify:artist:a1".to_string()))
+            (
+                "Artist One".to_string(),
+                Some("spotify:artist:a1".to_string())
+            )
         );
         assert_eq!(blocks[1][2].0, " and more.");
         assert_eq!(blocks[2][0].0, "End.");

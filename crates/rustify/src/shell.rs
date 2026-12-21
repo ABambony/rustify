@@ -31,12 +31,18 @@ impl Desk {
                 self.updater.dismiss(now);
                 ctx.set_focus(None)
             } else if self.v.artist_modal.is_some() {
-                if self.v.artist_modal.as_ref().is_some_and(|m| m.closing_at.is_none()) {
+                if self
+                    .v
+                    .artist_modal
+                    .as_ref()
+                    .is_some_and(|m| m.closing_at.is_none())
+                {
                     let now = ctx.time;
                     self.close_artist_modal(now);
                 }
                 ctx.set_focus(None)
-            } else if self.v.menu.take().is_some() {
+            } else if self.dj.open {
+                self.dj_escape(ctx);
             } else if self.v.search_history_open {
                 self.v.search_history_open = false;
                 self.v.editing = false;
@@ -53,13 +59,10 @@ impl Desk {
             }
             return;
         }
-        if self.updater.visible() {
+        if self.updater.visible() || self.dj.editing {
             return;
         }
         if self.v.artist_modal.is_some() {
-            return;
-        }
-        if self.v.menu.is_some() {
             return;
         }
         let command = |ctx: &mut Context, k: Key| {
@@ -116,7 +119,23 @@ impl Desk {
         }
     }
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
-        self.keys(ctx);
+        let show_news = self.news.as_ref().is_some_and(|news| {
+            news.visible()
+                || (matches!(self.route, Route::Home(_))
+                    && self.pages.contains_key(&self.route)
+                    && self.v.loading_done.is_none()
+                    && !self.v.expanded
+                    && !self.v.editing
+                    && !self.dj.open
+                    && self.v.menu.is_none()
+                    && !self.updater.visible()
+                    && !ctx.any_active())
+        });
+        if show_news {
+            ctx.set_focus(None);
+        } else if self.v.menu.is_none() {
+            self.keys(ctx);
+        }
         self.v.editing = false;
         let a = ctx.screen;
         let w = a.width();
@@ -313,10 +332,18 @@ impl Desk {
             .padding(0.)
             .corner(33.)
             .show(ctx, |ui| self.bar(ui, bar));
+        self.dj_panel(ctx);
         self.menu(ctx);
         self.artist_modal(ctx);
-        let reduce = self.extra.reduce;
-        self.updater.show(ctx, reduce);
+        if show_news {
+            if self.news.as_mut().is_some_and(|news| news.show(ctx)) {
+                self.news = None;
+                ctx.request_repaint();
+            }
+        } else {
+            self.updater.show(ctx, self.extra.reduce);
+        }
+        self.dj_dismiss(ctx);
     }
     fn search_history(&mut self, ctx: &mut Context, bottom: f32) {
         let mut allowed = self.v.search_history_open
@@ -349,10 +376,8 @@ impl Desk {
                 .input
                 .pointer
                 .is_some_and(|p| ctx.input.pressed && !prect.contains(p) && !search.contains(p));
-            let keyboard_blur = !self.v.editing
-                && !ctx.input.down
-                && !ctx.input.pressed
-                && !ctx.input.released;
+            let keyboard_blur =
+                !self.v.editing && !ctx.input.down && !ctx.input.pressed && !ctx.input.released;
             if pointer_out || !ctx.input.focused || keyboard_blur {
                 self.v.search_history_open = false;
                 allowed = false;
@@ -544,6 +569,7 @@ impl Desk {
             .corner(Corner::Capsule)
             .show(ctx, |ui| {
                 let submit = ui.ctx.input.key(Key::Enter)
+                    && !self.dj.editing
                     && matches!(self.route, Route::Search(_))
                     && self.v.menu.is_none();
                 let r = ui.add(

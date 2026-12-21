@@ -45,8 +45,8 @@ pub struct SpClient {
     api: ApiClient,
 }
 
-const MEMORY_CACHE_ENTRIES: usize = 8;
-const MEMORY_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const MEMORY_CACHE_ENTRIES: usize = 3;
+const MEMORY_CACHE_MAX_BYTES: u64 = 12 * 1024 * 1024;
 
 // These caches are process-wide so the playback engine and background
 // prefetch/autoplay workers share learned format hints, Client-Tokens,
@@ -94,17 +94,17 @@ impl SpClient {
         }
     }
 
-    fn memory_get(&self, uri: &str) -> Option<(u32, Vec<u8>)> {
+    fn memory_get(&self, uri: &str) -> Option<(u32, Arc<Vec<u8>>)> {
         let mut guard = shared_memory_cache().lock().ok()?;
         let pos = guard.iter().position(|m| m.uri == uri)?;
         let item = guard.remove(pos)?;
-        let out = (item.format, item.data.as_ref().clone());
+        let out = (item.format, item.data.clone());
         guard.push_back(item);
         Some(out)
     }
 
-    fn memory_put(&self, uri: &str, format: u32, data: &[u8]) {
-        if data.len() < 64 {
+    fn memory_put(&self, uri: &str, format: u32, data: &Arc<Vec<u8>>) {
+        if data.len() < 64 || data.capacity() as u64 > MEMORY_CACHE_MAX_BYTES {
             return;
         }
         let Ok(mut guard) = shared_memory_cache().lock() else {
@@ -114,8 +114,8 @@ impl SpClient {
         guard.push_back(MemoryAudio {
             uri: uri.to_string(),
             format,
-            bytes: data.len() as u64,
-            data: Arc::new(data.to_vec()),
+            bytes: data.capacity() as u64,
+            data: data.clone(),
         });
         while guard.len() > MEMORY_CACHE_ENTRIES
             || guard.iter().map(|m| m.bytes).sum::<u64>() > MEMORY_CACHE_MAX_BYTES
@@ -686,27 +686,24 @@ impl SpClient {
         Ok((chosen.format, enc))
     }
 
-    /// Cache-aware variant of [`Self::fetch_decrypted_ogg`]. Checks the shared
-    /// in-memory LRU first, then the on-disk `AudioCache`, and writes newly
-    /// fetched audio to both.
+    /// Keep a small shared fallback for callers without a writable disk cache.
     pub async fn fetch_decrypted_ogg_cached(
         &self,
         track_uri: &str,
         cache: Option<&AudioCache>,
-    ) -> Result<(u32, Vec<u8>), SpotifyError> {
+    ) -> Result<(u32, Arc<Vec<u8>>), SpotifyError> {
         if let Some(hit) = self.memory_get(track_uri) {
             return Ok(hit);
         }
         if let Some(cache) = cache {
-            if let Some(hit) = cache.get(track_uri) {
-                self.memory_put(track_uri, hit.0, &hit.1);
-                return Ok(hit);
+            if let Some((format, data)) = cache.get(track_uri) {
+                return Ok((format, Arc::new(data)));
             }
         }
         let (format, data) = self.fetch_decrypted_ogg(track_uri).await?;
-        self.memory_put(track_uri, format, &data);
-        if let Some(cache) = cache {
-            let _ = cache.put(track_uri, format, &data);
+        let data = Arc::new(data);
+        if !cache.is_some_and(|c| c.put(track_uri, format, &data).is_ok()) {
+            self.memory_put(track_uri, format, &data);
         }
         Ok((format, data))
     }

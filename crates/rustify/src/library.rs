@@ -80,7 +80,9 @@ impl Desk {
             if visible && prev.is_none() {
                 ui.ctx.set(id.with("vis"), Spring::new(0.0));
             }
-            let y = ui.ctx.animate(id.with("y"), target_y, Tuning::new(0.36, 0.9));
+            let y = ui
+                .ctx
+                .animate(id.with("y"), target_y, Tuning::new(0.36, 0.9));
             let vis = ui
                 .ctx
                 .animate_bool(id.with("vis"), visible, Tuning::new(0.24, 1.0));
@@ -161,13 +163,7 @@ impl Desk {
             if item.kind != Folder {
                 let pb = sub(b, w - 100., 16., 37., 37.);
                 if interactive {
-                    if play(
-                        ui,
-                        ("libplay", &item.uri),
-                        pb,
-                        self.playing(u),
-                        false,
-                    ) {
+                    if play(ui, ("libplay", &item.uri), pb, self.playing(u), false) {
                         self.play_route(ui.ctx, Route::item(u))
                     }
                 } else {
@@ -574,6 +570,11 @@ impl Desk {
             self.jobs.outputs()
         }
         self.equalizer(ui);
+        let enabled = ui.enabled;
+        if self.audio.context_uri == rustify_core::dj::URI {
+            para(ui, "DJ controls the order of this set. Your playback settings return when you play something else.");
+            ui.enabled = false;
+        }
         let mut mode = match self.audio.repeat {
             RepeatMode::Off => 0,
             RepeatMode::Context => 1,
@@ -595,6 +596,7 @@ impl Desk {
         if self.setting_switch(ui, "Auto-advance", self.audio.auto_advance) {
             self.player.set_auto_advance(!self.audio.auto_advance)
         }
+        ui.enabled = enabled;
         if self.setting_switch(ui, "Canvas in Now Playing", self.extra.canvas) {
             self.extra.canvas ^= true
         }
@@ -688,10 +690,12 @@ impl Desk {
         para(
             ui,
             if let Some(p) = &self.presence {
-                if p.connected() {
-                    "Connected to Discord"
+                if self.v.last_presence.is_none() {
+                    "Ready to share when you play music."
+                } else if p.connected() {
+                    "Discord accepted your listening activity."
                 } else {
-                    "Waiting for playback and the Discord desktop app."
+                    "Waiting for the Discord desktop app."
                 }
             } else if self.extra.discord {
                 "Waiting for the Discord desktop app."
@@ -699,7 +703,10 @@ impl Desk {
                 "Sharing is off."
             },
         );
-        para(ui,"Uses Rustify’s built-in Discord app. The official Spotify integration is separate.");
+        para(
+            ui,
+            "Uses the Rustify Discord application. Visibility depends on your Discord activity privacy settings.",
+        );
         heading(ui, "Storage");
         let a = self.setting(ui, "Cache limit after restart");
         let limits = [128, 256, 512, 1024, 2048];
@@ -757,6 +764,8 @@ impl Desk {
         ) {
             self.updater.check_now();
         }
+        #[cfg(windows)]
+        crate::setup::portable_action(ui, &mut self.setup_child);
         ui.hyperlink(
             "View license",
             "https://creativecommons.org/licenses/by-nc-sa/4.0/",

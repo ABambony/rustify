@@ -2,7 +2,7 @@
 //! audio fetching/caching/decoding and output. UI layers only send commands and
 //! read immutable snapshots.
 
-use rustify_audio::{decode_audio, vorbis_info, DecodedAudio, Player as AudioOutput};
+use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
 use rustify_core::catalog::{self, Track};
@@ -49,6 +49,7 @@ pub struct PlayerState {
     pub context_uri: String,
     pub context_label: String,
     pub context_len: usize,
+    pub context_revision: u64,
     pub context_index: usize,
     pub shuffle: bool,
     pub repeat: RepeatMode,
@@ -63,6 +64,7 @@ pub struct PlayerState {
     pub error_serial: u64,
     pub error: Option<String>,
     pub format_label: String,
+    pub dj_level: f32,
     pub upcoming: Arc<Vec<UpcomingItem>>,
 }
 
@@ -73,6 +75,7 @@ impl Default for PlayerState {
             context_uri: String::new(),
             context_label: String::new(),
             context_len: 0,
+            context_revision: 0,
             context_index: 0,
             shuffle: false,
             repeat: RepeatMode::Off,
@@ -87,6 +90,7 @@ impl Default for PlayerState {
             error_serial: 0,
             error: None,
             format_label: String::new(),
+            dj_level: 0.,
             upcoming: Arc::new(Vec::new()),
         }
     }
@@ -140,6 +144,8 @@ pub enum PlayerCommand {
     AddToQueue(Track),
     /// Plays the item at this index of the published `upcoming` snapshot.
     PlayUpcoming(usize),
+    AppendDj { revision: u64, tracks: Vec<Track> },
+    SkipDjSpeech(bool),
     Stop,
     /// Replaces the context/volume without starting playback (used for restore).
     Restore {
@@ -290,6 +296,9 @@ pub struct QueueModel {
     autoplay_next: usize,
     autoplay_current: Option<usize>,
     seen_uris: HashSet<String>,
+    before_dj: Option<(bool, RepeatMode, bool)>,
+    revision: u64,
+    skip_dj_speech: bool,
 }
 
 impl Default for QueueModel {
@@ -309,6 +318,9 @@ impl Default for QueueModel {
             autoplay_next: 0,
             autoplay_current: None,
             seen_uris: HashSet::new(),
+            before_dj: None,
+            revision: 0,
+            skip_dj_speech: false,
         }
     }
 }
@@ -350,7 +362,21 @@ impl QueueModel {
             return;
         }
         let len = tracks.len();
-        let start = start.min(len - 1);
+        let mut start = start.min(len - 1);
+        if uri == rustify_core::dj::URI {
+            if self.skip_dj_speech {
+                start = (start..len).find(|i| tracks[*i].narration.is_none()).unwrap_or(start);
+            }
+            self.before_dj.get_or_insert((self.shuffle, self.repeat, self.auto_advance));
+            self.shuffle = false;
+            self.repeat = RepeatMode::Off;
+            self.auto_advance = true;
+        } else if let Some((shuffle, repeat, advance)) = self.before_dj.take() {
+            self.shuffle = shuffle;
+            self.repeat = repeat;
+            self.auto_advance = advance;
+        }
+        self.revision = self.revision.wrapping_add(1);
         self.context_tracks = tracks;
         self.context_label = label;
         self.context_uri = uri;
@@ -370,6 +396,18 @@ impl QueueModel {
 
     pub fn set_single(&mut self, track: Track) {
         self.set_context("Single".into(), String::new(), vec![track], 0);
+    }
+
+    fn append_dj(&mut self, revision: u64, tracks: Vec<Track>) {
+        if self.context_uri != rustify_core::dj::URI || self.revision != revision {
+            return;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        // Keep a short rewind history without retaining hours of narration.
+        let drop_count = self.context_index.saturating_sub(32);
+        self.context_tracks.drain(..drop_count);
+        self.context_index -= drop_count;
+        self.context_tracks.extend(tracks);
     }
 
     /// Appends an autoplay continuation, skipping tracks already seen in this
@@ -481,7 +519,7 @@ impl QueueModel {
             };
             self.context_index = idx;
             if let Some(track) = self.context_tracks.get(idx) {
-                if track.is_playable() {
+                if track.is_playable() && !(self.skip_dj_speech && track.narration.is_some()) {
                     self.autoplay_current = None;
                     return Some(track.clone());
                 }
@@ -532,6 +570,10 @@ impl QueueModel {
                 }
             }
             None
+        } else if self.skip_dj_speech && self.before_dj.is_some() {
+            self.context_index = (0..self.context_index).rev()
+                .find(|i| self.context_tracks[*i].narration.is_none())?;
+            self.context_tracks.get(self.context_index).cloned()
         } else if self.context_index > 0 {
             self.context_index -= 1;
             self.context_tracks.get(self.context_index).cloned()
@@ -605,6 +647,9 @@ impl QueueModel {
             }
         } else {
             for idx in self.context_index + 1..len {
+                if self.skip_dj_speech && self.context_tracks[idx].narration.is_some() {
+                    continue;
+                }
                 if out.len() >= limit {
                     return out;
                 }
@@ -704,6 +749,7 @@ struct Engine {
     /// The pending track was chosen by playback finishing, not by a user action.
     pending_auto: bool,
     auto_skips: u8,
+    dj_levels: Vec<f32>,
 }
 
 impl Engine {
@@ -741,7 +787,9 @@ impl Engine {
                     let Ok(permit) = permits.acquire_owned().await else {
                         return;
                     };
-                    let _ = sp.fetch_decrypted_ogg_cached(&job.uri, Some(&job.cache)).await;
+                    if job.cache.open(&job.uri).is_none() {
+                        let _ = sp.fetch_decrypted_ogg_cached(&job.uri, Some(&job.cache)).await;
+                    }
                     drop(permit);
                     if let Ok(mut guard) = job.prefetching.lock() {
                         guard.remove(&job.uri);
@@ -770,11 +818,12 @@ impl Engine {
             eq,
             pending_auto: false,
             auto_skips: 0,
+            dj_levels: Vec::new(),
         }
     }
 
     fn can_autoplay(&self) -> bool {
-        self.queue.auto_advance && self.queue.repeat == RepeatMode::Off
+        self.queue.before_dj.is_none() && self.queue.auto_advance && self.queue.repeat == RepeatMode::Off
     }
 
     /// Playback context used for autoplay resolution: the real context URI,
@@ -967,7 +1016,7 @@ impl Engine {
         if !self.queue.auto_advance || self.queue.repeat == RepeatMode::Track {
             return;
         }
-        let Some(next) = self.queue.upcoming(1).into_iter().next().map(|u| u.track) else {
+        let Some(next) = self.queue.upcoming(4).into_iter().map(|u| u.track).find(|t| t.narration.is_none()) else {
             return;
         };
         if next.uri.is_empty()
@@ -1012,6 +1061,7 @@ impl Engine {
         self.state.context_uri = self.queue.context_uri.clone();
         self.state.context_label = self.queue.context_label.clone();
         self.state.context_len = self.queue.context_tracks.len();
+        self.state.context_revision = self.queue.revision;
         self.state.context_index = self.queue.context_index;
         self.state.shuffle = self.queue.shuffle;
         self.state.repeat = self.queue.repeat;
@@ -1055,11 +1105,32 @@ impl Engine {
         self.pending_auto = false;
         'load: loop {
             track = self.begin_track(track);
+            if let Some(clip) = &track.narration {
+                match clip.decode() {
+                    Ok(audio) => {
+                        let window = (audio.sample_rate as usize / 40 * audio.channels as usize).max(1);
+                        self.dj_levels = audio.samples.chunks(window).map(|samples| {
+                            let energy = samples.iter().map(|s| s*s).sum::<f32>() / samples.len() as f32;
+                            (energy.sqrt() * 5.).min(1.)
+                        }).collect();
+                        self.play_audio(track, 101, audio)
+                    }
+                    Err(_) => {
+                        if let Some(next) = self.queue.next_track(true) {
+                            self.sync_queue_state();
+                            track = next;
+                            continue 'load;
+                        }
+                        self.fail("DJ voice unavailable".into());
+                    }
+                }
+                return;
+            }
             if rustify_core::local_files::is_local_uri(&track.uri) {
                 self.state.format_label = "Decoding local file…".into();
                 self.publish();
                 let decoded = match rustify_core::local_files::path_for_uri(&track.uri) {
-                    Some(path) => rustify_audio::decode_file(&path),
+                    Some(path) => StreamDecoder::file(&path),
                     None => Err("local file is not registered (run local-scan)".into()),
                 };
                 if self.drain_during_load() {
@@ -1069,21 +1140,33 @@ impl Engine {
                     return;
                 }
                 match decoded {
-                    Ok(audio) => self.play_audio(track, 100, audio),
+                    Ok(audio) => self.play_stream(track, 100, audio),
                     Err(e) => self.fail(format!("Decode error: {e}")),
                 }
                 return;
             }
-            let fetched = self
-                .rt
-                .block_on(self.sp.fetch_decrypted_ogg_cached(&track.uri, Some(&self.cache)));
+            let fetched = if let Some((format, file)) = self.cache.open(&track.uri) {
+                Ok((format, StreamDecoder::cached(file)))
+            } else {
+                self.rt
+                    .block_on(self.sp.fetch_decrypted_ogg_cached(&track.uri, Some(&self.cache)))
+                    .map(|(format, data)| {
+                        // On a cache miss the download has just been written to disk.
+                        // Release its buffer before starting a long playback session.
+                        let decoder = match self.cache.open(&track.uri) {
+                            Some((f, file)) if f == format => StreamDecoder::cached(file),
+                            _ => StreamDecoder::audio(data),
+                        };
+                        (format, decoder)
+                    })
+            };
             if self.drain_during_load() {
                 if self.take_loaded_pending(&mut track, &mut auto) {
                     continue 'load;
                 }
                 return;
             }
-            let (format, encrypted) = match fetched {
+            let (format, decoded) = match fetched {
                 Ok(v) => v,
                 Err(e) => {
                     // A license-restricted track must not halt auto-advance:
@@ -1104,34 +1187,10 @@ impl Engine {
                     return;
                 }
             };
-            if track.duration_ms > 10 * 60 * 1000 || encrypted.len() > 40 * 1024 * 1024 {
-                self.state.format_label = "Buffering audio…".into();
-                self.publish();
-                if self.drain_during_load() {
-                    if self.take_loaded_pending(&mut track, &mut auto) {
-                        continue 'load;
-                    }
-                    return;
-                }
-                self.play_stream(track, format, encrypted);
-                return;
+            match decoded {
+                Ok(audio) => self.play_stream(track, format, audio),
+                Err(e) => self.fail(format!("Decode error: {e}")),
             }
-            self.state.format_label = "Decrypting audio…".into();
-            self.publish();
-            let audio = match decode_audio(&encrypted) {
-                Ok(a) => a,
-                Err(e) => {
-                    self.fail(format!("Decode error: {e}"));
-                    return;
-                }
-            };
-            if self.drain_during_load() {
-                if self.take_loaded_pending(&mut track, &mut auto) {
-                    continue 'load;
-                }
-                return;
-            }
-            self.play_audio(track, format, audio);
             return;
         }
     }
@@ -1144,6 +1203,7 @@ impl Engine {
             16 => "FLAC 16-bit",
             22 => "FLAC 24-bit",
             100 => "Local file",
+            101 => "Spotify DJ",
             _ => "Audio",
         };
         if sample_rate > 0 {
@@ -1153,23 +1213,23 @@ impl Engine {
         }
     }
 
-    /// Streaming path for long audio (podcasts/audiobooks): keeps decoded PCM
-    /// out of memory and starts playback after the first packets are buffered.
-    fn play_stream(&mut self, track: Track, format: u32, data: Vec<u8>) {
-        let sample_rate = vorbis_info(&data).map(|(r, _)| r).unwrap_or(0);
-        let duration_ms = if track.duration_ms > 0 {
-            track.duration_ms
-        } else {
-            data.len() as u64
-        };
-        let player = match AudioOutput::play_stream_with_eq(Arc::new(data), duration_ms, self.output.as_deref(), self.eq.clone()) {
+    fn play_stream(&mut self, track: Track, format: u32, audio: StreamDecoder) {
+        let sample_rate = audio.sample_rate();
+        let output = AudioOutput::play_decoder(
+            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume,
+        );
+        self.start_output(output, track.duration_ms, format, sample_rate);
+    }
+
+    fn start_output(&mut self, output: Result<AudioOutput, String>, duration_ms: u64, format: u32, sample_rate: u32) {
+        let player = match output {
             Ok(p) => p,
             Err(e) => {
                 self.fail(format!("Audio output error: {e}"));
                 return;
             }
         };
-        player.set_volume(self.state.volume);
+        let duration_ms = if duration_ms == 0 { player.total_ms() } else { duration_ms };
         self.auto_skips = 0;
         self.state.audio_loading = false;
         self.state.playing = true;
@@ -1189,6 +1249,8 @@ impl Engine {
     }
 
     fn begin_track(&mut self, track: Track) -> Track {
+        self.dj_levels.clear();
+        self.state.dj_level = 0.;
         self.state.now_playing = Some(track.clone());
         self.state.audio_loading = true;
         self.state.playing = false;
@@ -1308,6 +1370,27 @@ impl Engine {
     /// the command changed playback context / requested a new track.
     fn apply_meta_command(&mut self, cmd: PlayerCommand) -> bool {
         match cmd {
+            PlayerCommand::SkipDjSpeech(skip) => {
+                self.queue.skip_dj_speech = skip;
+                self.sync_queue_state();
+                self.publish();
+            }
+            PlayerCommand::AppendDj { revision, tracks } => {
+                if self.queue.revision != revision || self.queue.before_dj.is_none() {
+                    return false;
+                }
+                self.queue.append_dj(revision, tracks);
+                self.sync_queue_state();
+                self.publish();
+                if self.player.is_none() && self.pending.is_none() && !self.state.paused
+                    && !self.state.audio_loading && self.state.duration_ms > 0
+                    && self.state.position_ms >= self.state.duration_ms {
+                    return self.apply_meta_command(PlayerCommand::Next);
+                }
+            }
+            PlayerCommand::ToggleShuffle | PlayerCommand::SetShuffle(_)
+            | PlayerCommand::SetRepeat(_) | PlayerCommand::CycleRepeat | PlayerCommand::SetAutoAdvance(_)
+                if self.queue.before_dj.is_some() => {}
             PlayerCommand::SetVolume(v) => {
                 self.state.volume = v.clamp(0.0, 1.5);
                 self.publish();
@@ -1469,7 +1552,6 @@ impl Engine {
                 volume,
             } => {
                 self.queue.set_context(label, uri, tracks, index);
-                self.queue.context_index = index.min(self.queue.context_tracks.len().saturating_sub(1));
                 self.queue.up_next.clear();
                 self.autoplay = None;
                 self.autoplay_suppress = None;
@@ -1488,42 +1570,25 @@ impl Engine {
     }
 
     fn play_audio(&mut self, track: Track, format: u32, audio: DecodedAudio) {
-        let duration_ms = if track.duration_ms > 0 {
-            track.duration_ms
-        } else {
-            audio.duration_ms()
-        };
-        let player = match AudioOutput::play_with_eq(&audio.samples, audio.sample_rate, audio.channels, self.output.as_deref(), self.eq.clone()) {
-            Ok(p) => p,
-            Err(e) => {
-                self.fail(format!("Audio output error: {e}"));
-                return;
-            }
-        };
-        player.set_volume(self.state.volume);
-        self.auto_skips = 0;
-        self.state.audio_loading = false;
-        self.state.playing = true;
-        self.state.paused = false;
-        self.state.position_ms = 0;
-        self.state.duration_ms = duration_ms;
-        self.state.format_label = Self::audio_format_label(format, audio.sample_rate);
-        self.state.error = None;
-        if let Some(ms) = self.pending_seek.take() {
-            let target = ms.min(duration_ms);
-            let _ = player.seek_ms(target);
-            self.state.position_ms = target;
-        }
-        self.publish();
-        self.player = Some(player);
-        self.run_active(duration_ms);
+        // DJ narration is already mastered speech; keep it out of music EQ/effects.
+        let output = AudioOutput::play_owned(audio.samples, audio.sample_rate, audio.channels,
+            self.output.as_deref(), Arc::new(EqShared::new()), self.state.volume);
+        self.start_output(output, track.duration_ms, format, audio.sample_rate);
     }
 
     fn run_active(&mut self, duration_ms: u64) {
         let mut warmed = false;
         loop {
             // Drain pending commands.
-            while let Ok(cmd) = self.rx.try_recv() {
+            loop {
+                let cmd = match self.rx.try_recv() {
+                    Ok(cmd) => cmd,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.fade_player();
+                        return;
+                    }
+                };
                 match cmd {
                     PlayerCommand::SetPaused(paused) => {
                         if let Some(player) = self.player.as_ref() {
@@ -1634,6 +1699,10 @@ impl Engine {
             let pos = player.position_ms();
             let finished = player.is_finished();
             if finished {
+                if let Some(error) = player.stream_error() {
+                    self.fail(format!("Decode error: {error}"));
+                    return;
+                }
                 // Repeat-one restarts in place.
                 if self.queue.auto_advance && self.queue.repeat == RepeatMode::Track {
                     let _ = player.seek_ms(0);
@@ -1694,7 +1763,11 @@ impl Engine {
                 self.player = None;
                 return;
             }
+            let changed = self.state.position_ms != pos;
             self.state.position_ms = pos;
+            if !self.dj_levels.is_empty() {
+                self.state.dj_level = self.dj_levels.get((pos / 25) as usize).copied().unwrap_or_default();
+            }
             self.state.duration_ms = duration_ms;
             // Wait out rapid skips, then warm the next track early enough to
             // cover slower links (especially Linux/WSL) before this one ends.
@@ -1704,7 +1777,9 @@ impl Engine {
                 warmed = true;
                 self.prefetch_next();
             }
-            self.publish();
+            if changed {
+                self.publish();
+            }
             std::thread::sleep(Duration::from_millis(25));
         }
     }
@@ -1782,6 +1857,50 @@ mod tests {
             playable: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn dj_auto_skip_applies_to_start_paging_and_rewind() {
+        let mut q = QueueModel::new();
+        let mut voice = track("intro");
+        voice.narration = Some(rustify_core::dj::Clip::from_mp3(vec![], "Hello".into()));
+        q.skip_dj_speech = true;
+        let set = vec![voice.clone(), voice.clone(), track("a")];
+        q.set_context("DJ".into(), rustify_core::dj::URI.into(), set.clone(), 0);
+        let old = q.revision;
+        q.set_context("DJ".into(), rustify_core::dj::URI.into(), set, 0);
+        q.append_dj(old, vec![track("stale")]);
+        assert_eq!(q.current_track().unwrap().title, "a");
+        assert!(q.previous_track().is_none());
+        q.append_dj(q.revision, vec![voice, track("b")]);
+        assert_eq!(q.upcoming(10).len(), 1);
+        assert_eq!(q.next_track(true).unwrap().title, "b");
+        assert_eq!(q.previous_track().unwrap().title, "a");
+        q.skip_dj_speech = false;
+        assert_eq!(q.next_track(true).unwrap().title, "intro");
+    }
+
+    #[test]
+    fn dj_pages_keep_order_and_restore_playback_options() {
+        let mut q = QueueModel::new();
+        q.repeat = RepeatMode::Track;
+        q.set_shuffle(true);
+        q.auto_advance = false;
+        q.set_context("DJ".into(), rustify_core::dj::URI.into(), vec![track("speech"), track("a")], 0);
+        assert!(q.auto_advance && !q.shuffle);
+        assert_eq!(q.repeat, RepeatMode::Off);
+        let revision = q.revision;
+        q.append_dj(revision, vec![track("b")]);
+        q.append_dj(revision, vec![track("stale")]);
+        assert_eq!(q.current_track().unwrap().title, "speech");
+        assert_eq!(q.select_upcoming(0).unwrap().title, "a");
+        assert_eq!(q.next_track(true).unwrap().title, "b");
+        assert!(q.next_track(true).is_none());
+        q.set_single(track("other"));
+        q.append_dj(q.revision, vec![track("stale")]);
+        assert_eq!(q.context_tracks.len(), 1);
+        assert!(q.shuffle && !q.auto_advance);
+        assert_eq!(q.repeat, RepeatMode::Track);
     }
 
     #[test]

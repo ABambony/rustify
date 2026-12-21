@@ -2,15 +2,18 @@
 //! Unix domain sockets on Linux/macOS).
 //!
 //! Every install uses the built-in public application id [`DEFAULT_CLIENT_ID`].
-//! `RUSTIFY_DISCORD_CLIENT_ID` can override it for development/testing.
-//! Optional large image asset key (e.g. `rustify_logo`) via
+//! The CLI accepts `RUSTIFY_DISCORD_CLIENT_ID` for development/testing.
+//! Optional application logo asset key (e.g. `rustify_logo`) via
 //! `RUSTIFY_DISCORD_ASSET` or `%LOCALAPPDATA%\rustify\discord_asset.txt`.
 
-use crate::user_data::data_dir;
+use crate::{catalog::Track, user_data::data_dir};
 use serde_json::{json, Value};
 use std::fs;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +22,10 @@ pub struct DiscordActivity {
     pub details: String,
     pub state: String,
     pub start_timestamp: Option<u64>,
+    pub end_timestamp: Option<u64>,
+    cover: Option<String>,
+    album: Option<String>,
+    link: Option<String>,
 }
 
 impl DiscordActivity {
@@ -32,19 +39,14 @@ impl DiscordActivity {
                     .map(|d| d.as_secs())
                     .unwrap_or(0),
             ),
+            ..Self::default()
         }
     }
 
     /// Builds an activity for a track/position; the timer is adjusted by the
     /// current playback position so Discord shows the right elapsed time.
-    pub fn for_track(
-        title: &str,
-        artists: &str,
-        position_ms: u64,
-        playing: bool,
-        paused: bool,
-    ) -> Self {
-        let start_timestamp = if playing && !paused {
+    pub fn for_track(track: &Track, position_ms: u64, duration_ms: u64, paused: bool) -> Self {
+        let start_timestamp = if !paused {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -53,11 +55,49 @@ impl DiscordActivity {
         } else {
             None
         };
+        let end_timestamp = start_timestamp
+            .filter(|_| duration_ms > position_ms)
+            .map(|start| start.saturating_add(duration_ms.div_ceil(1000)));
+        let link = public_link(&track.uri);
+        let cover = link
+            .as_ref()
+            .and_then(|_| track.art.pick(512))
+            .filter(|url| {
+                url.strip_prefix("https://i.scdn.co/image/")
+                    .is_some_and(|id| {
+                        !id.is_empty()
+                            && id.len() <= 128
+                            && id.bytes().all(|c| c.is_ascii_alphanumeric())
+                    })
+            });
+        let artists = track.artist_names.trim();
+        let state = match (paused, artists.is_empty()) {
+            (true, true) => "Paused".into(),
+            (true, false) => format!("Paused · {artists}"),
+            _ => artists.to_owned(),
+        };
         Self {
-            details: title.to_string(),
-            state: if paused { format!("Paused · {artists}") } else { artists.to_string() },
+            details: track.title.clone(),
+            state,
             start_timestamp,
+            end_timestamp,
+            cover,
+            album: track.album.as_ref().map(|a| a.name.clone()),
+            link,
         }
+    }
+}
+
+// Never turn local paths, private playlist URIs or DJ requests into public links.
+fn public_link(uri: &str) -> Option<String> {
+    let (kind, id) = uri.strip_prefix("spotify:")?.split_once(':')?;
+    if matches!(kind, "track" | "episode")
+        && id.len() == 22
+        && id.bytes().all(|c| c.is_ascii_alphanumeric())
+    {
+        Some(format!("https://open.spotify.com/{kind}/{id}"))
+    } else {
+        None
     }
 }
 
@@ -85,10 +125,11 @@ impl DiscordPresence {
     }
 }
 
-/// Public Discord application used by Rustify for Rich Presence. It is not
-/// a secret; every install defaults to it so listening activity works without
-/// any setup. An environment override remains for development and testing.
+/// Public application registered for Rustify's desktop Rich Presence.
 pub const DEFAULT_CLIENT_ID: &str = "1583970475883626640";
+const GITHUB_URL: &str = "https://github.com/Davidonchik/rustify";
+const RUSTIFY_LOGO: &str =
+    "https://raw.githubusercontent.com/Davidonchik/rustify/v0.1.2/assets/rustify_logo.png";
 
 pub fn configured_client_id() -> Option<String> {
     if let Ok(id) = std::env::var("RUSTIFY_DISCORD_CLIENT_ID") {
@@ -118,10 +159,9 @@ pub fn valid_client_id(id: &str) -> bool {
     (17..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Starts Rich Presence if a client id is configured.
+/// Starts desktop Rich Presence using the registered Rustify application.
 pub fn spawn() -> Option<DiscordPresence> {
-    let client_id = configured_client_id()?;
-    Some(spawn_with_client_id(&client_id, configured_asset()))
+    Some(spawn_with_client_id(DEFAULT_CLIENT_ID, configured_asset()))
 }
 
 /// Performs only the IPC handshake (for diagnostics / CLI tests).
@@ -161,18 +201,43 @@ fn activity_json(activity: &DiscordActivity, asset: Option<&str>) -> Value {
         obj.insert("state".into(), json!(truncate_field(&activity.state, 128)));
     }
     if let Some(start) = activity.start_timestamp {
-        obj.insert("timestamps".into(), json!({ "start": start }));
+        let mut times = json!({ "start": start });
+        if let Some(end) = activity.end_timestamp.filter(|&end| end > start) {
+            times["end"] = json!(end);
+        }
+        obj.insert("timestamps".into(), times);
     }
-    if let Some(asset) = asset.filter(|a| !a.is_empty()) {
-        obj.insert(
-            "assets".into(),
-            json!({ "large_image": asset, "large_text": "Rustify" }),
-        );
+    let logo = asset.filter(|s| !s.is_empty()).unwrap_or(RUSTIFY_LOGO);
+    let mut assets = if let Some(cover) = &activity.cover {
+        let album = activity
+            .album
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&activity.details);
+        json!({ "large_image": cover, "large_text": truncate_field(album, 128) })
+    } else {
+        json!({ "large_image": logo, "large_text": "Rustify" })
+    };
+    if let Some(url) = &activity.link {
+        obj.insert("details_url".into(), json!(url));
+        if activity.cover.is_some() {
+            assets["large_url"] = json!(url);
+        }
     }
+    obj.insert(
+        "buttons".into(),
+        json!([{ "label": "GitHub", "url": GITHUB_URL }]),
+    );
+    obj.insert("assets".into(), assets);
     Value::Object(obj)
 }
 
-fn set_activity_json(pid: u32, activity: Option<&DiscordActivity>, asset: Option<&str>, nonce: u64) -> Value {
+fn set_activity_json(
+    pid: u32,
+    activity: Option<&DiscordActivity>,
+    asset: Option<&str>,
+    nonce: u64,
+) -> Value {
     let act = match activity {
         Some(a) => activity_json(a, asset),
         None => Value::Null,
@@ -184,7 +249,12 @@ fn set_activity_json(pid: u32, activity: Option<&DiscordActivity>, asset: Option
     })
 }
 
-fn run_loop(client_id: String, asset: Option<String>, rx: Receiver<Option<DiscordActivity>>, status: Arc<AtomicBool>) {
+fn run_loop(
+    client_id: String,
+    asset: Option<String>,
+    rx: Receiver<Option<DiscordActivity>>,
+    status: Arc<AtomicBool>,
+) {
     let mut conn: Option<imp::Pipe> = None;
     let mut pending: Option<Option<DiscordActivity>> = None;
     let mut nonce = 1u64;
@@ -256,7 +326,10 @@ fn run_loop(client_id: String, asset: Option<String>, rx: Receiver<Option<Discor
         }
         let pipe = conn.as_mut().unwrap();
         match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(m) => {
+            Ok(mut m) => {
+                while let Ok(latest) = rx.try_recv() {
+                    m = latest;
+                }
                 last = m.clone();
                 if send_activity(pipe, pid(), m.as_ref(), asset.as_deref(), &mut nonce).is_err() {
                     conn = None;
@@ -289,7 +362,7 @@ fn send_activity(
     activity: Option<&DiscordActivity>,
     asset: Option<&str>,
     nonce: &mut u64,
-) -> Result<(), ()> {
+) -> Result<Value, ()> {
     let msg = set_activity_json(pid, activity, asset, *nonce);
     *nonce = nonce.wrapping_add(1);
     let data = serde_json::to_vec(&msg).map_err(|_| ())?;
@@ -302,7 +375,7 @@ fn send_activity(
             1 => {
                 let v: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
                 if let Some(ok) = accepted(&v, &msg) {
-                    return if ok { Ok(()) } else { Err(()) };
+                    return if ok { Ok(v) } else { Err(()) };
                 }
             }
             _ => return Err(()),
@@ -311,10 +384,15 @@ fn send_activity(
     Err(())
 }
 
-fn accepted(reply: &Value, request: &Value) -> Option<bool> {
-    if reply["nonce"] != request["nonce"] { return None; }
-    Some(reply["cmd"] == "SET_ACTIVITY" && reply["evt"] != "ERROR")
+fn ready(payload: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(payload).is_ok_and(|v| v["evt"] == "READY")
+}
 
+fn accepted(reply: &Value, request: &Value) -> Option<bool> {
+    if reply["nonce"] != request["nonce"] {
+        return None;
+    }
+    Some(reply["cmd"] == "SET_ACTIVITY" && reply["evt"] != "ERROR")
 }
 
 #[cfg(windows)]
@@ -557,8 +635,7 @@ mod imp {
             if op != 1 {
                 continue;
             }
-            let text = String::from_utf8_lossy(&payload);
-            if text.contains("\"READY\"") {
+            if super::ready(&payload) {
                 return Some(pipe);
             }
         }
@@ -588,7 +665,9 @@ mod imp {
         }
 
         pub fn read_frame(&mut self, timeout: Duration) -> Option<(u32, Vec<u8>)> {
-            let _ = self.stream.set_read_timeout(Some(timeout.max(Duration::from_millis(10))));
+            let _ = self
+                .stream
+                .set_read_timeout(Some(timeout.max(Duration::from_millis(10))));
             let mut header = [0u8; 8];
             self.stream.read_exact(&mut header).ok()?;
             let op = u32::from_le_bytes(header[0..4].try_into().ok()?);
@@ -640,12 +719,18 @@ mod imp {
         for key in ["XDG_RUNTIME_DIR", "TMPDIR"] {
             if let Some(dir) = std::env::var_os(key).filter(|v| !v.is_empty()) {
                 dirs.push(PathBuf::from(&dir));
-                dirs.push(PathBuf::from(&dir).join("app").join("com.discordapp.Discord"));
+                dirs.push(
+                    PathBuf::from(&dir)
+                        .join("app")
+                        .join("com.discordapp.Discord"),
+                );
                 dirs.push(PathBuf::from(&dir).join("snap.discord"));
             }
         }
         if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            let support = PathBuf::from(home).join("Library").join("Application Support");
+            let support = PathBuf::from(home)
+                .join("Library")
+                .join("Application Support");
             for app in ["discord", "discordcanary", "discordptb"] {
                 dirs.push(support.join(app));
             }
@@ -673,8 +758,7 @@ mod imp {
                 if op != 1 {
                     continue;
                 }
-                let text = String::from_utf8_lossy(&payload);
-                if text.contains("\"READY\"") {
+                if super::ready(&payload) {
                     return Some(pipe);
                 }
             }
@@ -696,7 +780,9 @@ mod imp {
         pub fn is_connected(&mut self) -> bool {
             false
         }
-        pub fn read_frame(&mut self, _timeout: Duration) -> Option<(u32, Vec<u8>)> { None }
+        pub fn read_frame(&mut self, _timeout: Duration) -> Option<(u32, Vec<u8>)> {
+            None
+        }
         pub fn drain_available(&mut self) {}
     }
 
@@ -731,6 +817,7 @@ mod tests {
             details: "Song".into(),
             state: "Artist".into(),
             start_timestamp: Some(123),
+            ..Default::default()
         };
         let v = activity_json(&act, Some("logo"));
         assert_eq!(v["type"], 2);
@@ -742,11 +829,100 @@ mod tests {
         assert_eq!(payload["cmd"], "SET_ACTIVITY");
         assert_eq!(payload["args"]["pid"], 42);
         assert_eq!(payload["nonce"], "rustify-7");
-        assert_eq!(accepted(&json!({"cmd":"SET_ACTIVITY","nonce":"rustify-7"}), &payload), Some(true));
-        assert_eq!(accepted(&json!({"cmd":"SET_ACTIVITY","evt":"ERROR","nonce":"rustify-7"}), &payload), Some(false));
+        assert_eq!(
+            accepted(&json!({"cmd":"SET_ACTIVITY","nonce":"rustify-7"}), &payload),
+            Some(true)
+        );
+        assert_eq!(
+            accepted(
+                &json!({"cmd":"SET_ACTIVITY","evt":"ERROR","nonce":"rustify-7"}),
+                &payload
+            ),
+            Some(false)
+        );
         assert_eq!(accepted(&json!({"nonce":"other"}), &payload), None);
         let clear = set_activity_json(42, None, None, 8);
         assert!(clear["args"]["activity"].is_null());
+    }
+
+    #[test]
+    fn listening_activity_and_pause() {
+        let track = Track {
+            uri: "spotify:track:0123456789abcdefghijkL".into(),
+            title: "Test track".into(),
+            artist_names: "Artist".into(),
+            art: crate::catalog::ImageSet {
+                sources: vec![crate::catalog::ImageSource {
+                    url: "https://i.scdn.co/image/abc123".into(),
+                    ..Default::default()
+                }],
+            },
+            ..Default::default()
+        };
+        let activity = DiscordActivity::for_track(&track, 25_000, 180_000, false);
+        let json = activity_json(&activity, None);
+        assert_eq!(
+            json["assets"]["large_image"],
+            "https://i.scdn.co/image/abc123"
+        );
+        assert!(json["assets"].get("small_image").is_none());
+        assert_eq!(
+            json["buttons"],
+            json!([{"label": "GitHub", "url": "https://github.com/Davidonchik/rustify"}])
+        );
+        assert_eq!(
+            json["details_url"],
+            "https://open.spotify.com/track/0123456789abcdefghijkL"
+        );
+        assert_eq!(json["assets"]["large_url"], json["details_url"]);
+        assert_eq!(
+            activity.end_timestamp.unwrap() - activity.start_timestamp.unwrap(),
+            180
+        );
+        let paused = activity_json(
+            &DiscordActivity::for_track(&track, 25_000, 180_000, true),
+            None,
+        );
+        assert!(paused.get("timestamps").is_none());
+        assert_eq!(paused["state"], "Paused · Artist");
+        assert_eq!(paused["buttons"], json["buttons"]);
+        let local = Track {
+            uri: "spotify:local:private".into(),
+            ..track
+        };
+        let local = activity_json(&DiscordActivity::for_track(&local, 0, 0, false), None);
+        assert_eq!(local["buttons"], json["buttons"]);
+        assert!(local.get("details_url").is_none());
+        assert!(local["assets"].get("large_url").is_none());
+        assert_eq!(local["assets"]["large_image"], RUSTIFY_LOGO);
+        assert!(public_link("spotify:episode:0123456789abcdefghijkL").is_some());
+        assert!(public_link("spotify:track:0123456789abcdefghijkL?token").is_none());
+        assert!(ready(br#"{"evt":"READY"}"#));
+        assert!(!ready(br#"{"evt":"ERROR","data":"READY"}"#));
+    }
+
+    #[test]
+    #[ignore = "briefly sets and clears a diagnostic activity in Discord desktop"]
+    fn live_discord_application() {
+        let mut pipe = imp::connect_and_handshake(DEFAULT_CLIENT_ID).expect("Discord READY");
+        let mut nonce = 1;
+        let mut activity = DiscordActivity::now("Rustify", "Rich Presence");
+        activity.end_timestamp = activity.start_timestamp.map(|s| s + 60);
+        activity.link = Some("https://open.spotify.com/".into());
+        let reply = send_activity(&mut pipe, pid(), Some(&activity), None, &mut nonce);
+        let cleared = send_activity(&mut pipe, pid(), None, None, &mut nonce);
+        let data = &reply.expect("SET_ACTIVITY rejected")["data"];
+        assert!(cleared.is_ok(), "clear rejected");
+        assert_eq!(data["application_id"], DEFAULT_CLIENT_ID);
+        assert_eq!(data["type"], 2);
+        assert!(data["assets"]["large_image"].is_string());
+        let start = data["timestamps"]["start"].as_u64().unwrap();
+        let end = data["timestamps"]["end"].as_u64().unwrap();
+        assert!(matches!(end - start, 60 | 60_000));
+        assert_eq!(data["buttons"], json!(["GitHub"]));
+        if let Some(urls) = data["metadata"].get("button_urls") {
+            assert_eq!(urls, &json!([GITHUB_URL]));
+        }
     }
 
     #[test]

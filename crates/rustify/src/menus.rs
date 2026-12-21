@@ -1,6 +1,13 @@
 use super::*;
 use actions::{PlaylistPosition as Position, RootlistPosition as Root};
 use changes::Change;
+use rust_glass::geometry::smoothstep;
+
+pub struct MenuExit {
+    at: f64,
+    confirmed: bool,
+}
+
 pub enum Menu {
     Create,
     Edit {
@@ -45,7 +52,12 @@ fn copy(ctx: &mut Context, uri: &str) {
 }
 impl Desk {
     pub fn popup(&mut self, ctx: &mut Context, menu: Menu) {
+        if matches!(&menu, Menu::Song(t, _) if t.narration.is_some()) {
+            self.open_dj();
+            return;
+        }
         self.v.menu = Some(menu);
+        self.v.menu_exit = None;
         self.v.menu_time = ctx.time;
         self.v.menu_pos = ctx.pointer_or(ctx.screen.center());
         ctx.set_focus(None);
@@ -272,27 +284,65 @@ impl Desk {
         }
         list
     }
+    fn dismiss_menu(&mut self, ctx: &mut Context, menu: Menu, confirmed: bool) {
+        ctx.set_focus(None);
+        ctx.request_repaint();
+        if ctx.theme.reduce_motion {
+            self.v.logout = confirmed && matches!(menu, Logout);
+        } else {
+            self.v.menu_exit = Some(MenuExit {
+                at: ctx.time,
+                confirmed,
+            });
+            self.v.menu = Some(menu);
+        }
+    }
+
     pub fn menu(&mut self, ctx: &mut Context) {
         let Some(mut m) = self.v.menu.take() else {
             return;
         };
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Logout | Clear);
+        let closing = self.v.menu_exit.is_some();
+        let entered = |now: f64| ((now - self.v.menu_time) / 0.18).clamp(0., 1.) as f32;
+        let appear = |t: f32| 1. - (1. - t).powi(3);
+        let (t, presence) = if let Some(exit) = &self.v.menu_exit {
+            let progress = ((ctx.time - exit.at) / 0.15) as f32;
+            if progress >= 1. || ctx.theme.reduce_motion {
+                self.v.logout = exit.confirmed && matches!(m, Logout);
+                self.v.menu_exit = None;
+                ctx.set_focus(None);
+                ctx.request_repaint();
+                return;
+            }
+            let from = entered(exit.at);
+            let fade = 1. - smoothstep(0., 1., progress);
+            (from * (1. - progress), appear(from) * fade)
+        } else if ctx.theme.reduce_motion {
+            (1., 1.)
+        } else {
+            let t = entered(ctx.time);
+            (t, appear(t))
+        };
+        if t < 1. || closing {
+            ctx.request_repaint();
+        }
+        let escape = ctx.input.take_key(Key::Escape);
+        if matches!(m, Logout) {
+            match sign_out_dialog(ctx, self.v.menu_time, t, presence, closing, escape) {
+                Some(confirmed) if !closing => self.dismiss_menu(ctx, m, confirmed),
+                _ => self.v.menu = Some(m),
+            }
+            return;
+        }
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear);
         let options = self.options(&m);
         let w = if dialog { 428. } else { 278. };
         let h = match &m {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
-            Delete(..) | Logout | Clear => 206.,
+            Delete(..) | Clear => 206.,
             _ => (options.len() as f32 * 36. + 24.).clamp(74., ctx.screen.height() - 40.),
         };
-        let t = if ctx.theme.reduce_motion {
-            1.
-        } else {
-            ((ctx.time - self.v.menu_time) as f32 / 0.18).clamp(0., 1.)
-        };
-        if t < 1. {
-            ctx.request_repaint()
-        }
         let area = if dialog {
             Rect::from_center_size(ctx.screen.center(), vec2(w, h))
         } else {
@@ -312,15 +362,11 @@ impl Desk {
             0.,
             Color::black(if dialog { 0.52 * t } else { 0.17 * t }),
         );
-        if ctx.pressed_outside(area) {
-            ctx.set_focus(None);
-            return;
-        }
-        let mut close = false;
+        let mut close = escape || ctx.pressed_outside(area);
         let mut selected = None;
-        let offset = (1. - t).powi(3);
+        let offset = 1. - presence;
         Panel::new(("options",self.v.menu_time.to_bits()),area.scale_from_center(1.-0.08*offset,1.-0.12*offset)).presence(1.-offset).order(Order::Popup).padding(if dialog{22.}else{9.}).corner(24.).show(ctx,|ui|{
- ui.opacity=1.-offset;
+ if closing || close { freeze_menu(ui); }
  let a=ui.available();
  ui.painter().fill(a.expand(if dialog{21.}else{8.}),23.,Color::hex(0x171424).fade(0.82));
  match &mut m{
@@ -335,14 +381,13 @@ impl Desk {
  selected=Some(Do::Change(if create{Change::Create(name.trim().into(),*folder)}else{Change::Edit(uri.clone(),name.trim().into(),desc.trim().into())}))
  }
  }
- Delete(..)|Logout|Clear=>{
+ Delete(..)|Clear=>{
  let (label,body,ok)=match &m{
  Delete(u,n)=>("Remove from library?",if u.contains(":folder:"){format!("Delete “{n}” and all playlists inside this folder?")}else{format!("Remove “{n}” from your library?")},"Delete"),
- Logout=>("Sign out of Rustify?","Playback will stop and this session will be removed.".into(),"Sign out"),
  _=>("Clear audio cache?","Downloaded audio will be fetched again as needed. Local files are kept.".into(),"Clear")};
  heading(ui,label);para(ui,&ellipsize(&body,120));
  if buttons(ui,a,ok,&mut close){
- match &m{Delete(u,_)=>selected=Some(Do::Change(Change::Delete(u.clone()))),Logout=>self.v.logout=true,_=>self.jobs.cache(true)}
+ match &m{Delete(u,_)=>selected=Some(Do::Change(Change::Delete(u.clone()))),_=>self.jobs.cache(true)}
  close=true
  }
  }
@@ -362,7 +407,9 @@ impl Desk {
  }
  }
  });
-        if let Some(d) = selected {
+        if closing {
+            self.v.menu = Some(m);
+        } else if let Some(d) = selected {
             ctx.set_focus(None);
             match d {
                 Do::Change(c) => self.change(ctx, c),
@@ -411,11 +458,101 @@ impl Desk {
                     }
                 }
             }
-        } else if !close {
+        } else if close {
+            self.dismiss_menu(ctx, m, false);
+        } else {
             self.v.menu = Some(m)
         }
     }
 }
+fn freeze_menu(ui: &mut Ui) {
+    ui.enabled = false;
+    // Cancel rust-glass's disabled tint; the panel already fades its contents.
+    ui.opacity /= 0.4;
+}
+
+fn sign_out_dialog(
+    ctx: &mut Context,
+    opened: f64,
+    t: f32,
+    presence: f32,
+    closing: bool,
+    escape: bool,
+) -> Option<bool> {
+    let screen = ctx.screen;
+    let area = Rect::from_center_size(screen.center(), vec2(506., 200.));
+    let layer = ctx.layer(Id::new("sign-out-scrim"), Order::Modal);
+    ctx.interact(Id::new("sign-out-block"), screen, screen, layer, Sense::Click);
+    let dismiss = escape || ctx.pressed_outside(area);
+    if !ctx.theme.reduce_motion && ctx.quality != Quality::Low && t > 0.01 {
+        ctx.painter(layer, screen).blur(screen, 0., 8. * t);
+    }
+    ctx.painter(layer, screen)
+        .fill(screen, 0., Color::black(0.42 * t));
+    let offset = 1. - presence;
+    let panel = area.scale_from_center(1. - 0.08 * offset, 1. - 0.12 * offset);
+    Panel::new("sign-out", panel)
+        .order(Order::Popup)
+        .presence(presence)
+        .corner(36.)
+        .padding(28.)
+        .show(ctx, |ui| {
+            if closing || dismiss {
+                freeze_menu(ui);
+            }
+            let a = ui.available();
+            center(
+                ui,
+                sub(a, 0., 0., a.width(), 38.),
+                "Sign out of Rustify?",
+                30.,
+                Weight::Bold,
+                WHITE,
+            );
+            center(
+                ui,
+                sub(a, 0., 39., a.width(), 24.),
+                "Playback will stop and you’ll be signed out on this device.",
+                14.,
+                Weight::Medium,
+                MUTED,
+            );
+            let w = (a.width() - 12.) * 0.5;
+            let cancel = rect(a.left(), a.bottom() - 54., w, 54.);
+            let confirm = cancel.translate(vec2(w + 12., 0.));
+            let rings = ui.ctx.theme.focus_ring;
+            ui.ctx.theme.focus_ring = true;
+            if ui.enabled && ui.ctx.time > opened && !ui.ctx.shows_focus(ui.make_id("sign-out")) {
+                ui.ctx.set_focus(Some(ui.make_id("update-secondary")));
+            }
+            let cancelled = updater::update_secondary(ui, cancel, "Cancel");
+            let (r, hover) = hit(ui, "sign-out", confirm, "Sign out");
+            let body = confirm.shrink(press(ui, &r) * 1.5);
+            let red = Color::hex(0xff485c);
+            {
+                let mut p = ui.painter();
+                p.shadow(body, Corner::Capsule, 15., red.fade(0.2 + 0.12 * hover));
+                p.gradient(
+                    body,
+                    Corner::Capsule,
+                    Color::hex(0xf74458).lerp(Color::hex(0xff5869), hover),
+                    Color::hex(0xcc1d3d).lerp(Color::hex(0xe82948), hover),
+                    vec2(0.12, 1.),
+                );
+                p.stroke(body, Corner::Capsule, 1., Color::white(0.22));
+            }
+            center(ui, body, "Sign out", 17., Weight::Bold, Color::WHITE);
+            ui.ctx.theme.focus_ring = rings;
+            if dismiss || cancelled {
+                Some(false)
+            } else if r.clicked() {
+                Some(true)
+            } else {
+                None
+            }
+        })
+}
+
 fn buttons(ui: &mut Ui, a: Rect, ok: &str, close: &mut bool) -> bool {
     let b = rect(a.right() - 114., a.bottom() - 39., 114., 39.);
     if pill(

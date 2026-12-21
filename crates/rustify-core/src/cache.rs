@@ -58,16 +58,24 @@ impl AudioCache {
         self.dir.join(format!("{}.fmt", Self::key(uri)))
     }
 
-    /// Returns `(format, ogg_bytes)` when a complete cached file exists.
-    pub fn get(&self, uri: &str) -> Option<(u32, Vec<u8>)> {
-        let data = fs::read(self.data_path(uri)).ok()?;
-        if data.len() < 64 {
+    /// Keep a handle to the same file even if the cache is pruned during playback.
+    pub fn open(&self, uri: &str) -> Option<(u32, fs::File)> {
+        let file = fs::File::open(self.data_path(uri)).ok()?;
+        if file.metadata().ok()?.len() < 64 {
             return None;
         }
         let format = fs::read_to_string(self.format_path(uri))
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(1);
+        Some((format, file))
+    }
+
+    pub fn get(&self, uri: &str) -> Option<(u32, Vec<u8>)> {
+        use std::io::Read;
+        let (format, mut file) = self.open(uri)?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).ok()?;
         Some((format, data))
     }
 
@@ -150,7 +158,13 @@ mod tests {
         let data = vec![7u8; 512];
         cache.put(uri, 1, &data).unwrap();
         assert_eq!(cache.get(uri).map(|(f, d)| (f, d.len())), Some((1, 512)));
+        let (_, mut reader) = cache.open(uri).unwrap();
         cache.remove(uri);
+        assert!(cache.open(uri).is_none());
+        let mut read = Vec::new();
+        std::io::Read::read_to_end(&mut reader, &mut read).unwrap();
+        assert_eq!(read, data);
+        drop(reader);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Davidonchik/rustify/releases/latest"><strong>Download latest release</strong></a>
+  <a href="#download"><strong>Download</strong></a>
   &nbsp;·&nbsp;
   <a href="https://buymeacoffee.com/Davidonchik"><strong>Buy me a coffee</strong></a>
   &nbsp;·&nbsp;
@@ -52,18 +52,108 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
   </tr>
 </table>
 
+## Download
+
+<!-- downloads:start -->
+<table>
+  <tr>
+    <td align="center" valign="top" width="30%">
+      <br>
+      <img src="docs/downloads/windows.svg" width="60" alt=""><br>
+      <strong>Windows</strong><br>
+      <sub>x64 · Portable EXE</sub><br><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/Rustify-0.1.2-windows-x86_64.exe"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for Windows"></a>
+      <br><br>
+      <a href="#windows-installation">How to install</a>
+    </td>
+    <td align="center" valign="top" width="30%">
+      <br>
+      <img src="docs/downloads/macos.svg" width="60" alt=""><br>
+      <strong>macOS</strong><br>
+      <sub>Apple silicon &amp; Intel · 12+</sub><br><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/Rustify-0.1.2-macos-universal.dmg"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for macOS (DMG)"></a>
+      <br><br>
+      <a href="MACOS.md#running-on-a-mac">First launch</a>
+    </td>
+    <td align="center" valign="top" width="40%">
+      <br>
+      <img src="docs/downloads/linux.svg" width="60" alt=""><br>
+      <strong>Linux</strong><br>
+      <sub>x86_64 · glibc 2.39+</sub><br><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/rustify_0.1.2_amd64.deb"><b>Ubuntu / Debian</b> · DEB</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/rustify-0.1.2-1.x86_64.rpm"><b>Fedora</b> · RPM</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/rustify-0.1.2-1-x86_64.pkg.tar.zst"><b>Arch / Manjaro</b> · PKG</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/Rustify-0.1.2-x86_64.AppImage"><b>Other distros</b> · AppImage</a>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <a href="https://github.com/Davidonchik/rustify/releases/tag/v0.1.2">Rustify 0.1.2</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/Rustify-0.1.2-windows-x86_64.exe">Windows portable</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/Rustify-0.1.2-macos-universal.zip">macOS ZIP</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/rustify-0.1.2-linux-x86_64.tar.gz">Linux tar.gz</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.2/SHA256SUMS.txt">SHA-256 checksums</a>
+</p>
+
+<details>
+<summary><strong>Linux terminal commands</strong> · Download and install by distribution</summary>
+
+Choose one block. The packages add Rustify to your application menu. AppImage runs from the folder where you save it.
+
+**Ubuntu 24.04+ / Debian 13+**
+
+```sh
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.2/rustify_0.1.2_amd64.deb &&
+sudo apt install ./rustify_0.1.2_amd64.deb
+```
+
+**Fedora**
+
+```sh
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.2/rustify-0.1.2-1.x86_64.rpm &&
+sudo dnf install ./rustify-0.1.2-1.x86_64.rpm
+```
+
+**Arch Linux / Manjaro**
+
+```sh
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.2/rustify-0.1.2-1-x86_64.pkg.tar.zst &&
+sudo pacman -U ./rustify-0.1.2-1-x86_64.pkg.tar.zst
+```
+
+**AppImage** · No root access required
+
+```sh
+curl -fLo Rustify.AppImage https://github.com/Davidonchik/rustify/releases/download/v0.1.2/Rustify-0.1.2-x86_64.AppImage &&
+chmod +x Rustify.AppImage &&
+./Rustify.AppImage
+```
+
+For a per-user installation, extract the Linux tar.gz and run `./install.sh` inside the extracted folder. See the [Linux guide](LINUX.md) for runtime dependencies and build instructions.
+
+</details>
+<!-- downloads:end -->
+
 ## Features
 
 - OAuth device-flow login;
 - Home with filters, search, library, playlists, albums, artists, and podcasts;
 - queue, shuffle, repeat, autoplay, and smooth track transitions;
-- Ogg Vorbis / FLAC / local files, audio cache, and streaming for long episodes;
+- Incremental playback of Ogg Vorbis, FLAC, and local files with a small audio buffer and a disk cache;
 - Basic/Pro equalizer (6/12 bands), presets, auto preamp, limiter, spectrum, and effects: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
 - Lyrics, Canvas (Windows), and Discord Rich Presence with a built-in application;
 - system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
+- Spotify DJ for eligible Premium accounts: open DJ beside the volume slider, then type a request, pick a suggestion, or let DJ choose. DJ's spoken introductions bypass the music equalizer. Use **Skip speech** to skip one introduction or **Auto-skip voice** to skip all of them;
 - [Spotify Connect receiver (beta)](#spotify-connect-beta) for playback control from your phone;
 - GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
-- Windows: `Rustify.exe` with icon and version metadata; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
+- Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
+
+## Discord Rich Presence
+
+Open the Discord desktop app and enable **Settings → Discord Rich Presence → Share listening activity** in Rustify. Rustify uses its registered Discord application (`1583970475883626640`) through [Discord's desktop RPC](https://docs.discord.com/developers/discord-social-sdk/development-guides/setting-rich-presence#rich-presence-without-authentication). No bot token or separate launcher is needed.
+
+The activity shows the title, artist, and playback progress. For public Spotify tracks and episodes, click the title or cover art to open Spotify. The **GitHub** button opens the [Rustify repository](https://github.com/Davidonchik/rustify). Discord only shows this button to other viewers. Pausing hides the timer, and stopping playback clears the activity. Discord's Activity Privacy settings control who can see it.
 
 ## Spotify Connect (beta)
 
@@ -75,23 +165,19 @@ Starting with Rustify 0.1.2, you can control desktop playback from the Spotify a
 
 Try pausing, skipping, seeking, adjusting the volume, or choosing a different track, album, or playlist. Support can vary by account and controller. Rustify uses Spotify's servers for discovery. Local network pairing and Jam are outside the scope of this beta.
 
-## Download
+## Windows installation
 
-Prebuilt binaries are attached to every [GitHub Release](https://github.com/Davidonchik/rustify/releases/latest):
+Version 0.1.2 runs directly from the downloaded `.exe`. Starting with 0.1.3, you can also install Rustify for your Windows account.
 
-| Platform | Assets |
-| --- | --- |
-| Windows x64 | `Rustify-<version>-windows-x86_64.exe` |
-| macOS universal (macOS 12+) | `Rustify-<version>-macos-universal.dmg` / `.zip` |
-| Linux x86_64 (glibc ≥ 2.39) | `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, `.tar.gz`, raw binary for auto-updates |
+Open **Setup** or choose **Settings → Install Rustify** in a portable copy. The default folder is `%LOCALAPPDATA%\Programs\Rustify`. Click the free space indicator to switch drives, or use **Browse** to choose a folder. The bar shows how much space is in use. Setup adds a Start menu shortcut and, by default, a desktop shortcut. Rustify opens automatically when installation finishes. You can delete the downloaded installer afterwards.
 
-Every release includes `SHA256SUMS.txt` with checksums for all files.
+Updates replace `Rustify.exe` in place and show a short list of changes once on Home. To remove the app, use **Settings → Apps → Installed apps** in Windows. Uninstalling keeps your local data and sign-in. Sign out first if you want to remove the saved Rustify session.
 
 ## Platforms
 
 | OS | Build / run |
 | --- | --- |
-| Windows | `cargo build --release --offline --workspace`, then run `target\release\Rustify.exe` |
+| Windows | `cargo build --release --offline --workspace`, then run `target\release\Rustify.exe`. Run `.\scripts\package-windows.ps1` to create both downloads in `dist\windows`. |
 | Linux | Build from source with `cargo build --release --workspace`; dependencies and run notes are in [LINUX.md](LINUX.md) |
 | macOS | The GitHub Actions workflow `.github/workflows/release.yml` builds universal `.app`/`.dmg`/`.zip` bundles; see [MACOS.md](MACOS.md) |
 
@@ -136,6 +222,7 @@ Tokens, keys, and `session.json` are never committed to the repository.
 - audiobooks on a free account may require Premium (PlayPlay license 403);
 - Canvas video is currently Windows-only;
 - Connect is experimental and receive-only. Queue editing, Jam, and controlling other devices from Rustify are unavailable;
+- Spotify DJ plays spoken introductions between tracks;
 - play history is not sent to the server (Recents are read-only).
 
 ## License and third-party resources

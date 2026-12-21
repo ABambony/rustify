@@ -78,6 +78,29 @@ async fn main() {
     if args.is_empty() {
         usage();
     }
+    if args[0] == "discord-test" {
+        use rustify_core::discord;
+        let details = args.get(1).map(String::as_str).unwrap_or("Rustify");
+        let state = args.get(2).map(String::as_str).unwrap_or("Test activity");
+        let secs = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2);
+        let client_id = discord::configured_client_id().expect("Discord application ID");
+        let presence = discord::spawn_with_client_id(&client_id, discord::configured_asset());
+        presence.set(discord::DiscordActivity::now(details, state));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        while !presence.connected() {
+            if std::time::Instant::now() >= until {
+                presence.clear();
+                eprintln!("Discord did not acknowledge the activity for {client_id}");
+                std::process::exit(1);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        println!("Discord accepted the activity for {client_id}");
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        presence.clear();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        return;
+    }
     if args[0] == "queries" {
         let filter = args.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
         for d in graphql::DEFS {
@@ -461,28 +484,6 @@ async fn main() {
             })();
             result
         }
-        "discord-test" => {
-            let details = args.get(1).map(String::as_str).unwrap_or("Rustify");
-            let state = args.get(2).map(String::as_str).unwrap_or("Test activity");
-            let secs: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(2);
-            let Some(client_id) = rustify_core::discord::configured_client_id() else {
-                eprintln!("discord-test: Discord application id unavailable");
-                std::process::exit(1);
-            };
-            let connected = rustify_core::discord::test_handshake(&client_id);
-            println!("discord: handshake={}", connected);
-            let presence = rustify_core::discord::spawn_with_client_id(
-                &client_id,
-                rustify_core::discord::configured_asset(),
-            );
-            presence.set(rustify_core::discord::DiscordActivity::now(details, state));
-            println!("discord: activity sent (sleeping {secs}s)");
-            std::thread::sleep(std::time::Duration::from_secs(secs));
-            presence.clear();
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            println!("discord: cleared");
-            return;
-        }
         "stream-test" => {
             let uri = args.get(1).map(String::as_str).unwrap_or_else(|| usage());
             let secs: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3);
@@ -504,7 +505,7 @@ async fn main() {
                     data.len(),
                     duration_hint
                 );
-                let player = rustify_audio::Player::play_stream(std::sync::Arc::new(data), duration_hint)
+                let player = rustify_audio::Player::play_stream(data, duration_hint)
                     .map_err(std::io::Error::other)?;
                 std::thread::sleep(std::time::Duration::from_millis(700));
                 if seek_ms > 0 {

@@ -34,8 +34,7 @@ where
             let idx = EqEffect::ALL
                 .iter()
                 .find(|e| {
-                    e.label().eq_ignore_ascii_case(v)
-                        || format!("{e:?}").eq_ignore_ascii_case(v)
+                    e.label().eq_ignore_ascii_case(v) || format!("{e:?}").eq_ignore_ascii_case(v)
                 })
                 .map_or(0, |e| e.index() as u8);
             Ok(idx)
@@ -622,8 +621,7 @@ impl Desk {
                 .show(ui)
         });
         if picked_fx {
-            self.extra.eq_effect =
-                EqEffect::ALL[fx_idx.min(EqEffect::ALL.len() - 1)].index() as u8;
+            self.extra.eq_effect = EqEffect::ALL[fx_idx.min(EqEffect::ALL.len() - 1)].index() as u8;
         }
         if w > 600. {
             let selected_fx = EqEffect::from_index(self.extra.eq_effect as usize);
@@ -644,7 +642,13 @@ impl Desk {
             };
             text(
                 ui,
-                sub(fx, 76. + combo_w + 14., 0., (w - combo_w - 106.).max(0.), 36.),
+                sub(
+                    fx,
+                    76. + combo_w + 14.,
+                    0.,
+                    (w - combo_w - 106.).max(0.),
+                    36.,
+                ),
                 hint,
                 12.5,
                 Weight::Medium,
