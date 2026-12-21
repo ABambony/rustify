@@ -620,6 +620,10 @@ impl Desk {
         }
         if !self.extra.no_connect {
             para(ui, self.connect.status());
+            para(
+                ui,
+                "Connect shares playback with Spotify. Discord’s linked Spotify integration can also show it as Spotify.",
+            );
         }
         heading(ui, "Appearance");
         if self.setting_switch(ui, "Blurred artwork", !self.extra.plain) {
@@ -705,7 +709,7 @@ impl Desk {
         );
         para(
             ui,
-            "Uses the Rustify Discord application. Visibility depends on your Discord activity privacy settings.",
+            "Uses the Rustify Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile.",
         );
         heading(ui, "Storage");
         let a = self.setting(ui, "Cache limit after restart");

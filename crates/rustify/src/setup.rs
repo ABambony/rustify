@@ -92,6 +92,7 @@ struct Setup {
     glow: Option<ImageId>,
     since: Option<f64>,
     task: Option<mpsc::Receiver<Result<(), String>>>,
+    finishing: bool,
     started: f64,
     drives: drives::Picker,
     error: String,
@@ -136,15 +137,20 @@ impl Setup {
         };
         self.task = None;
         match result {
-            Ok(()) if self.remove => ctx.host_commands.push(HostCommand::Close),
             Ok(()) => {
-                self.existing = true;
+                self.finishing = true;
+                ctx.request_repaint();
+                if self.remove {
+                    ctx.host_commands.push(HostCommand::Close);
+                    return;
+                }
                 let player = Path::new(&self.dir).join("Rustify.exe");
-                match Command::new(player).current_dir(&self.dir).spawn() {
-                    Ok(_) => ctx.host_commands.push(HostCommand::Close),
-                    Err(_) => {
-                        self.error = "Installed. Couldn’t start Rustify. Try the Start menu.".into()
-                    }
+                if Command::new(player).current_dir(&self.dir).spawn().is_err() {
+                    self.finishing = false;
+                    self.existing = true;
+                    self.error = "Installed. Couldn’t start Rustify. Try the Start menu.".into();
+                } else {
+                    ctx.host_commands.push(HostCommand::Close);
                 }
             }
             Err(error) => self.error = error,
@@ -215,7 +221,7 @@ impl Setup {
     fn panel(&mut self, ui: &mut Ui, t: f32) {
         let a = ui.available();
         let w = a.width();
-        let busy = self.task.is_some();
+        let busy = self.task.is_some() || self.finishing;
         let title = if self.remove {
             "Uninstall Rustify?"
         } else if self.existing {

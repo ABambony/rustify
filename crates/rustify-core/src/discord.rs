@@ -24,7 +24,6 @@ pub struct DiscordActivity {
     pub start_timestamp: Option<u64>,
     pub end_timestamp: Option<u64>,
     cover: Option<String>,
-    album: Option<String>,
     link: Option<String>,
 }
 
@@ -57,7 +56,7 @@ impl DiscordActivity {
         };
         let end_timestamp = start_timestamp
             .filter(|_| duration_ms > position_ms)
-            .map(|start| start.saturating_add(duration_ms.div_ceil(1000)));
+            .map(|start| start.saturating_add(duration_ms / 1000));
         let link = public_link(&track.uri);
         let cover = link
             .as_ref()
@@ -82,7 +81,6 @@ impl DiscordActivity {
             start_timestamp,
             end_timestamp,
             cover,
-            album: track.album.as_ref().map(|a| a.name.clone()),
             link,
         }
     }
@@ -209,14 +207,9 @@ fn activity_json(activity: &DiscordActivity, asset: Option<&str>) -> Value {
     }
     let logo = asset.filter(|s| !s.is_empty()).unwrap_or(RUSTIFY_LOGO);
     let mut assets = if let Some(cover) = &activity.cover {
-        let album = activity
-            .album
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&activity.details);
-        json!({ "large_image": cover, "large_text": truncate_field(album, 128) })
+        json!({ "large_image": cover })
     } else {
-        json!({ "large_image": logo, "large_text": "Rustify" })
+        json!({ "large_image": logo })
     };
     if let Some(url) = &activity.link {
         obj.insert("details_url".into(), json!(url));
@@ -857,6 +850,10 @@ mod tests {
                     ..Default::default()
                 }],
             },
+            album: Some(crate::catalog::AlbumRef {
+                uri: "spotify:album:0123456789abcdefghijkL".into(),
+                name: "Test album".into(),
+            }),
             ..Default::default()
         };
         let activity = DiscordActivity::for_track(&track, 25_000, 180_000, false);
@@ -866,6 +863,7 @@ mod tests {
             "https://i.scdn.co/image/abc123"
         );
         assert!(json["assets"].get("small_image").is_none());
+        assert!(json["assets"].get("large_text").is_none());
         assert_eq!(
             json["buttons"],
             json!([{"label": "GitHub", "url": "https://github.com/Davidonchik/rustify"}])
@@ -879,6 +877,8 @@ mod tests {
             activity.end_timestamp.unwrap() - activity.start_timestamp.unwrap(),
             180
         );
+        let long_tail = DiscordActivity::for_track(&track, 25_000, 180_900, false);
+        assert_eq!(long_tail.end_timestamp.unwrap() - long_tail.start_timestamp.unwrap(), 180);
         let paused = activity_json(
             &DiscordActivity::for_track(&track, 25_000, 180_000, true),
             None,
