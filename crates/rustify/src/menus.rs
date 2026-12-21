@@ -727,7 +727,10 @@ impl Desk {
             return;
         };
         let mut entries = self.options(&m, ctx);
-        if ctx.input.secondary_clicked && ctx.time > self.v.menu_time {
+        if ctx.input.secondary_clicked
+            && ctx.time > self.v.menu_time
+            && self.v.menu_exit.is_none()
+        {
             let pointer = ctx.input.pointer.unwrap_or(self.v.menu_pos);
             let target = self
                 .v
@@ -749,11 +752,11 @@ impl Desk {
             let inside = area.contains(pointer) || sub_rect.is_some_and(|r| r.contains(pointer));
             if let Some(target_menu) = target {
                 if target_menu.same_target(&m) {
-                    self.v.submenu = None;
-                    self.dismiss_menu(ctx, m, false);
-                    return;
-                }
-                if !inside {
+                    self.dismiss_menu(ctx, m.clone(), false);
+                    if self.v.menu_exit.is_none() {
+                        return;
+                    }
+                } else if !inside {
                     self.v.menu = Some(target_menu.clone());
                     self.v.menu_exit = None;
                     self.v.menu_time = ctx.time;
@@ -765,14 +768,16 @@ impl Desk {
                     m = target_menu;
                     entries = self.options(&m, ctx);
                 } else {
-                    self.v.submenu = None;
-                    self.dismiss_menu(ctx, m, false);
-                    return;
+                    self.dismiss_menu(ctx, m.clone(), false);
+                    if self.v.menu_exit.is_none() {
+                        return;
+                    }
                 }
             } else {
-                self.v.submenu = None;
-                self.dismiss_menu(ctx, m, false);
-                return;
+                self.dismiss_menu(ctx, m.clone(), false);
+                if self.v.menu_exit.is_none() {
+                    return;
+                }
             }
         }
         let closing = self.v.menu_exit.is_some();
@@ -808,7 +813,7 @@ impl Desk {
             }
             return;
         }
-        if escape && self.v.submenu.is_some() {
+        if !closing && escape && self.v.submenu.is_some() {
             self.v.submenu = None;
             self.v.submenu_time = ctx.time;
             escape = false;
