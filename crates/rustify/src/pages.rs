@@ -1,6 +1,7 @@
 use super::*;
 use changes::Change;
 use menus::Menu;
+use rust_glass::widgets::scroll::{restore_scroll_offset, scroll_offset, scroll_position};
 const SEARCH_FILTERS: &[&str] = &[
     "All",
     "Tracks",
@@ -49,7 +50,57 @@ impl Desk {
                 x += w + gap;
             }
         }
-        ui.space(2.);
+    }
+    /// The page of `route` in its scroll area. Search keeps its filters above
+    /// the area, and every filter scrolls on its own. Returns how far the
+    /// page is scrolled.
+    pub fn page_view(&mut self, ui: &mut Ui, route: &Route, p: Option<&Page>, area: Rect) -> f32 {
+        let search = matches!(route, Route::Search(q) if !q.is_empty());
+        let filter = if search { self.v.search_filter } else { 0 };
+        let key = (route.clone(), filter);
+        let mut position = 0.;
+        ui.in_rect(&key, area, |ui| {
+            let mut top = 26.;
+            if search {
+                ui.spacing = 8.;
+                ui.space(top - ui.spacing);
+                self.search_filters(ui);
+                top = 6.;
+                if let Some(place) = self.v.search_scroll.get_mut(&key).filter(|_| p.is_some()) {
+                    if place.resized(area.width()) || scroll_offset(ui, "page").y == 0. {
+                        restore_scroll_offset(ui, "page", vec2(0., place.y));
+                    }
+                }
+                self.v.search_list = None;
+            }
+            let view_top = ui.next_pos().y;
+            ScrollArea::new()
+                .id("page")
+                .height(ui.available_height())
+                .fade(14., 36.)
+                .insets(top, 40.)
+                .show(ui, |ui| {
+                    ui.spacing = 10.;
+                    self.page(ui, route, p)
+                });
+            position = scroll_position(ui, "page").y;
+            if search && p.is_some() && !self.v.rendering_old {
+                let y = scroll_offset(ui, "page").y;
+                if y > 0.5 {
+                    let list = self.v.search_list.map(|(k, top)| (k, top - view_top + position));
+                    let place = self.v.search_scroll.entry(key.clone()).or_default();
+                    place.scrolled(y);
+                    if place.laid_out(list, area.width()) {
+                        // Something above the list changed its height.
+                        restore_scroll_offset(ui, "page", vec2(0., place.y));
+                        ui.ctx.request_repaint();
+                    }
+                } else {
+                    self.v.search_scroll.remove(&key);
+                }
+            }
+        });
+        position
     }
     pub fn page(&mut self, ui: &mut Ui, route: &Route, p: Option<&Page>) {
         if *route == Route::Settings {
@@ -114,7 +165,6 @@ impl Desk {
                 }
             }
             Page::Search(s, _spoken) => {
-                self.search_filters(ui);
                 let filter = self.v.search_filter.min(SEARCH_FILTERS.len() - 1);
                 let mut any = false;
                 match filter {
@@ -153,7 +203,9 @@ impl Desk {
                         }
                         if s.tracks.len() > 5 {
                             heading(ui, "All songs");
-                            self.tracks(ui, "Search", "", &s.tracks, None, None)
+                            self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
+                            self.tracks(ui, "Search", "", &s.tracks, None, None);
+                            self.search_more(ui, route, s, SearchGroup::Tracks)
                         }
                     }
                     1 => {
@@ -166,38 +218,41 @@ impl Desk {
                             )
                         } else {
                             any = true;
-                            heading(ui, &format!("Tracks  ·  {}", s.tracks.len()));
-                            self.tracks(ui, "Search", "", &s.tracks, None, None)
+                            heading(ui, "Tracks");
+                            self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
+                            self.tracks(ui, "Search", "", &s.tracks, None, None);
+                            self.search_more(ui, route, s, SearchGroup::Tracks)
                         }
-                    }
-                    2 => {
-                        any = !s.albums.is_empty();
-                        self.shelf(ui, &format!("Albums  ·  {}", s.albums.len()), &s.albums, 1)
-                    }
-                    3 => {
-                        any = !s.playlists.is_empty();
-                        self.shelf(ui, "Playlists", &s.playlists, 2)
-                    }
-                    4 => {
-                        any = !s.profiles.is_empty();
-                        self.shelf(ui, "Profiles", &s.profiles, 3)
-                    }
-                    5 => {
-                        any = !s.artists.is_empty();
-                        self.shelf(ui, "Artists", &s.artists, 4)
                     }
                     6 => {
                         any = !s.podcasts.is_empty() || !s.episodes.is_empty();
-                        self.shelf(ui, "Podcasts & shows", &s.podcasts, 5);
-                        self.shelf(ui, "Episodes", &s.episodes, 6)
-                    }
-                    7 => {
-                        any = !s.audiobooks.is_empty();
-                        self.shelf(ui, "Audiobooks", &s.audiobooks, 7)
+                        if s.episodes.is_empty() {
+                            self.grid(ui, "Podcasts & shows", &s.podcasts);
+                            self.search_more(ui, route, s, SearchGroup::Podcasts)
+                        } else {
+                            // Only one list can be endless, so shows stay on a shelf.
+                            self.shelf(ui, "Podcasts & shows", &s.podcasts, 5);
+                            let id = ui.make_id(("shelf", 5usize));
+                            let at = self.v.shelves.get(&id).copied().unwrap_or(0);
+                            if at > 0 && at + 20 >= s.podcasts.len() {
+                                self.load_more(route, s, SearchGroup::Podcasts)
+                            }
+                            self.grid(ui, "Episodes", &s.episodes);
+                            self.search_more(ui, route, s, SearchGroup::Episodes)
+                        }
                     }
                     _ => {
-                        any = !s.authors.is_empty();
-                        self.shelf(ui, "Authors", &s.authors, 8)
+                        let (label, cards, group) = match filter {
+                            2 => ("Albums", &s.albums, SearchGroup::Albums),
+                            3 => ("Playlists", &s.playlists, SearchGroup::Playlists),
+                            4 => ("Profiles", &s.profiles, SearchGroup::Profiles),
+                            5 => ("Artists", &s.artists, SearchGroup::Artists),
+                            7 => ("Audiobooks", &s.audiobooks, SearchGroup::Audiobooks),
+                            _ => ("Authors", &s.authors, SearchGroup::Authors),
+                        };
+                        any = !cards.is_empty();
+                        self.grid(ui, label, cards);
+                        self.search_more(ui, route, s, group)
                     }
                 }
                 if !any && filter != 0 {
@@ -1514,9 +1569,7 @@ impl Desk {
             return;
         }
         let header = row(ui, 41.);
-        let count = (header.width() / 166.).floor().clamp(3., 10.) as usize;
-        let gap = 18.;
-        let w = (header.width() + gap) / count as f32 - gap;
+        let (count, gap, w) = card_columns(header.width());
         let a = row(ui, w + 59.);
         if !header.union(a).intersects(&ui.clip) {
             return;
@@ -1573,55 +1626,120 @@ impl Desk {
             if !b.intersects(&a.shrink(1.)) {
                 continue;
             }
-            let menu = self.card_target(c);
-            self.v.right_targets.push((b, menu));
-            let (r, _) = hit(ui, (id, "card", i), b, &c.title);
-            let h = card_hover(ui, &r);
-            let d = press(ui, &r);
-            let opacity = ui.opacity;
-            let reveal = self.reveal(ui, b);
-            let cover = sub(b, 0., -4. * h, w, w).shrink(d * 2. + (1. - reveal) * w * 0.044);
-            let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
-                Icon::Heart
-            } else {
-                Icon::Music
-            };
-            self.cover(ui, cover, &c.art, c.round, fallback);
-            text(
-                ui,
-                sub(b, 1., w + 9., w - 3., 23.),
-                &c.title,
-                15.5,
-                Weight::Semibold,
-                WHITE,
-            );
-            let subtitle = if c.subtitle.is_empty() {
-                format!("{:?}", c.kind)
-            } else {
-                strip_html(&c.subtitle)
-            };
-            text(
-                ui,
-                sub(b, 1., w + 32., w - 3., 20.),
-                &subtitle,
-                13.5,
-                Weight::Medium,
-                MUTED,
-            );
-            if self.card_play(ui, r.id, sub(b, w - 55., w - 57., 42., 42.), c, h) {
-                self.choose(ui.ctx, c, true)
-            }
-            ui.opacity = opacity;
-            if r.clicked()
-                && !self.morph_card(ui.ctx, c, cover, fallback)
-            {
-                self.choose(ui.ctx, c, false)
-            }
-            if r.secondary_clicked {
-                self.card_menu(ui.ctx, c)
-            }
+            self.tile(ui, id.with(("card", i)), b, w, c)
         }
         ui.clip = clip
+    }
+    /// Cards in rows that fill the width. Only the visible rows are drawn, so
+    /// the length of the list does not matter.
+    fn grid(&mut self, ui: &mut Ui, label: &str, cards: &[Card]) {
+        if cards.is_empty() {
+            return;
+        }
+        let header = row(ui, 41.);
+        text(ui, header, label, 23., Weight::Bold, WHITE);
+        let id = ui.make_id(("grid", label));
+        let (count, gap, w) = card_columns(header.width());
+        let stride = w + 59. + gap;
+        let rows = cards.len().div_ceil(count);
+        let area = row(ui, rows as f32 * stride - gap);
+        self.v.search_list = Some((ListKind::Cards, area.top()));
+        // Covers cast a shadow past their row.
+        let first = ((ui.clip.top() - 30. - area.top()) / stride).floor().max(0.) as usize;
+        let last = ((ui.clip.bottom() + 30. - area.top()) / stride).ceil().max(0.) as usize;
+        for n in first..last.min(rows) {
+            for (i, c) in cards.iter().enumerate().skip(n * count).take(count) {
+                let x = (i - n * count) as f32 * (w + gap);
+                let b = sub(area, x, n as f32 * stride, w, w + 59.);
+                self.tile(ui, id.with(i), b, w, c)
+            }
+        }
+    }
+    /// The end of an endless list: loads the next page before the reader gets
+    /// here, and shows progress or a way to try again.
+    fn search_more(&mut self, ui: &mut Ui, route: &Route, s: &SearchData, group: SearchGroup) {
+        if !s.next.contains_key(&group) {
+            return;
+        }
+        let a = row(ui, 64.);
+        let key = (route.clone(), group);
+        if let Some(e) = self.v.search_errors.get(&key).copied() {
+            text(ui, sub(a, 0., 12., a.width() - 140., 40.), e, 14., Weight::Medium, MUTED);
+            let b = sub(a, a.width() - 122., 13., 122., 38.);
+            if pill(ui, ("search-retry", group), b, "Try again", Some(Icon::Repeat), false) {
+                self.v.search_errors.remove(&key);
+                self.load_more(route, s, group)
+            }
+            return;
+        }
+        if a.top() - ui.clip.bottom() < ui.clip.height() * 2. {
+            self.load_more(route, s, group)
+        }
+        if a.intersects(&ui.clip) {
+            spinner(ui, a.center(), 0.8)
+        }
+    }
+    fn load_more(&mut self, route: &Route, s: &SearchData, group: SearchGroup) {
+        let (Route::Search(q), Some(&offset)) = (route, s.next.get(&group)) else {
+            return;
+        };
+        let key = (route.clone(), group);
+        if self.v.rendering_old
+            || self.v.search_errors.contains_key(&key)
+            || !self.v.search_loading.insert(key)
+        {
+            return;
+        }
+        self.jobs.search_more(route.clone(), q.clone(), group, offset)
+    }
+    fn tile(&mut self, ui: &mut Ui, id: Id, b: Rect, w: f32, c: &Card) {
+        let menu = self.card_target(c);
+        self.v.right_targets.push((b, menu));
+        let (r, _) = hit(ui, id, b, &c.title);
+        let h = card_hover(ui, &r);
+        let d = press(ui, &r);
+        let opacity = ui.opacity;
+        let reveal = self.reveal(ui, b);
+        let cover = sub(b, 0., -4. * h, w, w).shrink(d * 2. + (1. - reveal) * w * 0.044);
+        let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
+            Icon::Heart
+        } else {
+            Icon::Music
+        };
+        self.cover(ui, cover, &c.art, c.round, fallback);
+        text(
+            ui,
+            sub(b, 1., w + 9., w - 3., 23.),
+            &c.title,
+            15.5,
+            Weight::Semibold,
+            WHITE,
+        );
+        let subtitle = if c.subtitle.is_empty() {
+            format!("{:?}", c.kind)
+        } else {
+            strip_html(&c.subtitle)
+        };
+        text(
+            ui,
+            sub(b, 1., w + 32., w - 3., 20.),
+            &subtitle,
+            13.5,
+            Weight::Medium,
+            MUTED,
+        );
+        if self.card_play(ui, r.id, sub(b, w - 55., w - 57., 42., 42.), c, h) {
+            self.choose(ui.ctx, c, true)
+        }
+        ui.opacity = opacity;
+        if r.clicked()
+            && !self.morph_card(ui.ctx, c, cover, fallback)
+        {
+            self.choose(ui.ctx, c, false)
+        }
+        if r.secondary_clicked {
+            self.card_menu(ui.ctx, c)
+        }
     }
 }
 fn card_hover(ui: &mut Ui, r: &Response) -> f32 {

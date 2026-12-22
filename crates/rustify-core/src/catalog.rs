@@ -3,6 +3,7 @@
 use crate::proto::{first_bytes, first_varint, parse_fields, Field};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ImageSource {
@@ -134,6 +135,66 @@ pub enum TopResult {
     Track(Track),
 }
 
+/// A kind of search result that loads page by page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SearchGroup {
+    Tracks,
+    Albums,
+    Artists,
+    Playlists,
+    Profiles,
+    Podcasts,
+    Audiobooks,
+    Episodes,
+    Authors,
+}
+
+impl SearchGroup {
+    pub const ALL: [Self; 9] = [
+        Self::Tracks,
+        Self::Albums,
+        Self::Artists,
+        Self::Playlists,
+        Self::Profiles,
+        Self::Podcasts,
+        Self::Audiobooks,
+        Self::Episodes,
+        Self::Authors,
+    ];
+    /// Results asked for per page.
+    pub const PAGE: u64 = 50;
+    /// Spotify serves no results past this offset.
+    const END: u64 = 1000;
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Tracks => "searchTracks",
+            Self::Albums => "searchAlbums",
+            Self::Artists => "searchArtists",
+            Self::Playlists => "searchPlaylists",
+            Self::Profiles => "searchUsers",
+            Self::Podcasts => "searchPodcasts",
+            Self::Audiobooks => "searchAudiobooks",
+            Self::Episodes => "searchFullEpisodes",
+            Self::Authors => "searchAuthors",
+        }
+    }
+    /// Name of the group in the `searchV2` object of a response.
+    fn field(self) -> &'static str {
+        match self {
+            Self::Tracks => "tracksV2",
+            Self::Albums => "albumsV2",
+            Self::Artists => "artists",
+            Self::Playlists => "playlists",
+            Self::Profiles => "users",
+            Self::Podcasts => "podcasts",
+            Self::Audiobooks => "audiobooks",
+            Self::Episodes => "episodes",
+            Self::Authors => "authors",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SearchData {
     pub query: String,
@@ -147,6 +208,42 @@ pub struct SearchData {
     pub audiobooks: Vec<Card>,
     pub episodes: Vec<Card>,
     pub authors: Vec<Card>,
+    /// Offset of the next page of each group that has more results.
+    pub next: HashMap<SearchGroup, u64>,
+}
+
+impl SearchData {
+    fn cards_mut(&mut self, group: SearchGroup) -> Option<&mut Vec<Card>> {
+        Some(match group {
+            SearchGroup::Tracks => return None,
+            SearchGroup::Albums => &mut self.albums,
+            SearchGroup::Artists => &mut self.artists,
+            SearchGroup::Playlists => &mut self.playlists,
+            SearchGroup::Profiles => &mut self.profiles,
+            SearchGroup::Podcasts => &mut self.podcasts,
+            SearchGroup::Audiobooks => &mut self.audiobooks,
+            SearchGroup::Episodes => &mut self.episodes,
+            SearchGroup::Authors => &mut self.authors,
+        })
+    }
+
+    /// Appends a page of `group`, without the results that are already here:
+    /// the ranking can shift between two requests.
+    pub fn extend(&mut self, group: SearchGroup, mut page: SearchData) {
+        match page.next.get(&group) {
+            Some(&offset) => self.next.insert(group, offset),
+            None => self.next.remove(&group),
+        };
+        if group == SearchGroup::Tracks {
+            let mut seen: HashSet<String> = self.tracks.iter().map(|t| t.uri.clone()).collect();
+            page.tracks.retain(|t| seen.insert(t.uri.clone()));
+            self.tracks.append(&mut page.tracks);
+        } else if let (Some(cards), Some(more)) = (self.cards_mut(group), page.cards_mut(group)) {
+            let mut seen: HashSet<String> = cards.iter().map(|c| c.uri.clone()).collect();
+            more.retain(|c| seen.insert(c.uri.clone()));
+            cards.append(more);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1183,6 +1280,23 @@ pub fn parse_search(v: &Value, query: &str) -> SearchData {
         query: query.to_string(),
         ..Default::default()
     };
+    for group in SearchGroup::ALL {
+        let Some(g) = sv.get(group.field()) else {
+            continue;
+        };
+        let next = if let Some(paging) = g.get("pagingInfo") {
+            paging.get("nextOffset").and_then(Value::as_u64)
+        } else {
+            // The combined search has no paging. It also ranks a little
+            // differently, so read the group from its start to miss nothing.
+            let loaded = g.get("items").and_then(Value::as_array).map_or(0, Vec::len) as u64;
+            let total = g.get("totalCount").and_then(Value::as_u64).unwrap_or(0);
+            (loaded > 0 && total > loaded).then_some(0)
+        };
+        if let Some(next) = next {
+            out.next.insert(group, next);
+        }
+    }
     if let Some(items) = sv
         .pointer("/topResultsV2/itemsV2")
         .and_then(|i| i.as_array())
@@ -1842,6 +1956,25 @@ pub async fn load_browse(pf: &Pathfinder) -> Result<Vec<BrowseCard>, SpotifyErro
 
 pub async fn load_search(pf: &Pathfinder, query: &str) -> Result<SearchData, SpotifyError> {
     Ok(load_search_with_shows(pf, query).await?.0)
+}
+
+/// Loads one page of a result group. `next` of the returned data has the offset
+/// of the page after it, or nothing at the end.
+pub async fn load_search_page(
+    pf: &Pathfinder,
+    query: &str,
+    group: SearchGroup,
+    offset: u64,
+) -> Result<SearchData, SpotifyError> {
+    let limit = SearchGroup::PAGE.min(SearchGroup::END.saturating_sub(offset));
+    if limit == 0 {
+        return Ok(SearchData::default());
+    }
+    let v = pf.search_group(group.operation(), query, offset, limit).await?;
+    let mut data = parse_search(&v, query);
+    data.next
+        .retain(|g, next| *g == group && *next > offset && *next < SearchGroup::END);
+    Ok(data)
 }
 
 /// Keep the music-only SearchData API stable while sharing one desktop request.
@@ -3526,6 +3659,37 @@ mod tests {
         assert_eq!(lib.items[3].subtitle, "A1");
         assert_eq!(lib.items[4].kind, LibraryKind::Folder);
         assert_eq!(lib.items[4].count, Some(2));
+    }
+
+    #[test]
+    fn search_pages_append_without_duplicates() {
+        let playlist = |id: &str| {
+            json!({"data": {"__typename": "Playlist", "uri": format!("spotify:playlist:{id}"), "name": id}})
+        };
+        let first = json!({"data": {"searchV2": {
+            "playlists": {"totalCount": 5, "items": [playlist("a"), playlist("b")]},
+            "users": {"totalCount": 0, "items": []}
+        }}});
+        let mut s = parse_search(&first, "q");
+        assert_eq!(s.playlists.len(), 2);
+        assert_eq!(s.next.get(&SearchGroup::Playlists), Some(&0));
+        assert_eq!(s.next.get(&SearchGroup::Profiles), None);
+
+        let page = |ids: &[&str], next: Value| {
+            let items: Vec<Value> = ids.iter().map(|id| playlist(id)).collect();
+            parse_search(
+                &json!({"data": {"searchV2": {"playlists": {
+                    "totalCount": 5, "items": items, "pagingInfo": {"nextOffset": next}
+                }}}}),
+                "q",
+            )
+        };
+        s.extend(SearchGroup::Playlists, page(&["b", "a", "c"], json!(3)));
+        assert_eq!(s.next.get(&SearchGroup::Playlists), Some(&3));
+        s.extend(SearchGroup::Playlists, page(&["c", "d"], Value::Null));
+        let titles: Vec<&str> = s.playlists.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["a", "b", "c", "d"]);
+        assert!(s.next.is_empty());
     }
 
     #[test]

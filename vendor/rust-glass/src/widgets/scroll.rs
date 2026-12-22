@@ -46,6 +46,8 @@ struct State {
     bar: Spring,
     last_move: f64,
     view_height: f32,
+    /// The offset was set for a layout that is yet to be measured.
+    restored: bool,
 }
 
 impl Default for ScrollArea {
@@ -204,7 +206,11 @@ impl ScrollArea {
             axis.content = height;
             s.view_height = h;
         }
-        let max = [0, 1].map(|a| (s.axes[a].content - size[a]).max(0.0));
+        let restored = std::mem::take(&mut s.restored);
+        let max = [0, 1].map(|a| {
+            let max = (s.axes[a].content - size[a]).max(0.0);
+            if restored { max.max(s.axes[a].target) } else { max }
+        });
         let wheel = ui.ctx.scroll_area_axes(id, view.intersect(ui.clip), ui.layer, self.x, self.y);
         let wheel = [wheel.x, wheel.y];
         let limit = if ui.ctx.theme.reduce_motion { 0.5 } else { 46.0 };
@@ -399,6 +405,17 @@ pub fn set_scroll_offset(ui: &mut Ui, id: &'static str, offset: Vec2) {
     ui.ctx.set(id, s);
 }
 
+/// Jump the area `id` inside `ui` to `offset`, which may lie past the end of
+/// the content as it was last laid out. Use it before the first layout, or
+/// when the content is about to change its length.
+pub fn restore_scroll_offset(ui: &mut Ui, id: &'static str, offset: Vec2) {
+    set_scroll_offset(ui, id, offset);
+    let id = ui.make_id(id);
+    let mut s: State = ui.ctx.get(id);
+    s.restored = true;
+    ui.ctx.set(id, s);
+}
+
 /// Move to an offset using the same spring as wheel scrolling.
 pub fn scroll_to(ui: &mut Ui, id: &'static str, offset: Vec2) {
     if ui.ctx.theme.reduce_motion {
@@ -433,6 +450,29 @@ mod tests {
                 });
             });
             ctx.end_frame();
+        }
+    }
+
+    #[test]
+    fn a_restored_offset_is_kept_for_content_of_a_new_length() {
+        let mut ctx = Context::new();
+        let (mut top, mut offset) = (0.0, 0.0);
+        for t in 0..8 {
+            // The first layout, and a later one that gets longer.
+            let (wanted, length) = if t < 4 { (500.0, 1000.0) } else { (1500.0, 2000.0) };
+            ctx.begin_frame(vec2(400.0, 300.0), 1.0, t as f64 / 60.0, &[]);
+            region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 300.0), |ui| {
+                if t % 4 == 0 {
+                    restore_scroll_offset(ui, "scroll", vec2(0.0, wanted));
+                }
+                ScrollArea::new().show(ui, |ui| {
+                    top = ui.next_pos().y;
+                    ui.space(length);
+                });
+                offset = scroll_offset(ui, "scroll").y;
+            });
+            ctx.end_frame();
+            assert_eq!((top, offset), (-wanted, wanted), "frame {t}");
         }
     }
 

@@ -8,6 +8,7 @@ pub enum Event {
     Account(String, String),
     Saved(String, u64, bool),
     Page(Route, u64, Result<Arc<Page>, &'static str>),
+    SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
     Art(String, Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>),
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
@@ -66,6 +67,20 @@ impl Jobs {
                 .map_err(|_| "Request timed out. Try again.")
                 .and_then(|x| x.map(Arc::new).map_err(|e| friendly(&e.to_string())));
             j.send(Event::Page(r, id, data));
+        });
+    }
+    pub fn search_more(&self, r: Route, query: String, group: SearchGroup, offset: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let data = tokio::time::timeout(
+                Duration::from_secs(40),
+                load_search_page(&pf, &query, group, offset),
+            )
+            .await
+            .map_err(|_| "Request timed out. Try again.")
+            .and_then(|x| x.map_err(|e| friendly(&e.to_string())));
+            j.send(Event::SearchMore(r, group, offset, data));
         });
     }
     pub(crate) async fn fetch(&self, r: &Route) -> Result<Page, SpotifyError> {

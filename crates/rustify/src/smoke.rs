@@ -587,3 +587,103 @@ async fn live_catalog() {
     println!("{} frames", frames.len());
     assert!(frames.len() > 5 && frames[0] != frames[5]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses a signed-in session and a GPU to scroll through search results"]
+async fn live_search_scroll() {
+    let mut host = Headless::new(1400, 900, 1.).unwrap();
+    host.ctx.theme.dark = true;
+    host.ctx.theme.glass_tint = 0.22;
+    host.ctx.theme.thick.blur = 32.;
+    let mut desk = Desk::new(AuthSession::from_default().await.ok().expect("session"));
+    desk.v.restore = None;
+    desk.news = None;
+    let route = Route::Search("hello world".into());
+    desk.go(route.clone());
+    desk.v.search_filter = 3;
+    let mut app = Demo(desk, glow(&mut host.ctx));
+    let save = |h: &Headless, name: &str| {
+        if let Some(dir) = std::env::var_os("RUSTIFY_SETUP_SHOTS") {
+            image::RgbaImage::from_raw(1400, 900, h.pixels())
+                .unwrap().save(PathBuf::from(dir).join(name)).unwrap();
+        }
+    };
+    let cards = |app: &Demo| match app.0.pages.get(&route).map(AsRef::as_ref) {
+        Some(Page::Search(s, _)) => s.playlists.iter().map(|c| c.uri.clone()).collect(),
+        _ => Vec::new(),
+    };
+    let more = |app: &Demo| {
+        matches!(app.0.pages.get(&route).map(AsRef::as_ref),
+            Some(Page::Search(s, _)) if s.next.contains_key(&SearchGroup::Playlists))
+    };
+    let offset = |app: &Demo| {
+        let key = (route.clone(), app.0.v.search_filter);
+        app.0.v.search_scroll.get(&key).map_or(0., |p| p.y)
+    };
+    host.step(&mut app, 0.02, &[E::Focus(true), E::PointerMoved(vec2(800., 600.))]);
+    let start = Instant::now();
+    while cards(&app).len() <= 30 {
+        host.step(&mut app, 0.03, &[]);
+        assert!(start.elapsed().as_secs() < 30, "no second page");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    host.settle(&mut app, 1.);
+    save(&host, "search-top.png");
+
+    // Frame cost near the start and far down the list.
+    let mut cost = Vec::new();
+    let mut frames = Vec::new();
+    while cards(&app).len() < 400 && more(&app) {
+        host.step(&mut app, 1. / 60., &[E::Scroll(vec2(0., -60.))]);
+        frames.push(host.info.last.ui_ms);
+        if frames.len() == 60 {
+            frames.sort_by(f32::total_cmp);
+            cost.push((cards(&app).len(), frames[30], frames[57]));
+            frames.clear();
+        }
+        assert!(start.elapsed().as_secs() < 60, "stuck at {} results", cards(&app).len());
+        tokio::time::sleep(Duration::from_millis(4)).await;
+    }
+    for (n, mid, high) in &cost {
+        println!("{n} results: ui {mid:.2} ms median, {high:.2} ms p95");
+    }
+    host.settle(&mut app, 1.5);
+    save(&host, "search-deep.png");
+    let (all, y) = (cards(&app), offset(&app));
+    assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len(), "duplicates");
+    assert!(y > 2000., "{y}");
+
+    // Folding the sidebar fits more cards in a row. The same ones stay in view.
+    let item = |app: &Demo| app.0.v.search_scroll[&(route.clone(), 3)].item;
+    let first = item(&app);
+    app.0.extra.compact = true;
+    host.settle(&mut app, 1.);
+    save(&host, "search-folded.png");
+    assert!(offset(&app) < y - 500. && item(&app) == first);
+    app.0.extra.compact = false;
+    host.settle(&mut app, 1.);
+    assert!((offset(&app) - y).abs() < 1. && item(&app) == first);
+    // Another filter starts at its own top, and this one stays where it was.
+    app.0.v.search_filter = 2;
+    host.settle(&mut app, 0.5);
+    save(&host, "search-albums.png");
+    assert_eq!(offset(&app), 0.);
+    app.0.v.search_filter = 3;
+    host.settle(&mut app, 0.5);
+    assert!((offset(&app) - y).abs() < 1., "{} {y}", offset(&app));
+
+    // Opening a result and going back keeps the results and the position, even
+    // after the scroll area itself is forgotten.
+    app.0.go(Route::item(&all[0]));
+    host.settle(&mut app, 1.);
+    host.ctx.set_retention(Duration::ZERO);
+    for _ in 0..1900 {
+        host.step(&mut app, 1., &[]);
+    }
+    app.0.history_back();
+    host.settle(&mut app, 1.);
+    save(&host, "search-back.png");
+    assert!(app.0.route == route);
+    assert!(cards(&app).starts_with(&all));
+    assert!((offset(&app) - y).abs() < 1., "{} {y}", offset(&app));
+}

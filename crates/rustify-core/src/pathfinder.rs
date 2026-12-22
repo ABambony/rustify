@@ -110,6 +110,36 @@ impl Pathfinder {
         .await
     }
 
+    /// `[verified]` one page of a single result group, e.g. `searchPlaylists`.
+    /// The server rejects `offset + limit` above 1000.
+    pub async fn search_group(
+        &self,
+        operation: &str,
+        search_term: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Value, SpotifyError> {
+        let v = self
+            .persisted(
+                operation,
+                json!({
+                    "searchTerm": search_term,
+                    "offset": offset,
+                    "limit": limit,
+                    "numberOfTopResults": 5,
+                    "includeAudiobooks": true,
+                    "includeArtistHasConcertsField": false,
+                    "includePreReleases": true,
+                    "includeAlbumPreReleases": false,
+                    "includeAuthors": true,
+                    "includeEpisodeContentRatingsV2": false
+                }),
+            )
+            .await?;
+        ensure_no_errors(&v)?;
+        Ok(v)
+    }
+
     /// `[verified]` getAlbum query.
     pub async fn get_album(&self, uri: &str) -> Result<Value, SpotifyError> {
         self.persisted(

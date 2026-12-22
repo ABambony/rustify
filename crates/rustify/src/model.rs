@@ -392,6 +392,13 @@ pub struct View {
     pub history_loading: bool,
     pub history_at: f64,
     pub search_filter: usize,
+    /// Scroll position of each search page and filter. The state of a scroll
+    /// area is forgotten when it is not drawn for a while.
+    pub search_scroll: HashMap<(Route, usize), Place>,
+    /// Where the endless list of the search page drawn last starts on screen.
+    pub search_list: Option<(ListKind, f32)>,
+    pub search_loading: HashSet<(Route, SearchGroup)>,
+    pub search_errors: HashMap<(Route, SearchGroup), &'static str>,
     pub transition: Transition,
     pub transition_at: f64,
     pub next_transition: Option<Transition>,
@@ -421,6 +428,85 @@ pub struct View {
     pub connect_active: Option<connect::DeviceView>,
     pub connect_prev_active: Option<connect::DeviceView>,
     pub connect_switch_at: f64,
+}
+/// An endless list on the search page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ListKind {
+    Tracks,
+    Cards,
+}
+impl ListKind {
+    /// Items in a row and the height of a row, in a list this wide.
+    pub fn rows(self, width: f32) -> (usize, f32) {
+        match self {
+            Self::Tracks => (1, 60.),
+            Self::Cards => {
+                let (count, gap, w) = card_columns(width);
+                (count, w + 59. + gap)
+            }
+        }
+    }
+}
+/// Number of cards in a row of this width, the gap and the width of a card.
+pub fn card_columns(width: f32) -> (usize, f32, f32) {
+    let count = (width / 166.).floor().clamp(3., 10.) as usize;
+    let gap = 18.;
+    (count, gap, (width + gap) / count as f32 - gap)
+}
+/// A scroll position that stays at the same item when the width changes, and
+/// with it the number of cards in a row.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Place {
+    pub y: f32,
+    /// The list, and where it starts in the content.
+    list: Option<(ListKind, f32)>,
+    width: f32,
+    /// The item at the top, and how much of its row is scrolled away. There is
+    /// none while the page is above the list.
+    pub item: Option<usize>,
+    part: f32,
+}
+impl Place {
+    /// Takes over a position the reader scrolled to. The item stays the same
+    /// if the position did, so going through several widths adds up to nothing.
+    pub fn scrolled(&mut self, y: f32) {
+        if (y - self.y).abs() <= 0.5 {
+            return;
+        }
+        self.y = y;
+        self.item = None;
+        if let Some((kind, top)) = self.list.filter(|(_, top)| y > *top) {
+            let (count, height) = kind.rows(self.width);
+            let row = ((y - top) / height).round();
+            self.item = Some(row as usize * count);
+            self.part = (y - top) / height - row;
+        }
+    }
+    /// Notes the layout of this frame. Returns `true` if the position moved.
+    pub fn laid_out(&mut self, list: Option<(ListKind, f32)>, width: f32) -> bool {
+        let same = self.width == width
+            && match (self.list, list) {
+                (Some((a, x)), Some((b, y))) => a == b && (x - y).abs() <= 1.,
+                (a, b) => a == b,
+            };
+        if same {
+            return false;
+        }
+        let old = self.y;
+        let first = self.list.is_none();
+        (self.list, self.width) = (list, width);
+        if first {
+            self.y = f32::NEG_INFINITY;
+            self.scrolled(old);
+        } else if let (Some(item), Some((kind, top))) = (self.item, list) {
+            let (count, height) = kind.rows(width);
+            self.y = (top + ((item / count) as f32 + self.part) * height).max(0.);
+        }
+        (self.y - old).abs() > 0.5
+    }
+    pub fn resized(&mut self, width: f32) -> bool {
+        self.laid_out(self.list, width)
+    }
 }
 #[derive(Clone)]
 pub struct RemoteVolume {
@@ -502,6 +588,34 @@ pub fn recent_item_from_track(t: &Track) -> RecentItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_place_stays_at_its_item_through_widths() {
+        let list = Some((ListKind::Cards, 57.));
+        let mut p = Place::default();
+        p.scrolled(4000.);
+        p.laid_out(list, 1076.);
+        let (y, item) = (p.y, p.item.unwrap());
+        assert!(y == 4000. && item > 0 && item % 6 == 0);
+        // A drawer slides open and shut: every width on the way is drawn.
+        for w in (500..=1076).rev().chain(500..=1076) {
+            p.resized(w as f32);
+            p.scrolled(p.y);
+            p.laid_out(list, w as f32);
+            let (count, height) = ListKind::Cards.rows(w as f32);
+            let top = 57. + (item / count) as f32 * height;
+            assert!((p.y - top).abs() <= height * 0.51, "width {w}");
+            assert_eq!(p.item, Some(item));
+        }
+        assert!((p.y - y).abs() < 0.5);
+
+        // Songs keep their row when the shelves above them grow.
+        let mut p = Place::default();
+        p.scrolled(3000.);
+        p.laid_out(Some((ListKind::Tracks, 2000.)), 1076.);
+        assert!(p.laid_out(Some((ListKind::Tracks, 2150.)), 900.));
+        assert!((p.y - 3150.).abs() < 0.5);
+    }
+
     #[test]
     fn mute_preserves_quiet_volume_across_restart() {
         let mut prefs: Extras = serde_json::from_str("{}").unwrap();
