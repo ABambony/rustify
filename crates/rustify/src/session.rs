@@ -203,6 +203,12 @@ impl Desk {
             updater: Default::default(),
             news: updater::News::startup(),
             v: View::default(),
+            #[cfg(not(feature = "lab"))]
+            look: Look::default(),
+            #[cfg(feature = "lab")]
+            look: lab::look(),
+            #[cfg(feature = "lab")]
+            lab: Default::default(),
         };
         d.v.connect = d.connect.snapshot();
         if discord_migrated || new_id || search_history_migrated {
@@ -406,14 +412,13 @@ impl Desk {
         }
     }
     pub fn switch(&mut self, r: Route) {
-        self.v.loading_done = None;
         self.v.menu = None;
         self.v.search_history_open = false;
         self.v.editing = false;
         self.v.expanded = false;
-        self.v.video = 0;
+        // The field may be gone from the next page, and only it could clear this.
+        self.v.searching = false;
         self.v.search_at = None;
-        self.v.filter = 0;
         self.v.query = if let Route::Search(q) = &r {
             q.clone()
         } else {
@@ -423,11 +428,6 @@ impl Desk {
         let old_page = self.pages.get(&old_route).cloned();
         let keep_home_nav = matches!(r, Route::Home(_)) && matches!(old_route, Route::Home(_));
         let leave_home = matches!(old_route, Route::Home(_)) && !matches!(r, Route::Home(_));
-        if !keep_home_nav {
-            self.v.home_prev = None;
-            self.v.home_pending = false;
-            self.v.home_fade_only = false;
-        }
         let transition = self
             .v
             .next_transition
@@ -435,15 +435,13 @@ impl Desk {
             .unwrap_or(Transition::Reveal);
         self.v.transition = transition;
         self.v.transition_at = -1.;
-        self.v.loading_since = None;
-        self.v.loading_out_from = 0.;
         self.v.page_in_at = 0.;
         self.v.hero_current = None;
         self.v.rendering_old = false;
         if !keep_home_nav
             && matches!(
                 transition,
-                Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
+                Transition::Slide(_) | Transition::Morph
             )
         {
             self.v.prev_route = Some(old_route.clone());
@@ -486,11 +484,6 @@ impl Desk {
             return;
         }
         let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
-        if same_home {
-            self.v.home_prev = None;
-            self.v.home_pending = false;
-            self.v.home_fade_only = false;
-        }
         let old = self.v.side_index;
         let dir = if index > old {
             1.
@@ -523,7 +516,7 @@ impl Desk {
             .or(b.hero)?;
         Some(CoverMorph {
             art: b.art,
-            round: b.round,
+            round: [b.round[1], b.round[0]],
             fallback: b.fallback,
             from,
             to: b.card,
@@ -1210,9 +1203,6 @@ impl Desk {
     pub fn tick(&mut self, ctx: &mut Context) {
         #[cfg(windows)]
         setup::handoff(ctx, &mut self.setup_child);
-        if self.v.loading_since.is_none() && self.loading.contains_key(&self.route) {
-            self.v.loading_since = Some(ctx.time);
-        }
         self.sync_connect(ctx);
         let local = self.player.snapshot();
         self.local = local.clone();
@@ -1266,7 +1256,6 @@ impl Desk {
                     match result {
                         Ok(p) => {
                             if r == self.route && self.pages.contains_key(&r) && matches!(r, Route::Home(_)) {
-                                self.v.loading_since = None;
                                 continue;
                             }
                             if matches!(
@@ -1322,18 +1311,9 @@ impl Desk {
                                 }
                                 self.v.edit_when_ready = None;
                             }
-                            if r == self.route {
-                                if !self.pages.contains_key(&r) {
-                                    let out = self.v.loading_since.map_or(0., |t| {
-                                        let v = ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
-                                        1. - (1. - v).powi(3)
-                                    });
-                                    self.v.entered = ctx.time;
-                                    self.v.page_in_at = ctx.time;
-                                    self.v.loading_done = Some(ctx.time);
-                                    self.v.loading_out_from = out;
-                                }
-                                self.v.loading_since = None;
+                            if r == self.route && !self.pages.contains_key(&r) {
+                                self.v.entered = ctx.time;
+                                self.v.page_in_at = ctx.time;
                             }
                             let facets = if let Page::Home(h) = p.as_ref() {
                                 h.chips
@@ -1361,15 +1341,6 @@ impl Desk {
                                     Some(Icon::Warning),
                                     "Couldn’t refresh. Showing the previous result.",
                                 )
-                            }
-                            if r == self.route {
-                                let out = self.v.loading_since.map_or(0., |t| {
-                                    let v = ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
-                                    1. - (1. - v).powi(3)
-                                });
-                                self.v.loading_since = None;
-                                self.v.loading_done = Some(ctx.time);
-                                self.v.loading_out_from = out;
                             }
                             self.errors.insert(r, e);
                         }

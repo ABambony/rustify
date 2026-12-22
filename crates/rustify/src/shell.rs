@@ -1,21 +1,67 @@
+//! The window: the library on the left, the page next to it with the player floating over it,
+//! and the inspector on the right.
 use super::*;
-use menus::Menu;
+use rust_glass::geometry::lerp;
+
+/// Width of the library when only covers fit.
+const RAIL: f32 = 68.;
+/// Between a panel and the page next to it, on top of the margin.
+const GUTTER: f32 = 12.;
+/// Narrower windows show the library as a rail, and with the inspector open already these.
+const NARROW: f32 = 940.;
+const NARROW_WITH_PANE: f32 = 1100.;
+const PLAYER: f32 = 980.;
+const SLIDE: Tuning = Tuning::new(0.28, 1.);
+
 impl Desk {
+    /// Closes the topmost thing, one per press.
+    fn escape(&mut self, ctx: &mut Context) {
+        if self.updater.visible() {
+            let now = ctx.time;
+            self.updater.dismiss(now);
+            ctx.set_focus(None)
+        } else if self.v.artist_modal.is_some() {
+            if self.v.artist_modal.as_ref().is_some_and(|m| m.closing_at.is_none()) {
+                let now = ctx.time;
+                self.close_artist_modal(now);
+            }
+            ctx.set_focus(None)
+        } else if self.dj.open {
+            self.dj_escape(ctx);
+        } else if ctx.popup_open(Self::more_id()) {
+            ctx.set_popup(Self::more_id(), false)
+        } else if self.v.search_history_open {
+            self.v.search_history_open = false;
+            ctx.set_focus(None)
+        } else if self.v.searching || !self.v.query.is_empty() && !self.v.expanded {
+            self.leave_search(ctx)
+        } else if self.v.editing {
+            ctx.set_focus(None)
+        } else if self.v.fullscreen {
+            self.v.fullscreen = false
+        } else if self.v.pane != Pane::None {
+            self.v.pane = Pane::None
+        } else {
+            self.v.expanded = false
+        }
+        self.v.editing = false
+    }
+    /// Clears the search, and leaves its results for the page it began on.
+    fn leave_search(&mut self, ctx: &mut Context) {
+        self.v.query.clear();
+        self.v.search_at = None;
+        self.v.searching = false;
+        ctx.set_focus(None);
+        if matches!(self.route, Route::Search(_)) && !self.v.past.is_empty() {
+            self.history_back()
+        }
+    }
     fn keys(&mut self, ctx: &mut Context) {
         if !ctx.input.keys.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
         if ctx.input.take_key(Key::F11) {
-            self.v.fullscreen ^= true;
-            if self.v.fullscreen {
-                if self.v.pane == Pane::Lyrics {
-                    self.show_mode(1, ctx.time)
-                }
-                self.v.pane = Pane::None;
-                self.v.expanded = true;
-                self.v.stage.reset = true;
-                self.v.stage.jump = false;
-            }
+            self.full_screen()
         }
         if ctx.input.take_back() {
             self.history_back();
@@ -26,43 +72,10 @@ impl Desk {
             return;
         }
         if ctx.input.take_key(Key::Escape) {
-            if self.updater.visible() {
-                let now = ctx.time;
-                self.updater.dismiss(now);
-                ctx.set_focus(None)
-            } else if self.v.artist_modal.is_some() {
-                if self
-                    .v
-                    .artist_modal
-                    .as_ref()
-                    .is_some_and(|m| m.closing_at.is_none())
-                {
-                    let now = ctx.time;
-                    self.close_artist_modal(now);
-                }
-                ctx.set_focus(None)
-            } else if self.dj.open {
-                self.dj_escape(ctx);
-            } else if self.v.search_history_open {
-                self.v.search_history_open = false;
-                self.v.editing = false;
-                ctx.set_focus(None)
-            } else if self.v.editing {
-                ctx.set_focus(None);
-                self.v.editing = false
-            } else if self.v.fullscreen {
-                self.v.fullscreen = false
-            } else if self.v.pane != Pane::None {
-                self.v.pane = Pane::None
-            } else {
-                self.v.expanded = false
-            }
+            self.escape(ctx);
             return;
         }
-        if self.updater.visible() || self.dj.editing {
-            return;
-        }
-        if self.v.artist_modal.is_some() {
+        if self.updater.visible() || self.dj.editing || self.v.artist_modal.is_some() {
             return;
         }
         let command = |ctx: &mut Context, k: Key| {
@@ -73,8 +86,12 @@ impl Desk {
         };
         if command(ctx, Key::Char('f')) || command(ctx, Key::Char('k')) {
             self.v.focus_search = true;
-            self.v.expanded = false;
-            if !matches!(self.route, Route::Search(_)) {
+            // Full screen hides the field, and the rail has none: it is on the search page.
+            if self.v.fullscreen || self.v.rail {
+                self.v.fullscreen = false;
+                self.v.expanded = false
+            }
+            if self.v.rail && !matches!(self.route, Route::Search(_)) {
                 self.go(Route::Search(String::new()))
             }
         }
@@ -86,21 +103,13 @@ impl Desk {
         }
         if ctx.input.take_key(Key::Char('l')) {
             if self.v.expanded {
-                self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }, ctx.time)
+                self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 })
             } else {
-                self.v.pane = if self.v.pane == Pane::Lyrics {
-                    Pane::None
-                } else {
-                    Pane::Lyrics
-                }
+                self.flip(Pane::Lyrics)
             }
         }
         if ctx.input.take_key(Key::Char('q')) {
-            self.v.pane = if self.v.pane == Pane::Queue {
-                Pane::None
-            } else {
-                Pane::Queue
-            }
+            self.flip(Pane::Queue)
         }
         if command(ctx, Key::Left) {
             self.skip(-1)
@@ -118,13 +127,13 @@ impl Desk {
             self.mute()
         }
     }
-    pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
+    /// Starts a frame: shortcuts and the release notes. Returns whether the notes are up.
+    fn begin(&mut self, ctx: &mut Context) -> bool {
         self.v.right_targets.clear();
         let show_news = self.news.as_ref().is_some_and(|news| {
             news.visible()
                 || (matches!(self.route, Route::Home(_))
                     && self.pages.contains_key(&self.route)
-                    && self.v.loading_done.is_none()
                     && !self.v.expanded
                     && !self.v.editing
                     && !self.dj.open
@@ -138,9 +147,10 @@ impl Desk {
             self.keys(ctx);
         }
         self.v.editing = false;
-        let a = ctx.screen;
-        let w = a.width();
-        let h = a.height();
+        show_news
+    }
+    /// Blurred artwork behind everything.
+    fn backdrop(&mut self, ctx: &mut Context, g: ImageId) {
         let p = self.pages.get(&self.route).cloned();
         let color = self
             .audio
@@ -172,25 +182,107 @@ impl Desk {
             wall.filter(|_| !self.extra.plain),
             g,
             hint.or(color).unwrap_or(0x9a60ac),
+            self.look.light,
         );
-        let top = if self.v.fullscreen { 12. } else { 42. };
-        let compact_target = w < 1010. || self.extra.compact;
-        let fold = ctx
-            .animate_bool(Id::new("side-fold"), compact_target, Tuning::new(0.22, 1.0))
-            .clamp(0., 1.);
-        let wide_sw = (w * 0.184).clamp(216., 284.);
-        let sw = wide_sw + (68. - wide_sw) * fold;
-        let narrow = fold > 0.5;
-        let bw = (w - 32.).min(1610.);
-        let bar = rect((w - bw) * 0.5, h - 108., bw, 94.);
-        let pane = ctx
-            .animate_bool(Id::new("drawer"), self.v.pane != Pane::None, Tuning::SMOOTH)
-            .clamp(0., 1.);
-        let pw = (w * 0.28).clamp(314., 460.);
-        let side = rect(16., top, sw, bar.top() - top - 14.);
-        let left = side.right() + 24.;
-        let main = rect(left, top + 59., w - left - 26., bar.top() - top - 68.);
-        let body = rect(left, main.top(), main.width(), main.height());
+    }
+    pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
+        #[cfg(feature = "lab")]
+        self.lab_keys(ctx);
+        let show_news = self.begin(ctx);
+        self.look.apply(ctx);
+        self.backdrop(ctx, g);
+        self.layout(ctx);
+        self.overlays(ctx, show_news);
+        #[cfg(feature = "lab")]
+        self.tuner(ctx);
+    }
+    fn layout(&mut self, ctx: &mut Context) {
+        let (t, s) = (self.look, ctx.screen);
+        let gap = t.gap;
+        // Only Windows draws its title strip inside the window.
+        let top = if cfg!(windows) && !self.v.fullscreen { 42. } else { gap };
+        let side_open = self.v.pane != Pane::None;
+        if side_open {
+            self.v.last_pane = self.v.pane;
+        }
+        let roomy = s.width() >= if side_open { NARROW_WITH_PANE } else { NARROW };
+        self.v.rail = !roomy || self.extra.compact;
+        let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
+        let fold = slide(ctx, "library-fold", self.v.rail);
+        let pane = slide(ctx, "inspector", side_open);
+        let away = slide(ctx, "library-away", self.v.fullscreen && self.v.expanded);
+        let expand = slide(ctx, "stage", self.v.expanded);
+
+        let h = s.bottom() - top - gap;
+        let w = lerp(t.side, RAIL, fold);
+        let shelf = rect(gap - (w + gap) * away, top, w, h);
+        let inspector = rect(s.right() - (t.side + gap) * pane, top, t.side, h);
+        let area = Rect { min: vec2(shelf.right() + gap, s.top()), max: vec2(inspector.left() - gap, s.bottom()) };
+        let page = area.shrink2(vec2(GUTTER, 0.));
+
+        if away < 0.999 {
+            Panel::new("library", shelf).padding(0.).corner(t.radius).show(ctx, |ui| {
+                ui.clip = ui.clip.intersect(shelf);
+                if fold > 0.5 { self.rail(ui, roomy) } else { self.shelf(ui) }
+            });
+        } else {
+            self.dj_button(rect(-99., -99., 32., 32.))
+        }
+        let finder = fold > 0.5 && matches!(self.route, Route::Search(_)) && expand < 0.5;
+        let field = rect(page.center().x - page.width().min(560.) * 0.5, top, page.width().min(560.), 44.);
+        let inset = if finder { field.bottom() + 16. } else { top + GUTTER };
+        if finder {
+            Panel::new("finder", field).padding(4.).corner(Corner::Capsule).show(ctx, |ui| self.search_box(ui, field.width() - 8., "Search Spotify"));
+        }
+        let small = page.width() < 560.;
+        let bar_h = if small { 104. } else { 76. };
+        let bar_w = page.width().min(PLAYER);
+        let bar = rect(page.center().x - bar_w * 0.5, s.bottom() - gap - bar_h, bar_w, bar_h);
+        self.v.floating = [if expand < 0.5 { bar } else { Rect::default() }, if finder { field } else { Rect::default() }];
+        self.content(ctx, page, (1. - expand * 2.).max(0.), (inset, bar_h + gap + 20.), (28., 72.));
+        self.v.page_targets = self.v.right_targets.len();
+        if expand < 0.999 {
+            // Denser than other glass: bright covers scroll right below the times.
+            let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
+            let corner = if small { t.radius } else { bar_h * 0.5 };
+            Panel::new("player", bar).padding(0.).corner(corner).material(dense).presence(1. - expand).show(ctx, |ui| self.player_bar(ui, bar, small));
+        }
+        if expand > 0.001 {
+            self.stage(ctx, Rect { min: vec2(page.left(), top), max: vec2(page.right(), s.bottom() - gap) }, expand)
+        }
+        if pane > 0.001 {
+            Panel::new("inspector", inspector).padding(16.).corner(t.radius).show(ctx, |ui| self.inspector(ui));
+        }
+        self.recent_searches(ctx);
+        self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar_w })
+    }
+    /// Menus, dialogs and the DJ, above whatever the layout has drawn.
+    fn overlays(&mut self, ctx: &mut Context, show_news: bool) {
+        self.dj_panel(ctx);
+        self.menu(ctx);
+        self.credits_modal(ctx);
+        self.artist_modal(ctx);
+        if show_news {
+            if self.news.as_mut().is_some_and(|news| news.show(ctx)) {
+                self.news = None;
+                ctx.request_repaint();
+            }
+        } else {
+            self.updater.show(ctx, self.extra.reduce);
+        }
+        self.dj_dismiss(ctx);
+    }
+    /// The page of the current route with its transitions. `insets` keep room for bars that
+    /// float over `body`, `fade` dissolves the edges.
+    fn content(
+        &mut self,
+        ctx: &mut Context,
+        body: Rect,
+        chrome: f32,
+        insets: (f32, f32),
+        fade: (f32, f32),
+    ) {
+        let p = self.pages.get(&self.route).cloned();
         if let Some(m) = self.v.cover_morph.clone() {
             let ready = p.is_some();
             let x = if m.at >= 0. {
@@ -219,10 +311,10 @@ impl Desk {
         let t = if ctx.theme.reduce_motion || !reveal {
             0.
         } else {
-            (1. - ((ctx.time - self.v.entered) as f32 / SPINNER_FADE as f32).clamp(0., 1.)).powi(3)
+            (1. - ((ctx.time - self.v.entered) as f32 / PAGE_FADE as f32).clamp(0., 1.)).powi(3)
         };
         let slide = match transition {
-            Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
+            Transition::Slide(_) | Transition::Morph
                 if !ctx.theme.reduce_motion =>
             {
                 if self.v.transition_at < 0. {
@@ -230,7 +322,7 @@ impl Desk {
                 }
                 let morph = matches!(transition, Transition::Morph);
                 let sign = match transition {
-                    Transition::Slide(s) | Transition::SlideX(s) => s,
+                    Transition::Slide(s) => s,
                     _ => 0.,
                 };
                 let x = ((ctx.time - self.v.transition_at).max(0.) as f32
@@ -252,38 +344,16 @@ impl Desk {
                 if x < 1. {
                     ctx.request_repaint();
                 }
-                Some((
-                    if morph { 0. } else { sign },
-                    out,
-                    inn,
-                    !morph && matches!(transition, Transition::SlideX(_)),
-                ))
+                Some((sign, out, inn))
             }
             _ => None,
         };
-        let (mut new_dx, mut new_dy, old_dx, old_dy, slide_a, old_a) = match slide {
-            Some((sign, out, inn, true)) => (
-                sign * 16. * (1. - inn),
-                0.,
-                -sign * 8. * out,
-                0.,
-                inn,
-                1. - out,
-            ),
-            Some((sign, out, inn, false)) => (
-                0.,
-                sign * 12. * (1. - inn),
-                0.,
-                -sign * 8. * out,
-                inn,
-                1. - out,
-            ),
-            None => (0., 0., 0., 0., 1., 0.),
+        let (new_dy, old_dy, slide_a, old_a) = match slide {
+            Some((sign, out, inn)) => (sign * 12. * (1. - inn), -sign * 8. * out, inn, 1. - out),
+            None => (0., 0., 1., 0.),
         };
-        if matches!(transition, Transition::Morph) && slide.is_some() {
-            new_dx = 19. * (1. - slide_a);
-            new_dy = 0.;
-        }
+        // A page that opens from a card comes in from the side, under the flying cover.
+        let new_dx = if matches!(transition, Transition::Morph) && slide.is_some() { 19. * (1. - slide_a) } else { 0. };
         let page_in = if matches!(transition, Transition::Morph) && self.v.page_in_at > 0. {
             let v = ((ctx.time - self.v.page_in_at) / MORPH_DURATION).clamp(0., 1.) as f32;
             if v < 1. {
@@ -296,720 +366,231 @@ impl Desk {
         if t > 0. {
             ctx.request_repaint()
         }
-        let expand = ctx
-            .animate_bool(
-                Id::new("full"),
-                self.v.expanded,
-                Tuning::new(if self.v.expanded { 0.53 } else { 0.31 }, 1.),
-            )
-            .clamp(0., 1.);
-        let chrome = (1. - expand * 2.15).max(0.);
-        if chrome > 0.001 {
-            region(ctx, "content", body, |ui| {
-                let clip = body.expand(42.);
-                ui.clip = clip;
-                if let Some((_, _, inn, _)) = slide {
-                    if old_a > 0.001 {
-                        if let Some(old_route) = self.v.prev_route.clone() {
-                            let old_page = self.v.prev_page.clone();
-                            if old_page.is_some() || old_route == Route::Settings {
-                                let base_opacity = (1. - t) * chrome;
-                                ui.add_enabled(false, |ui| {
-                                    ui.opacity = (base_opacity * old_a).clamp(0., 1.);
-                                    ui.in_rect(
-                                        &old_route,
-                                        body.translate(vec2(old_dx, old_dy)),
-                                        |ui| {
-                                            self.v.rendering_old = true;
-                                            ScrollArea::new()
-                                                .id("page")
-                                                .height(body.height())
-                                                .fade(14., 36.)
-                                                .insets(26., 40.)
-                                                .show(ui, |ui| {
-                                                    ui.spacing = 10.;
-                                                    self.page(
-                                                        ui,
-                                                        &old_route,
-                                                        old_page.as_deref(),
-                                                    )
-                                                });
-                                            self.v.rendering_old = false;
-                                        },
-                                    )
-                                });
-                            }
-                        }
-                    }
-                    if inn >= 1. {
-                        self.v.prev_page = None;
-                        self.v.prev_route = None;
-                    }
-                }
-                ui.opacity = (1. - t) * chrome * slide_a * page_in;
-                let route = self.route.clone();
-                let mut page_scroll = 0.;
-                ui.in_rect(
-                    &route,
-                    body.translate(vec2(new_dx, new_dy)),
-                    |ui| {
-                        ScrollArea::new()
-                            .id("page")
-                            .height(body.height())
-                            .fade(14., 36.)
-                            .insets(26., 40.)
-                            .show(ui, |ui| {
-                                ui.spacing = 10.;
-                                self.page(ui, &route, p.as_deref())
-                            });
-                        page_scroll =
-                            rust_glass::widgets::scroll::scroll_position(ui, "page").y;
-                    },
-                );
-                ui.opacity = 1.;
-                self.draw_cover_morph(ui, body, p.is_some(), page_scroll);
-            });
-            let spinner_alpha = if let Some(done) = self.v.loading_done {
-                let v = ((ctx.time - done) / SPINNER_FADE).clamp(0., 1.) as f32;
-                if v >= 1. {
-                    self.v.loading_done = None;
-                    self.v.loading_out_from = 0.;
-                    0.
-                } else {
-                    ctx.request_repaint();
-                    self.v.loading_out_from
-                        * (1. - v * v * (3. - 2. * v))
-                }
-            } else if p.is_none() {
-                if let Some(since) = self.v.loading_since {
-                    let v = ((ctx.time - since) / SPINNER_FADE).clamp(0., 1.) as f32;
-                    if v < 1. {
-                        ctx.request_repaint();
-                    }
-                    1. - (1. - v).powi(3)
-                } else {
-                    0.
-                }
-            } else {
-                0.
-            };
-            if spinner_alpha > 0.002 && !ctx.theme.reduce_motion {
-                region(ctx, "loading", body, |ui| {
-                    spinner(ui, body.center(), spinner_alpha)
-                })
-            }
-            Panel::new("sidebar", side)
-                .presence(chrome)
-                .padding(11.)
-                .corner(30.)
-                .show(ctx, |ui| self.side(ui, narrow));
-            self.toolbar(ctx, rect(left, top, main.width(), 52.), chrome);
-        }
-        if expand > 0.001 {
-            let full = rect(16., top, w - 32., side.height());
-            self.full(ctx, full, expand);
-        }
-        if pane > 0.001 {
-            let y = if expand > 0.5 { top } else { main.top() };
-            let area = rect(w - 16. - pw + (1. - pane) * 44., y, pw, side.bottom() - y);
-            self.drawer(ctx, area, pane)
-        }
-        self.search_history(ctx, bar.top());
-        Panel::new("player", bar)
-            .padding(0.)
-            .corner(33.)
-            .show(ctx, |ui| self.bar(ui, bar));
-        self.dj_panel(ctx);
-        self.menu(ctx);
-        self.credits_modal(ctx);
-        self.artist_modal(ctx);
-        if show_news {
-            if self.news.as_mut().is_some_and(|news| news.show(ctx)) {
-                self.news = None;
-                ctx.request_repaint();
-            }
-        } else {
-            self.updater.show(ctx, self.extra.reduce);
-        }
-        self.dj_dismiss(ctx);
-    }
-    fn search_history(&mut self, ctx: &mut Context, bottom: f32) {
-        let mut allowed = self.v.search_history_open
-            && !self.v.expanded
-            && !self.v.fullscreen
-            && self.v.pane == Pane::None
-            && self.v.search_rect.width() > 1.;
-        if self.v.search_history_open && !allowed {
-            self.v.search_history_open = false;
-        }
-        let screen_w = ctx.screen.width();
-        let search = self.v.search_rect;
-        let items = self.history_items();
-        let row_h = 64.;
-        let pad = 14.;
-        let pw = search.width().max(540.).min((screen_w - 32.).max(320.));
-        let px = (search.center().x - pw * 0.5).clamp(16., (screen_w - 16. - pw).max(16.));
-        let py = search.bottom() + 8.;
-        let max_bottom = (bottom - 10.).max(py + 120.);
-        let max_h = (max_bottom - py).max(150.);
-        let natural = if items.is_empty() {
-            pad * 2. + 28. + 6. + 48.
-        } else {
-            pad * 2. + 28. + 6. + items.len() as f32 * row_h + 6. + 36.
-        };
-        let ph = natural.min(max_h);
-        let prect = rect(px, py, pw, ph);
-        if allowed {
-            let pointer_out = ctx
-                .input
-                .pointer
-                .is_some_and(|p| ctx.input.pressed && !prect.contains(p) && !search.contains(p));
-            let keyboard_blur =
-                !self.v.editing && !ctx.input.down && !ctx.input.pressed && !ctx.input.released;
-            if pointer_out || !ctx.input.focused || keyboard_blur {
-                self.v.search_history_open = false;
-                allowed = false;
-                if pointer_out || keyboard_blur {
-                    ctx.set_focus(None);
-                }
-            }
-        }
-        let open = allowed;
-        let t = ctx.animate_bool(Id::new("search-history-open"), open, Tuning::SMOOTH);
-        if t <= 0.001 {
+        if chrome <= 0.001 {
             return;
         }
-        let mut remove: Option<String> = None;
-        let mut clear = false;
-        let mut opened: Option<(RecentItem, Rect, bool, Icon)> = None;
-        let loading = self.v.history_loading;
-        Panel::new("search-history", prect)
-            .presence(t)
-            .order(Order::Window)
-            .padding(pad)
-            .corner(26.)
-            .show(ctx, |ui| {
-                ui.opacity *= t;
-                ui.spacing = 6.;
-                let h = row(ui, 28.);
-                text(ui, h, "Search history", 17., Weight::Bold, WHITE);
-                if items.is_empty() {
-                    let a = row(ui, 48.);
-                    text(
-                        ui,
-                        a,
-                        if loading {
-                            "Loading history…"
-                        } else {
-                            "No recent searches yet."
-                        },
-                        14.,
-                        Weight::Regular,
-                        MUTED,
-                    );
-                } else {
-                    let list_h = (ui.available_height() - 48.).max(30.);
+        region(ctx, "content", body, |ui| {
+            let clip = body.expand(42.);
+            ui.clip = clip;
+            if let Some((_, _, inn)) = slide {
+                if old_a > 0.001 {
+                    if let Some(old_route) = self.v.prev_route.clone() {
+                        let old_page = self.v.prev_page.clone();
+                        if old_page.is_some() || old_route == Route::Settings {
+                            let base_opacity = (1. - t) * chrome;
+                            ui.add_enabled(false, |ui| {
+                                ui.opacity = (base_opacity * old_a).clamp(0., 1.);
+                                ui.in_rect(
+                                    &old_route,
+                                    body.translate(vec2(0., old_dy)),
+                                    |ui| {
+                                        self.v.rendering_old = true;
+                                        ScrollArea::new()
+                                            .id("page")
+                                            .height(body.height())
+                                            .fade(fade.0, fade.1)
+                                            .insets(insets.0, insets.1)
+                                            .show(ui, |ui| {
+                                                ui.spacing = 10.;
+                                                self.page(ui, &old_route, old_page.as_deref())
+                                            });
+                                        self.v.rendering_old = false;
+                                    },
+                                )
+                            });
+                        }
+                    }
+                }
+                if inn >= 1. {
+                    self.v.prev_page = None;
+                    self.v.prev_route = None;
+                }
+            }
+            ui.opacity = (1. - t) * chrome * slide_a * page_in;
+            let route = self.route.clone();
+            let mut page_scroll = 0.;
+            ui.in_rect(
+                &route,
+                body.translate(vec2(new_dx, new_dy)),
+                |ui| {
                     ScrollArea::new()
-                        .id("search-history-list")
-                        .height(list_h)
-                        .fade(4., 14.)
+                        .id("page")
+                        .height(body.height())
+                        .fade(fade.0, fade.1)
+                        .insets(insets.0, insets.1)
                         .show(ui, |ui| {
-                            ui.spacing = 0.;
-                            for (i, item) in items.iter().enumerate() {
-                                let b = row(ui, row_h);
-                                if !b.intersects(&ui.clip) {
-                                    continue;
-                                }
-                                let (r, hover) =
-                                    hit(ui, ("history-row", i, &item.uri), b, &item.title);
-                                let inside = ui
-                                    .ctx
-                                    .input
-                                    .pointer
-                                    .is_some_and(|p| r.rect.contains(p) && ui.clip.contains(p));
-                                ui.painter().fill(
-                                    b,
-                                    14.,
-                                    Color::white(if inside { 1. } else { hover } * 0.09),
-                                );
-                                let round = item.kind == EntityKind::Artist
-                                    || item.uri.starts_with("spotify:user:")
-                                    || item.uri.starts_with("spotify:author:");
-                                let fallback = if item.uri.starts_with("spotify:user:") {
-                                    Icon::User
-                                } else if item.uri == LIKED
-                                    || item.uri == COLLECTION_TRACKS_URI
-                                    || item.uri == LIKED_SONGS_URI
-                                {
-                                    Icon::Heart
-                                } else {
-                                    Icon::Music
-                                };
-                                let art_rect = sub(b, 4., 6., 52., 52.);
-                                self.cover(ui, art_rect, &item.art, round, fallback);
-                                text(
-                                    ui,
-                                    sub(b, 66., 9., (b.width() - 112.).max(80.), 25.),
-                                    &item.title,
-                                    15.5,
-                                    Weight::Semibold,
-                                    WHITE,
-                                );
-                                text(
-                                    ui,
-                                    sub(b, 66., 34., (b.width() - 112.).max(80.), 21.),
-                                    &item.subtitle,
-                                    13.,
-                                    Weight::Regular,
-                                    MUTED,
-                                );
-                                let xa = ui.ctx.animate_bool(
-                                    ui.make_id(("history-x", i, &item.uri)),
-                                    inside && open,
-                                    Tuning::SNAP,
-                                );
-                                if open && (inside || xa > 0.01) {
-                                    let old = ui.opacity;
-                                    ui.opacity *= xa.clamp(0., 1.);
-                                    if icon(
-                                        ui,
-                                        ("history-remove", i, &item.uri),
-                                        sub(b, b.width() - 44., 14., 36., 36.),
-                                        Icon::Close,
-                                        "Remove from search history",
-                                        false,
-                                    ) {
-                                        remove = Some(item.uri.clone());
-                                    }
-                                    ui.opacity = old;
-                                }
-                                if open && r.clicked() {
-                                    opened = Some((item.clone(), art_rect, round, fallback));
-                                }
-                            }
+                            ui.spacing = 10.;
+                            self.page(ui, &route, p.as_deref())
                         });
-                    let f = row(ui, 36.);
-                    let (fr, fh) = hit(ui, "clear-search-history", f, "Clear search history");
-                    ui.painter().fill(f, 12., Color::white(fh * 0.06));
-                    ui.painter().icon(
-                        vec2(f.left() + 15., f.center().y),
-                        16.,
-                        Icon::Trash,
-                        MUTED.lerp(WHITE, fh),
-                    );
-                    text(
-                        ui,
-                        sub(f, 30., 0., f.width() - 34., 36.),
-                        "Clear search history",
-                        13.5,
-                        Weight::Semibold,
-                        MUTED.lerp(WHITE, fh),
-                    );
-                    if open && fr.clicked() {
-                        clear = true;
-                    }
-                }
-            });
-        if let Some(uri) = remove {
-            self.remove_history_item(&uri);
-        }
-        if clear {
-            self.clear_history();
-        }
-        if let Some((item, from, round, fallback)) = opened {
-            self.v.search_history_open = false;
-            self.v.editing = false;
-            self.v.query.clear();
-            ctx.set_focus(None);
-            if let Some(route) = Route::link(&item.uri) {
-                if !self.morph_open_overlay(route.clone(), item.art.clone(), round, fallback, from) {
-                    self.go(route);
-                }
-            } else {
-                self.go(Route::Search(item.title));
-            }
-        }
-    }
-
-    fn toolbar(&mut self, ctx: &mut Context, a: Rect, chrome: f32) {
-        let y = a.center().y;
-        let x = a.left();
-        Panel::new("history", rect(x, y - 21., 86., 42.))
-            .presence(chrome)
-            .corner(Corner::Capsule)
-            .padding(0.)
-            .show(ctx, |ui| {
-                for (i, ic, label, enabled) in [
-                    (0, Icon::ChevronLeft, "Back", !self.v.past.is_empty()),
-                    (1, Icon::ChevronRight, "Forward", !self.v.forward.is_empty()),
-                ] {
-                    let b = rect(x + 3. + i as f32 * 40., y - 19., 38., 38.);
-                    if !enabled {
-                        ui.painter().icon(b.center(), 20., ic, Color::white(0.29))
-                    } else if icon(ui, label, b, ic, label, false) {
-                        if i == 0 {
-                            self.history_back()
-                        } else {
-                            self.history_forward()
-                        }
-                    }
-                }
-            });
-        let width = (a.width() - 230.).clamp(220., 500.);
-        let search = rect(a.center().x - width * 0.5, y - 21., width, 42.);
-        self.v.search_rect = search;
-        Panel::new("search", search)
-            .presence(chrome)
-            .padding(3.)
-            .corner(Corner::Capsule)
-            .show(ctx, |ui| {
-                let submit = ui.ctx.input.key(Key::Enter)
-                    && !self.dj.editing
-                    && matches!(self.route, Route::Search(_))
-                    && self.v.menu.is_none();
-                let r = ui.add(
-                    TextEdit::new(&mut self.v.query)
-                        .search()
-                        .hint(if width < 365. {
-                            "Search or paste a link"
-                        } else {
-                            "Search songs, artists, podcasts or paste a link"
-                        })
-                        .width(width - 6.),
-                );
-                if self.v.focus_search {
-                    ui.ctx.set_focus(Some(r.id));
-                    self.v.focus_search = false;
-                    ui.ctx.request_repaint()
-                }
-                self.v.editing = r.focused;
-                if r.focused {
-                    if self.v.query.trim().is_empty() {
-                        if !self.v.search_history_open {
-                            self.v.search_history_open = true;
-                            self.refresh_history(ui.ctx.time, false);
-                        }
-                    } else if r.changed {
-                        self.v.search_history_open = false;
-                    }
-                }
-                if r.changed {
-                    self.v.search_at = Some(ui.ctx.time + 0.31)
-                }
-                if submit || self.v.search_at.is_some_and(|at| ui.ctx.time >= at) {
-                    let q = self.v.query.trim().to_owned();
-                    self.v.search_at = None;
-                    self.v.search_history_open = false;
-                    if let Some(route) = Route::link(&q) {
-                        self.go(route);
-                        ui.ctx.set_focus(None)
-                    } else {
-                        let r = Route::Search(q.clone());
-                        if matches!(self.route, Route::Search(_)) {
-                            self.route = r.clone();
-                            self.v.transition = Transition::Reveal;
-                            self.v.transition_at = -1.;
-                            self.v.entered = -1.;
-                            self.ensure(&r);
-                        } else {
-                            self.go(r)
-                        }
-                        if submit {
-                            self.extra.remember(&q);
-                            ui.ctx.set_focus(None)
-                        }
-                    }
-                }
-            });
-        let b = rect(a.right() - 42., y - 21., 42., 42.);
-        region(ctx, "tools", a, |ui| {
-            ui.opacity = chrome;
-            let (r, t) = hit(ui, "me", b, "Profile and settings");
-            ui.painter().stroke(
-                b.expand(2.),
-                Corner::Capsule,
-                1.,
-                Color::white(0.3 + t * 0.6),
+                    page_scroll =
+                        rust_glass::widgets::scroll::scroll_position(ui, "page").y;
+                },
             );
-            if let Some(p) = self.pages.get(&Route::Profile).cloned() {
-                if let Page::Profile(user) = p.as_ref() {
-                    self.cover(ui, b, &user.avatar, true, Icon::User)
-                }
-            } else {
-                ui.painter().icon(b.center(), 23., Icon::User, WHITE)
-            }
-            if r.clicked() {
-                if self.route != Route::Settings {
-                    self.v.next_transition = Some(Transition::SlideX(1.0));
-                }
-                self.go(Route::Settings)
-            }
+            ui.opacity = 1.;
+            self.draw_cover_morph(ui, Self::hero_slot(body, insets.0), p.is_some(), page_scroll);
         });
     }
-    fn side(&mut self, ui: &mut Ui, narrow: bool) {
-        let a = ui.available();
-        ui.clip = ui.clip.intersect(a);
-        let x = a.left();
-        let w = a.width();
-        let y = a.top();
-        if narrow {
-            logo(ui, rect(x + 8., y + 10., 30., 30.))
+    /// The search field: debounced, opens pasted links, Enter keeps the query.
+    pub fn search_box(&mut self, ui: &mut Ui, w: f32, hint: &str) {
+        let submit = ui.ctx.input.key(Key::Enter) && !self.dj.editing && self.v.menu.is_none();
+        let r = ui.add(TextEdit::new(&mut self.v.query).search().hint(hint).width(w));
+        ui.ctx.access_label(r.id, "Search");
+        self.v.search_rect = r.rect;
+        if std::mem::take(&mut self.v.focus_search) {
+            ui.ctx.set_focus(Some(r.id));
+            ui.ctx.request_repaint()
         }
-        if !narrow {
-            text(
-                ui,
-                rect(x + 12., y + 4., (w - 48.).max(0.), 40.),
-                "Library",
-                22.,
-                Weight::Bold,
-                WHITE,
-            );
-            if !self.extra.compact
-                && icon(
-                    ui,
-                    "collapse",
-                    rect(a.right() - 35., y + 9., 32., 32.),
-                    Icon::ChevronLeft,
-                    "Collapse sidebar",
-                    false,
-                )
-            {
-                self.extra.compact = true
-            }
-        } else if hit(ui, "expand-side", rect(x, y, w, 48.), "Expand sidebar")
-            .0
-            .clicked()
-        {
-            self.extra.compact = false
+        let had = std::mem::replace(&mut self.v.searching, r.focused);
+        self.v.editing |= r.focused;
+        if r.focused && !had && self.v.query.trim().is_empty() {
+            self.v.search_history_open = true;
+            self.refresh_history(ui.ctx.time, false)
         }
-        let links = [
-            (
-                Icon::Home,
-                "Home",
-                Route::home(),
-                matches!(self.route, Route::Home(_)),
-            ),
-            (
-                Icon::Search,
-                "Search",
-                Route::Search(String::new()),
-                matches!(self.route, Route::Search(_)),
-            ),
-            (
-                Icon::Library,
-                "Your Library",
-                Route::library(),
-                matches!(self.route, Route::Library(_)),
-            ),
-            (
-                Icon::Heart,
-                "Liked Songs",
-                Route::item(LIKED),
-                self.route.uri() == LIKED,
-            ),
-            (
-                Icon::Clock,
-                "Recents",
-                Route::Recents(0),
-                matches!(self.route, Route::Recents(_)),
-            ),
-            (
-                Icon::Folder,
-                "Local Files",
-                Route::Files,
-                self.route == Route::Files,
-            ),
-        ];
-        let step = if a.height() < 510. { 38. } else { 44. };
-        let top = y + 64.;
-        let active = links.iter().position(|v| v.3);
-        let active_id = ui.make_id("nav-active");
-        let target = if let Some(i) = active {
-            let t = i as f32;
-            ui.ctx.set(active_id, t);
-            t
-        } else {
-            ui.ctx.get(active_id)
-        };
-        let pos = ui.ctx.animate(ui.make_id("nav"), target, Tuning::SMOOTH);
-        let pill = ui
-            .ctx
-            .animate_bool(ui.make_id("nav-pill"), active.is_some(), Tuning::SMOOTH)
-            .clamp(0., 1.);
-        if pill > 0.001 {
-            let b = rect(x, top + pos * step, w, step - 3.);
-            let opacity = ui.opacity;
-            ui.opacity *= pill;
-            surface(ui, b, 16., 0.8);
-            ui.painter().fill(b, 16., ACCENT.fade(0.11));
-            ui.opacity = opacity;
+        if r.changed {
+            self.v.search_history_open = false;
+            self.v.search_at = Some(ui.ctx.time + 0.31)
         }
-        for (i, (ic, label, route, on)) in links.into_iter().enumerate() {
-            let b = rect(x, top + i as f32 * step, w, step - 3.);
-            if nav(ui, b, label, ic, on, narrow) {
-                self.navigate_side(route, i);
-                if ic == Icon::Search {
-                    self.v.focus_search = true
-                }
-            }
-        }
-        let b = rect(x, a.bottom() - 42., w, 42.);
-        let settings_on = self.route == Route::Settings;
-        let settings_pill = ui
-            .ctx
-            .animate_bool(
-                ui.make_id("nav-settings-pill"),
-                settings_on,
-                Tuning::SMOOTH,
-            )
-            .clamp(0., 1.);
-        if settings_pill > 0.001 {
-            let opacity = ui.opacity;
-            ui.opacity *= settings_pill;
-            surface(ui, b, 16., 0.8);
-            ui.painter().fill(b, 16., ACCENT.fade(0.11));
-            ui.opacity = opacity;
-        }
-        if nav(ui, b, "Settings", Icon::Gear, settings_on, narrow) {
-            self.navigate_side(Route::Settings, 7)
-        }
-        let y = top + step * 6. + 14.;
-        if b.top() - y < 45. {
+        let submit = submit && r.focused;
+        if !submit && self.v.search_at.is_none_or(|at| ui.ctx.time < at) {
             return;
         }
-        ui.painter()
-            .fill(rect(x + 7., y, w - 14., 1.), 0., Color::white(0.1));
-        if !narrow {
-            text(
-                ui,
-                rect(x + 12., y + 12., w - 54., 32.),
-                "SAVED",
-                11.5,
-                Weight::Bold,
-                FAINT,
-            )
+        self.v.search_at = None;
+        self.v.search_history_open = false;
+        let q = self.v.query.trim().to_owned();
+        if let Some(route) = Route::link(&q) {
+            ui.ctx.set_focus(None);
+            self.go(route)
+        } else if matches!(self.route, Route::Search(_)) {
+            // Typing on refines the page in place, so Back leaves the search in one step.
+            self.route = Route::Search(q.clone());
+            self.v.transition = Transition::Reveal;
+            self.v.transition_at = -1.;
+            self.v.entered = -1.;
+            let r = self.route.clone();
+            self.ensure(&r)
+        } else if !q.is_empty() {
+            self.go(Route::Search(q.clone()))
         }
-        if icon(
-            ui,
-            "create",
-            rect(a.right() - 38., y + 10., 36., 36.),
-            Icon::Plus,
-            "Create",
-            false,
-        ) {
-            self.popup(ui.ctx, Menu::Create)
+        if submit {
+            self.extra.remember(&q);
+            ui.ctx.set_focus(None)
         }
-        if b.top() - y < 88. {
+    }
+    /// What was opened from the search before, below its field while that is empty.
+    fn recent_searches(&mut self, ctx: &mut Context) {
+        const LINE: f32 = 52.;
+        let t = ctx.animate_bool(Id::new("recent-searches"), self.v.search_history_open, Tuning::SNAP);
+        if t <= 0.001 && !self.v.search_history_open {
             return;
         }
-        if let Some(p) = self.pages.get(&Route::library()).cloned() {
-            if let Page::Library(lib) = p.as_ref() {
-                ui.in_rect("playlists", rect(x, y + 50., w, b.top() - y - 54.), |ui| {
-                    ScrollArea::new().fade(7., 20.).show(ui, |ui| {
-                        ui.spacing = 2.;
-                        for item in lib
-                            .items
-                            .iter()
-                            .filter(|i| i.uri != LIKED && i.uri != LIKED_SONGS_URI)
-                        {
-                            let b = row(ui, 46.);
-                            if !ui.clip.intersects(&b) {
-                                continue;
-                            }
-                            let menu = Menu::library_item(item);
-                            self.v.right_targets.push((b, menu.clone()));
-                            let (r, h) = hit(ui, &item.uri, b, &item.name);
-                            let on = self.route.uri() == item.uri;
-                            let on = ui
-                                .ctx
-                                .animate_bool(r.id.with("on"), on, Tuning::SMOOTH)
-                                .clamp(0., 1.);
-                            ui.painter().fill(
-                                b,
-                                13.,
-                                Color::white(0.14 * on + h * 0.08 * (1. - on)),
-                            );
-                            let cover = sub(b, 6., 6., 34., 34.);
-                            if item.kind == LibraryKind::Folder {
-                                ui.painter().icon(cover.center(), 24., Icon::Folder, ACCENT)
-                            } else {
-                                self.cover(
-                                    ui,
-                                    cover,
-                                    &item.art,
-                                    item.kind == LibraryKind::Artist,
-                                    Icon::Music,
-                                )
-                            }
-                            if !narrow {
-                                text(
-                                    ui,
-                                    sub(b, 50., 0., w - 59., 46.),
-                                    &item.name,
-                                    14.,
-                                    Weight::Medium,
-                                    MUTED.lerp(WHITE, on),
-                                )
-                            }
-                            if r.clicked() {
-                                let route = if item.kind == LibraryKind::YourEpisodes {
-                                    Some(Route::item(&format!(
-                                        "spotify:playlist:{YOUR_EPISODES_PLAYLIST_ID}"
-                                    )))
-                                } else {
-                                    Route::link(&item.uri)
-                                };
-                                if let Some(route) = route {
-                                    self.navigate_side(route, 6);
-                                } else {
-                                    self.open(ui.ctx, &item.uri)
-                                }
-                            }
-                            if r.secondary_clicked {
-                                let menu = Menu::library_item(item);
-                                self.popup(ui.ctx, menu)
-                            }
+        let field = self.v.search_rect;
+        let items = self.history_items();
+        let w = field.width().clamp(380., 560.);
+        let top = field.bottom() + 12.;
+        let tall = 32. + items.len().max(1) as f32 * LINE + 44. + 24.;
+        let x = (field.left() - 12.).clamp(self.look.gap, (ctx.screen.right() - w - self.look.gap).max(self.look.gap));
+        let panel = rect(x, top, w, tall.min(ctx.screen.bottom() - top - self.look.gap));
+        if self.v.search_history_open {
+            let i = &ctx.input;
+            let outside = i.pressed && i.pointer.is_some_and(|p| !panel.contains(p) && !field.contains(p));
+            let left = !self.v.searching && !i.down && !i.pressed && !i.released;
+            if outside || left || !i.focused || self.v.fullscreen {
+                self.v.search_history_open = false
+            }
+        }
+        let open = self.v.search_history_open;
+        let loading = self.v.history_loading;
+        let (mut gone, mut clear, mut browse) = (None, false, false);
+        let mut opened: Option<(RecentItem, Rect)> = None;
+        Panel::new("recent-searches", panel).presence(t).order(Order::Window).padding(12.).corner(self.look.radius).show(ctx, |ui| {
+            ui.opacity *= t;
+            ui.enabled = open;
+            ui.spacing = 0.;
+            let a = row(ui, 32.);
+            text(ui, sub(a, 8., 0., a.width() - 16., 28.), "Recent searches", 14., Weight::Semibold, MUTED);
+            if items.is_empty() {
+                let a = row(ui, LINE);
+                text(ui, sub(a, 8., 0., a.width() - 16., 32.), if loading { "Loading…" } else { "What you open from the search shows up here" }, 14., Weight::Regular, MUTED)
+            } else {
+                let h = ui.available_height() - 44.;
+                ScrollArea::new().id("recent").height(h).fade(4., 14.).show_rows(ui, LINE, items.len(), |ui, range| {
+                    for i in range {
+                        let item = &items[i];
+                        let b = row(ui, LINE);
+                        let (r, _) = hit(ui, ("recent", &item.uri), b, &item.title);
+                        let inside = ui.ctx.input.pointer.is_some_and(|p| b.contains(p) && ui.clip.contains(p)) || ui.ctx.shows_focus(r.id);
+                        let h = ui.ctx.animate_bool(r.id.with("inside"), inside, Tuning::SNAP);
+                        ui.painter().fill(b, 12., Color::white(0.08 * h));
+                        let person = item.uri.starts_with("spotify:user:");
+                        let round = item.kind == EntityKind::Artist || person || item.uri.starts_with("spotify:author:");
+                        let art = sub(b, 6., 6., 40., 40.);
+                        self.cover(ui, art, &item.art, round, if person { Icon::User } else { Icon::Music });
+                        text(ui, sub(b, 58., 6., b.width() - 104., 22.), &item.title, 14.5, Weight::Semibold, WHITE);
+                        text(ui, sub(b, 58., 28., b.width() - 104., 18.), &item.subtitle, 12.5, Weight::Regular, MUTED);
+                        let old = ui.opacity;
+                        ui.opacity *= h;
+                        if icon(ui, ("forget", &item.uri), sub(b, b.width() - 42., 9., 34., 34.), Icon::Close, "Remove from recent searches", false) {
+                            gone = Some(item.uri.clone())
+                        } else if r.clicked() {
+                            opened = Some((item.clone(), art))
                         }
-                    })
+                        ui.opacity = old;
+                    }
                 })
             }
+            let a = sub(ui.available(), 0., 8., ui.available_width(), 32.);
+            browse = chip(ui, "browse", sub(a, 6., 0., 142., 32.), "Browse categories", 13., false);
+            clear = !items.is_empty() && chip(ui, "clear", sub(a, 156., 0., 64., 32.), "Clear", 13., false)
+        });
+        if let Some(uri) = gone {
+            self.remove_history_item(&uri)
+        }
+        if clear {
+            self.clear_history()
+        }
+        if browse {
+            ctx.set_focus(None);
+            self.go(Route::Search(String::new()))
+        }
+        if let Some((item, from)) = opened {
+            ctx.set_focus(None);
+            match Route::link(&item.uri) {
+                Some(route) => {
+                    let round = item.kind == EntityKind::Artist;
+                    if !self.morph_open_overlay(route.clone(), item.art, round, Icon::Music, from) {
+                        self.go(route)
+                    }
+                }
+                None => self.go(Route::Search(item.title)),
+            }
         }
     }
-}
-fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bool {
-    let (r, h) = hit(ui, label, b, label);
-    let on = ui
-        .ctx
-        .animate_bool(r.id.with("on"), on, Tuning::SMOOTH)
-        .clamp(0., 1.);
-    let d = press(ui, &r);
-    let base = MUTED.lerp(WHITE, h);
-    let c = base.lerp(WHITE, on);
-    let mut p = ui.painter();
-    p.fill(b.shrink(d * 2.), 15., Color::white(h * 0.08));
-    p.icon(
-        vec2(b.left() + 23., b.center().y),
-        21. - d * 2.,
-        i,
-        if i == Icon::Heart {
-            PINK
-        } else {
-            base.lerp(ACCENT, on)
-        },
-    );
-    if narrow {
+    pub fn history_buttons(&mut self, ui: &mut Ui, a: Rect) {
+        let w = a.width() * 0.5;
+        for (i, ic, label, on) in [(0., Icon::ChevronLeft, "Back", !self.v.past.is_empty()), (1., Icon::ChevronRight, "Forward", !self.v.forward.is_empty())] {
+            let b = sub(a, i * w, 0., w, a.height());
+            if !on {
+                ui.painter().icon(b.center(), 19., ic, Color::white(0.26))
+            } else if icon(ui, label, b, ic, label, false) {
+                if i == 0. { self.history_back() } else { self.history_forward() }
+            }
+        }
+    }
+    /// The listener's picture, which opens the settings.
+    pub fn me(&mut self, ui: &mut Ui, a: Rect) {
+        let (r, h) = hit(ui, "me", a, "Profile and settings");
+        let art = match self.pages.get(&Route::Profile).map(AsRef::as_ref) {
+            Some(Page::Profile(p)) => p.avatar.clone(),
+            _ => ImageSet::default(),
+        };
+        self.cover(ui, a, &art, true, Icon::User);
+        let on = self.route == Route::Settings;
+        ui.painter().stroke(a.expand(2.), Corner::Capsule, 1.5, Color::white(h * 0.8).lerp(ACCENT, on as u8 as f32));
         if r.hovered {
-            tooltip(ui.ctx, r.id, b, label)
+            tooltip(ui.ctx, r.id, a, "Profile and settings")
         }
-    } else {
-        text(
-            ui,
-            sub(b, 46., 0., b.width() - 50., b.height()),
-            label,
-            15.5,
-            Weight::Semibold,
-            c,
-        )
+        if r.clicked() {
+            self.go(Route::Settings)
+        }
     }
-    r.clicked()
 }

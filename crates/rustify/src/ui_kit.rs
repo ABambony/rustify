@@ -7,6 +7,41 @@ pub const ACCENT: Color = Color::hex(0xc0adff);
 pub const INK: Color = Color::hex(0x1b1033);
 pub const PINK: Color = Color::hex(0xff83ac);
 pub const UV: Rect = rect(0., 0., 1., 1.);
+/// Sizes and glass of the layout, in points. The lab build changes them while the app runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "lab", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "lab", serde(default))]
+pub struct Look {
+    /// Blur radius of glass.
+    pub blur: f32,
+    /// How milky glass is, from 0 to 1.
+    pub tint: f32,
+    /// Brightest the artwork behind text may get, from 0 to 255. 54 keeps grey text at 4.5:1,
+    /// also on a tile.
+    pub light: f32,
+    /// Corner radius of panels.
+    pub radius: f32,
+    /// Space around and between panels.
+    pub gap: f32,
+    /// Width of the library and of the inspector.
+    pub side: f32,
+    /// Height of a track row.
+    pub row: f32,
+    /// Width of a cover in a shelf.
+    pub card: f32,
+}
+impl Default for Look {
+    fn default() -> Self {
+        Self { blur: 28., tint: 0.22, light: 54., radius: 26., gap: 12., side: 304., row: 48., card: 168. }
+    }
+}
+impl Look {
+    pub fn apply(&self, ctx: &mut Context) {
+        ctx.theme.thick.blur = self.blur;
+        ctx.theme.regular.blur = self.blur * 0.75;
+        ctx.theme.glass_tint = self.tint;
+    }
+}
 pub fn glow(ctx: &mut Context) -> ImageId {
     let mut pixels = Vec::with_capacity(256 * 256 * 4);
     for i in 0..65536 {
@@ -37,23 +72,6 @@ pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
         UV,
         c.fade(0.46),
     );
-}
-pub fn logo(ui: &mut Ui, a: Rect) {
-    let mut p = ui.painter();
-    let z = a.width();
-    for (i, h) in [0.35, 0.73, 1., 0.62, 0.34].iter().enumerate() {
-        let b = Rect::from_center_size(
-            a.center() + vec2((i as f32 - 2.) * z * 0.185, 0.),
-            vec2(z * 0.13, z * h),
-        );
-        p.gradient(
-            b,
-            Corner::Capsule,
-            Color::hex(0xffdbff),
-            Color::hex(0x9670ff),
-            vec2(0.2, 1.),
-        )
-    }
 }
 pub fn welcome_panel(id: impl Hash, screen: Rect, t: f32, offset: f32) -> Panel {
     let area = Rect::from_center_size(
@@ -483,10 +501,6 @@ pub fn draw_bio(
     clicked
 }
 
-pub fn title(ui: &mut Ui, s: &str) {
-    let a = row(ui, 48.);
-    text(ui, a, s, 33., Weight::Bold, WHITE)
-}
 pub fn heading(ui: &mut Ui, s: &str) {
     let a = row(ui, 35.);
     text(ui, a, s, 22., Weight::Bold, WHITE)
@@ -642,19 +656,147 @@ pub fn action(ui: &mut Ui, label: &str, i: Icon, primary: bool) -> bool {
     let a = ui.allocate(vec2(w, 36.));
     pill(ui, label, a, label, Some(i), primary)
 }
-pub fn empty(ui: &mut Ui, i: Icon, s: &str, detail: &str) {
-    let a = row(ui, 144.);
-    ui.painter()
-        .icon(a.center() - vec2(0., 38.), 32., i, ACCENT);
-    center(ui, a, s, 19., Weight::Semibold, WHITE);
-    center(
-        ui,
-        a.translate(vec2(0., 30.)),
-        detail,
-        14.,
-        Weight::Regular,
-        MUTED,
-    )
+/// Right-aligned text, for columns of numbers.
+pub fn right(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color) {
+    let w = ui.ctx.measure(s, size, weight).x.min(a.width());
+    text(ui, rect(a.right() - w - 0.5, a.top(), w + 1., a.height()), s, size, weight, c)
+}
+
+/// The five bars of the logo mark the current track; they move while it plays.
+pub fn bars(ui: &mut Ui, mid: Vec2, size: f32, playing: bool) {
+    // Low quality is the energy saver.
+    let moving = playing && !ui.ctx.theme.reduce_motion && ui.ctx.quality != Quality::Low;
+    if moving {
+        ui.ctx.request_repaint_after(Duration::from_millis(66));
+    }
+    let time = (ui.ctx.time % 3600.) as f32;
+    let mut p = ui.painter();
+    for (i, rest) in [0.35, 0.73, 1., 0.62, 0.34].into_iter().enumerate() {
+        let k = if moving { rest * (0.62 + 0.38 * (time * 5.2 + i as f32 * 1.7).sin()) } else { rest * 0.8 };
+        let b = Rect::from_center_size(mid + vec2((i as f32 - 2.) * size * 0.2, 0.), vec2(size * 0.12, size * k));
+        p.fill(b, Corner::Capsule, ACCENT);
+    }
+}
+
+/// A centered message with its action right below it.
+pub fn state(ui: &mut Ui, i: Icon, title: &str, detail: &str, action: Option<(&str, Icon)>) -> bool {
+    let a = row(ui, if action.is_some() { 226. } else { 164. });
+    ui.painter().icon(vec2(a.center().x, a.top() + 56.), 34., i, MUTED);
+    center(ui, sub(a, 0., 86., a.width(), 28.), title, 18., Weight::Semibold, WHITE);
+    center(ui, sub(a, 0., 114., a.width(), 24.), detail, 14., Weight::Regular, MUTED);
+    action.is_some_and(|(label, i)| {
+        let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 58.;
+        pill(ui, label, Rect::from_center_size(vec2(a.center().x, a.top() + 176.), vec2(w, 38.)), label, Some(i), true)
+    })
+}
+
+/// Placeholder in the shape of a page that is on its way.
+pub fn skeleton(ui: &mut Ui, head: f32, line: f32) {
+    let k = if ui.ctx.theme.reduce_motion { 1. } else { 0.78 + 0.22 * ((ui.ctx.time * 3.4) as f32).sin() };
+    ui.ctx.request_repaint_after(Duration::from_millis(66));
+    let c = Color::white(0.085 * k);
+    if head > 0. {
+        let a = row(ui, head);
+        let mut p = ui.painter();
+        p.fill(sub(a, 0., 0., head, head), head * 0.14, c);
+        p.fill(sub(a, head + 24., head * 0.2, a.width() * 0.36, 28.), 9., c);
+        p.fill(sub(a, head + 24., head * 0.2 + 42., a.width() * 0.22, 14.), 6., c);
+        ui.space(14.);
+    }
+    for i in 0..9 {
+        let a = row(ui, line - ui.spacing);
+        let z = a.height() - 8.;
+        let mut p = ui.painter();
+        p.fill(sub(a, 40., 4., z, z), z * 0.18, c);
+        p.fill(sub(a, 54. + z, a.height() * 0.5 - 13., a.width() * (0.2 + 0.05 * (i % 4) as f32), 11.), 5., c);
+        p.fill(sub(a, 54. + z, a.height() * 0.5 + 4., a.width() * 0.13, 9.), 4., c);
+    }
+}
+
+/// Rectangles of a grid with `n` cells. Those out of view are left out.
+pub fn cells(ui: &mut Ui, n: usize, cols: usize, gap: Vec2, h: f32) -> Vec<(usize, Rect)> {
+    let lines = n.div_ceil(cols);
+    let a = row(ui, (lines as f32 * (h + gap.y) - gap.y).max(0.));
+    let w = (a.width() + gap.x) / cols as f32 - gap.x;
+    let line = |y: f32| ((y - a.top()) / (h + gap.y)).max(0.);
+    let (first, last) = (line(ui.clip.top()).floor() as usize, line(ui.clip.bottom()).ceil() as usize);
+    (first * cols..(last * cols).min(n))
+        .map(|i| (i, sub(a, (i % cols) as f32 * (w + gap.x), (i / cols) as f32 * (h + gap.y), w, h)))
+        .filter(|(_, b)| b.intersects(&ui.clip))
+        .collect()
+}
+
+/// Where items of these widths go in lines no wider than `w`: x, and the number of the line.
+pub fn flow(widths: &[f32], gap: f32, w: f32) -> Vec<(f32, usize)> {
+    let (mut x, mut line) = (0., 0);
+    let mut out = Vec::with_capacity(widths.len());
+    for a in widths {
+        if x > 0. && x + a > w + 0.5 {
+            (x, line) = (0., line + 1)
+        }
+        out.push((x, line));
+        x += a + gap
+    }
+    out
+}
+
+/// Wrapped text, cut to `lines`.
+pub fn clamp(ui: &mut Ui, s: &str, size: f32, weight: Weight, w: f32, lines: usize) -> std::rc::Rc<rust_glass::text::TextLayout> {
+    let style = TextStyle::new(size).weight(weight).wrap(w);
+    let whole = ui.layout_text(s, &style);
+    let max = ui.layout_text("A", &style).size.y * (lines as f32 + 0.5);
+    if whole.size.y <= max {
+        return whole;
+    }
+    let (mut low, mut high) = (0, s.chars().count());
+    while low < high {
+        let n = (low + high).div_ceil(2);
+        if ui.layout_text(&ellipsize(s, n), &style).size.y <= max { low = n } else { high = n - 1 }
+    }
+    ui.layout_text(&ellipsize(s, low), &style)
+}
+
+/// A message that is alone on its page does not stick to the top edge.
+pub fn lower(ui: &mut Ui) {
+    let h = ui.ctx.screen.height();
+    ui.space((h * 0.16 / 4.).round() * 4.)
+}
+
+pub fn page_title(ui: &mut Ui, s: &str) {
+    let a = row(ui, 40.);
+    text(ui, a, s, 30., Weight::Bold, WHITE)
+}
+
+pub fn section_title(ui: &mut Ui, s: &str) {
+    let a = row(ui, 32.);
+    text(ui, a, s, 20., Weight::Bold, WHITE)
+}
+
+/// A small choice in a line of choices. The chosen one is filled.
+pub fn chip(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, size: f32, on: bool) -> bool {
+    let (r, h) = hit(ui, key, a, s);
+    let d = press(ui, &r);
+    let t = ui.ctx.animate_bool(r.id.with("sel"), on, Tuning::SNAP);
+    ui.painter().fill(a.shrink(d), Corner::Capsule, Color::white(0.09 + 0.07 * h).lerp(WHITE, t));
+    center(ui, a, s, size, Weight::Semibold, WHITE.lerp(INK, t));
+    r.clicked()
+}
+
+/// A tooltip to the right of `a`. Above it would cover the neighbor in the rail.
+pub fn beside(ui: &mut Ui, id: Id, a: Rect, label: &str) {
+    let half = (ui.ctx.measure(label, 12., Weight::Medium).x + 22.) * 0.5;
+    let mid = vec2(a.right() + 12. + half, a.center().y + 22.);
+    tooltip(ui.ctx, id, Rect::from_center_size(mid, Vec2::ZERO), label)
+}
+
+/// Corner radius of a square cover. Spotify prints labels into the corners of its own covers,
+/// so it has to stay small.
+pub fn cover_radius(width: f32) -> f32 {
+    (width * 0.05).clamp(6., 20.)
+}
+pub fn folder_art(ui: &mut Ui, a: Rect) {
+    ui.painter().fill(a, cover_radius(a.width()), Color::white(0.1));
+    ui.painter().icon(a.center(), a.width() * 0.44, Icon::Folder, ACCENT)
 }
 pub fn spinner(ui: &mut Ui, mid: Vec2, alpha: f32) {
     let tick = (ui.ctx.time * 12.) as usize;
@@ -671,6 +813,12 @@ pub fn spinner(ui: &mut Ui, mid: Vec2, alpha: f32) {
     }
     ui.ctx.request_repaint_after(Duration::from_millis(75));
 }
+/// Luma that all but the brightest twentieth of an RGBA picture stays below.
+fn brightest(rgba: &[u8]) -> f32 {
+    let mut luma: Vec<f32> = rgba.chunks_exact(4).map(|p| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32).collect();
+    luma.sort_by(f32::total_cmp);
+    luma.get(luma.len() * 19 / 20).copied().unwrap_or(0.)
+}
 struct ImageEntry {
     id: ImageId,
     bytes: usize,
@@ -679,6 +827,7 @@ struct ImageEntry {
     seen: u64,
     aspect: f32,
     blur: ImageId,
+    light: f32,
 }
 // Base RGBA surfaces, before GPU mipmaps. Keep visible covers through transitions.
 const ART_BUDGET: usize = 48 * 1024 * 1024;
@@ -765,6 +914,7 @@ impl Art {
             }
             self.failed.remove(&u);
             let size = bytes.len() + backdrop.len();
+            let light = brightest(&backdrop);
             self.bytes += size;
             self.images.insert(
                 u,
@@ -776,6 +926,7 @@ impl Art {
                     born: ctx.time,
                     seen: ctx.frame,
                     aspect: w as f32 / h as f32,
+                    light,
                 },
             );
             self.trim(ctx);
@@ -785,7 +936,8 @@ impl Art {
             self.failed.insert(u, ctx.time);
         }
     }
-    pub fn wallpaper(&mut self, ctx: &mut Context, art: Option<&ImageSet>, g: ImageId, color: u32) {
+    /// `light` is the brightest the picture may get behind text, from 0 to 255.
+    pub fn wallpaper(&mut self, ctx: &mut Context, art: Option<&ImageSet>, g: ImageId, color: u32, light: f32) {
         let id = art.and_then(|art| {
             art.sources.iter().find_map(|s| {
                 self.images.get_mut(&s.url).map(|e| {
@@ -839,7 +991,13 @@ impl Art {
                 Color::hex(0x080714).fade(0.48),
                 Color::hex(0x080714).fade(0.75),
                 vec2(-0.14, 1.),
-            )
+            );
+            drop(p);
+            // Bright covers get a second veil, as strong as grey text needs, that moves with the crossfade.
+            let bright = self.images.values().filter(|e| Some(e.blur) == self.wall).map(|e| e.light).fold(0., f32::max);
+            let bright = ctx.animate(Id::new("wall-light"), bright, Tuning::SMOOTH);
+            let veil = |kept: f32| Color::hex(0x080714).fade((1. - light / (bright * kept).max(1.)).clamp(0., 1.));
+            ctx.background().gradient(s, 0., veil(0.52), veil(0.25), vec2(-0.14, 1.))
         }
     }
     pub fn color(&self, art: &ImageSet) -> Option<u32> {
@@ -928,7 +1086,7 @@ impl Desk {
         let corner = if round {
             Corner::Capsule
         } else {
-            Corner::Radius((a.width() * 0.17).min(42.))
+            Corner::Radius(cover_radius(a.width()))
         };
         let big = a.width() > 90.;
         let url = art.pick(if a.width() > 230. {
@@ -1022,23 +1180,21 @@ impl Desk {
 
     /// Floating artwork used by shared-element page transitions. Prefers the
     /// largest already loaded source so the card never flashes its fallback.
+    /// `round` goes from 0, a square cover, to 1, a circle.
     pub fn morph_cover(
         &mut self,
         ui: &mut Ui,
         a: Rect,
         art: &ImageSet,
-        round: bool,
+        round: f32,
         fallback: Icon,
         alpha: f32,
     ) {
         if !ui.clip.intersects(&a) || a.width() < 0.5 {
             return;
         }
-        let corner = if round {
-            Corner::Capsule
-        } else {
-            Corner::Radius((a.width() * 0.17).min(42.))
-        };
+        let square = cover_radius(a.width());
+        let corner = Corner::Circular(square + (a.width() * 0.5 - square) * round);
         let target_url = art.pick(if a.width() > 230. {
             520
         } else if a.width() > 90. {
@@ -1105,6 +1261,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn chips_that_do_not_fit_go_to_the_next_line() {
+        assert_eq!(flow(&[60., 60., 60.], 4., 188.), [(0., 0), (64., 0), (128., 0)]);
+        assert_eq!(flow(&[60., 60., 60.], 4., 187.), [(0., 0), (64., 0), (0., 1)]);
+        // One that never fits still gets a line and does not leave an empty one above it.
+        assert_eq!(flow(&[300., 60.], 4., 188.), [(0., 0), (0., 1)]);
+        assert_eq!(flow(&[], 4., 188.), []);
+    }
+    #[test]
     fn profile_photo_has_one_extra_slot_and_is_deduplicated() {
         let mut art = Art::default();
         for i in 0..MAX_PENDING_ART {
@@ -1142,6 +1306,16 @@ mod tests {
         art.clear(&mut ctx);
         assert_eq!(art.bytes, 0);
         assert!(art.images.is_empty() && art.wall.is_none());
+    }
+
+    #[test]
+    fn brightness_ignores_a_few_bright_pixels() {
+        let mut rgba = vec![40u8; 100 * 4];
+        rgba[..4 * 4].fill(255);
+        assert!((brightest(&rgba) - 40.).abs() < 0.5);
+        rgba[..10 * 4].fill(255);
+        assert!(brightest(&rgba) > 250.);
+        assert_eq!(brightest(&[]), 0.);
     }
 
     #[test]

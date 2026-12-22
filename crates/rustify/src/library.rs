@@ -1,218 +1,405 @@
+//! The library: the column that is always there, its cover grid, track tables, local files and settings.
 use super::*;
 use menus::Menu;
-use rust_glass::animation::Spring;
+use rust_glass::widgets::scroll::{scroll_offset, scroll_to, set_scroll_offset};
+use std::rc::Rc;
+
+/// Library filters. At most four choices; none selected means everything.
+pub const KINDS: [&str; 6] = ["Playlists", "Albums", "Artists", "Podcasts", "Audiobooks", "Folders"];
+/// Height of an entry in the column, and of a cover in the rail.
+const ITEM: f32 = 44.;
+const RAIL_ITEM: f32 = 52.;
+const SHORTCUTS: [(&str, &str); 9] = [
+    ("Space", "Play or pause"),
+    ("Ctrl ← →", "Previous or next"),
+    ("Ctrl ↑ ↓", "Volume"),
+    ("M", "Mute"),
+    ("Ctrl K", "Search"),
+    ("L", "Lyrics"),
+    ("Q", "Queue"),
+    ("F11", "Full screen"),
+    ("Esc", "Close"),
+];
+
+/// The filtered library, kept until the library, the kind or the query changes.
+pub struct Found {
+    page: Arc<Page>,
+    kind: Option<usize>,
+    q: String,
+    items: Rc<Vec<LibraryItem>>,
+}
+/// A track table.
+pub struct Rows<'a> {
+    pub name: &'a str,
+    pub uri: &'a str,
+    pub tracks: &'a [Track],
+    /// Set for the listener's own playlist: its rows can be moved and removed from the menu.
+    pub own: Option<&'a PlaylistPage>,
+    pub limit: usize,
+    /// Album pages leave covers out, they would all be the same.
+    pub art: bool,
+}
+pub fn item_route(i: &LibraryItem) -> Option<Route> {
+    match i.kind {
+        LibraryKind::YourEpisodes => Some(Route::item(&format!("spotify:playlist:{YOUR_EPISODES_PLAYLIST_ID}"))),
+        LibraryKind::Folder => Some(Route::Library(i.uri.clone())),
+        _ => Route::link(&i.uri),
+    }
+}
+/// "Album, Vera Lund": the kind first, then whatever is known.
+pub fn item_line(i: &LibraryItem) -> String {
+    use LibraryKind::*;
+    let kind = match i.kind {
+        Playlist => "Playlist",
+        Album => "Album",
+        Artist => "Artist",
+        Show | YourEpisodes | Episode => "Podcast",
+        Audiobook => "Audiobook",
+        Folder => "Folder",
+        LikedSongs | Other => "",
+    };
+    let count = i.count.filter(|_| i.kind == LikedSongs && i.subtitle.is_empty()).map(|n| format!("{n} songs"));
+    let more = count.as_deref().unwrap_or(&i.subtitle);
+    // Spotify repeats the kind for artists.
+    let more = if more == kind || !readable(more) { "" } else { more };
+    [kind, more].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+/// Owners who never chose a name come as a generated id, which tells a reader nothing.
+pub fn readable(name: &str) -> bool {
+    let generated = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    !(name.len() >= 20 && name.bytes().all(generated) && name.bytes().any(|b| b.is_ascii_digit()))
+}
+fn item_icon(i: &LibraryItem) -> Icon {
+    match i.kind {
+        LibraryKind::LikedSongs => Icon::Heart,
+        LibraryKind::Folder => Icon::Folder,
+        LibraryKind::Artist => Icon::User,
+        LibraryKind::Show | LibraryKind::YourEpisodes | LibraryKind::Episode => Icon::Mic,
+        _ => Icon::Music,
+    }
+}
+fn item_card(i: &LibraryItem) -> Card {
+    let round = i.kind == LibraryKind::Artist;
+    let uri = item_route(i).map_or_else(|| i.uri.clone(), |r| r.uri().to_owned());
+    Card { uri, kind: if round { EntityKind::Artist } else { EntityKind::Other }, title: i.name.clone(), subtitle: item_line(i), art: i.art.clone(), color: i.color, round, track: None }
+}
+/// Whether an entry belongs under `kind`, an index into [`KINDS`]. Folders hold playlists, so
+/// they are under both.
+fn fits(i: &LibraryItem, kind: usize) -> bool {
+    use LibraryKind::*;
+    match kind {
+        0 => matches!(i.kind, Playlist | LikedSongs | Folder),
+        1 => i.kind == Album,
+        2 => i.kind == Artist,
+        3 => matches!(i.kind, Show | YourEpisodes | Episode),
+        4 => i.kind == Audiobook,
+        _ => i.kind == Folder,
+    }
+}
+/// Entries of one kind that match `q`, pinned ones first.
+fn filter(all: &[LibraryItem], kind: Option<usize>, q: &str) -> Vec<LibraryItem> {
+    let q = q.trim().to_lowercase();
+    let mut out: Vec<_> = all
+        .iter()
+        .filter(|i| {
+            kind.is_none_or(|k| fits(i, k)) && (q.is_empty() || i.name.to_lowercase().contains(&q) || i.subtitle.to_lowercase().contains(&q))
+        })
+        .cloned()
+        .collect();
+    out.sort_by_key(|i| !i.pinned);
+    out
+}
+
 impl Desk {
-    pub fn library_page(&mut self, ui: &mut Ui, l: &LibraryV3) {
-        let route = self.route.clone();
-        let folder = route.uri();
-        let label = self
-            .library()
-            .iter()
-            .find(|x| x.uri == folder)
-            .map_or("Your Library", |x| x.name.as_str());
-        let a = row(ui, 54.);
-        text(
-            ui,
-            sub(a, 0., 0., a.width() - 150., 54.),
-            label,
-            33.,
-            Weight::Bold,
-            WHITE,
-        );
-        if pill(
-            ui,
-            "new",
-            sub(a, a.width() - 122., 7., 122., 40.),
-            "Create",
-            Some(Icon::Plus),
-            true,
-        ) {
+    /// What the column and the grid show, or the `whole` library for the rail.
+    pub fn found(&mut self, whole: bool) -> Option<Rc<Vec<LibraryItem>>> {
+        let page = self.pages.get(&Route::library())?.clone();
+        let (kind, q) = if whole { (None, "") } else { (self.v.kind, self.v.query.as_str()) };
+        if let Some(f) = self.v.found[whole as usize].as_ref().filter(|f| Arc::ptr_eq(&f.page, &page) && f.kind == kind && f.q == q) {
+            return Some(f.items.clone());
+        }
+        let items = Rc::new(filter(self.library(), kind, q));
+        self.v.found[whole as usize] = Some(Found { page, kind, q: q.to_owned(), items: items.clone() });
+        Some(items)
+    }
+    fn places(&self) -> [(Icon, &'static str, Route, bool); 3] {
+        [
+            (Icon::Home, "Home", Route::home(), matches!(self.route, Route::Home(_))),
+            (Icon::Clock, "Recents", Route::Recents(0), matches!(self.route, Route::Recents(_))),
+            (Icon::Folder, "Local files", Route::Files, self.route == Route::Files),
+        ]
+    }
+    fn visit(&mut self, route: Route) {
+        let index = sidebar_index(&route).unwrap_or_default();
+        self.navigate_side(route, index)
+    }
+    fn fold_library(&mut self, compact: bool) {
+        self.extra.compact = compact;
+        self.save()
+    }
+    /// The library column: search, places, and everything saved.
+    pub fn shelf(&mut self, ui: &mut Ui) {
+        let a = ui.available();
+        let w = a.width() - 32.;
+        self.history_buttons(ui, sub(a, 8., 12., 68., 36.));
+        self.dj_button(sub(a, a.width() - 90., 13., 34., 34.));
+        self.me(ui, sub(a, a.width() - 46., 15., 30., 30.));
+        ui.in_rect("find", sub(a, 16., 60., w, 36.), |ui| self.search_box(ui, w, if w < 250. { "Search" } else { "Search library and Spotify" }));
+        let b = sub(a, 16., 108., w, 48.);
+        let cell = (w - 8.) / 3.;
+        for (n, (i, label, route, on)) in self.places().into_iter().enumerate() {
+            let c = sub(b, n as f32 * (cell + 4.), 0., cell, 48.);
+            let (r, h) = hit(ui, label, c, label);
+            let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
+            let color = MUTED.lerp(WHITE, h.max(t));
+            ui.painter().fill(c, 14., Color::white(0.13 * t + 0.07 * h * (1. - t)));
+            ui.painter().icon(vec2(c.center().x, c.top() + 17.), 18., i, color);
+            center(ui, sub(c, 0., 27., cell, 16.), label, 12., Weight::Medium, color);
+            if r.clicked() {
+                self.visit(route)
+            }
+        }
+        let b = sub(a, 16., 172., w, 28.);
+        text(ui, sub(b, 0., 0., 72., 28.), "Library", 17., Weight::Bold, WHITE);
+        let name = ui.ctx.measure("Library", 17., Weight::Bold).x;
+        if icon(ui, "fold", sub(b, name + 4., 0., 28., 28.), Icon::ChevronLeft, "Show covers only", false) {
+            self.fold_library(true)
+        }
+        if icon(ui, "grid", sub(b, w - 64., 0., 28., 28.), Icon::Grid, "Open as a grid", self.route == Route::library()) {
+            self.visit(Route::library())
+        }
+        if icon(ui, "create", sub(b, w - 28., 0., 28., 28.), Icon::Plus, "Create playlist or folder", false) {
             self.popup(ui.ctx, Menu::Create)
         }
-        ui.add(
-            Segmented::new(
-                &mut self.v.filter,
-                &[
-                    "All",
-                    "Playlists",
-                    "Albums",
-                    "Artists",
-                    "Podcasts",
-                    "Books",
-                    "Folders",
-                ],
-            )
-            .fit()
-            .width(650.),
-        );
-        ui.space(4.);
-        let filter = self.v.filter;
-        let w = ui.available_width();
-        let stride = 73.;
-        let mut next_slot = 0usize;
-        let mut max_h = 0f32;
-        let mut rows: Vec<(usize, f32, f32, bool)> = Vec::new();
-        for (i, item) in l.items.iter().enumerate() {
-            use LibraryKind::*;
-            let k = match item.kind {
-                Playlist | LikedSongs => 1,
-                Album => 2,
-                Artist => 3,
-                Show | YourEpisodes => 4,
-                Audiobook => 5,
-                Folder => 6,
-                _ => 0,
-            };
-            let visible = filter == 0 || filter == k;
-            let prev = self.v.lib_pos.get(&item.uri).copied();
-            if !visible && prev.is_none() {
-                continue;
-            }
-            let target_y = if visible {
-                let y = next_slot as f32 * stride;
-                next_slot += 1;
-                self.v.lib_pos.insert(item.uri.clone(), y);
-                y
-            } else {
-                prev.unwrap_or(0.)
-            };
-            let id = ui.make_id(("librow", &item.uri));
-            if visible && prev.is_none() {
-                ui.ctx.set(id.with("vis"), Spring::new(0.0));
-            }
-            let y = ui
-                .ctx
-                .animate(id.with("y"), target_y, Tuning::new(0.36, 0.9));
-            let vis = ui
-                .ctx
-                .animate_bool(id.with("vis"), visible, Tuning::new(0.24, 1.0));
-            if visible || vis > 0.01 {
-                max_h = max_h.max(y.max(target_y) + 69.);
-            }
-            if vis > 0.01 || visible {
-                rows.push((i, y, vis, visible));
+        let kinds = self.kinds(ui, sub(a, 16., 208., w, 28.));
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 216. + kinds), max: a.max }, false)
+    }
+    /// Filters for the kinds the library has, in as many lines as they need. Returns their height.
+    fn kinds(&mut self, ui: &mut Ui, a: Rect) -> f32 {
+        let size = 12.5;
+        // The chosen one stays even when nothing is left of its kind, so it can be turned off.
+        let all = self.library();
+        let shown: Vec<usize> = (0..KINDS.len()).filter(|k| self.v.kind == Some(*k) || all.iter().any(|i| fits(i, *k))).collect();
+        let words: Vec<f32> = shown.iter().map(|k| ui.ctx.measure(KINDS[*k], size, Weight::Semibold).x).collect();
+        let spare = (a.width() + 4. - words.iter().map(|w| w + 4.).sum::<f32>()) / words.len().max(1) as f32;
+        let pad = if spare < 14. { 22. } else { spare.min(28.) };
+        let widths: Vec<f32> = words.iter().map(|w| w + pad).collect();
+        let at = flow(&widths, 4., a.width());
+        for (n, i) in shown.into_iter().enumerate() {
+            let on = self.v.kind == Some(i);
+            if chip(ui, ("kind", i), sub(a, at[n].0, at[n].1 as f32 * 32., widths[n], 28.), KINDS[i], size, on) {
+                self.v.kind = (!on).then_some(i)
             }
         }
+        28. + 32. * at.last().map_or(0, |p| p.1) as f32
+    }
+    fn items(&mut self, ui: &mut Ui, a: Rect, rail: bool) {
+        let route = Route::library();
+        let line = sub(a, 16., 4., a.width() - 32., 36.);
+        let Some(items) = self.found(rail) else {
+            if self.errors.contains_key(&route) {
+                if !rail {
+                    text(ui, line, "Couldn’t load your library", 13., Weight::Regular, MUTED);
+                }
+                if icon(ui, "again", sub(a, a.width() * 0.5 - 18., 40., 36., 36.), Icon::Repeat, "Try again", false) {
+                    self.reload(route)
+                }
+            } else {
+                ui.in_rect("wait", a.shrink2(vec2(16., 4.)), |ui| skeleton(ui, 0., ITEM));
+            }
+            return;
+        };
+        if items.is_empty() {
+            let q = self.v.query.trim();
+            let what = self.v.kind.map_or("Nothing".into(), |k| format!("No {}", KINDS[k].to_lowercase()));
+            let s = if q.is_empty() { format!("{what} in your library yet") } else { format!("{what} in your library for “{q}”") };
+            text(ui, line, &s, 13., Weight::Regular, MUTED);
+            return;
+        }
+        let h = if rail { RAIL_ITEM } else { ITEM };
+        self.v.shelf_row = self.v.shelf_row.min(items.len() - 1);
+        let mut moved = None;
+        ui.in_rect("list", a, |ui| {
+            ui.spacing = 0.;
+            let key = ui.make_id("filter");
+            let now = if rail { Id::new("all") } else { Id::new((self.v.kind, &self.v.query)) };
+            if ui.ctx.try_get::<Id>(key) != Some(now) {
+                ui.ctx.set(key, now);
+                set_scroll_offset(ui, "items", Vec2::ZERO);
+            }
+            ScrollArea::new().id("items").fade(8., 24.).insets(0., 12.).show_rows(ui, h, items.len(), |ui, range| {
+                for n in range {
+                    let b = row(ui, h);
+                    if let Some(step) = self.item(ui, b, &items[n], n, rail) {
+                        let next = n.saturating_add_signed(step).min(items.len() - 1);
+                        self.v.shelf_row = next;
+                        ui.ctx.set_focus(Some(ui.make_id(("item", &items[next].uri))));
+                        moved = Some(next as f32 * h)
+                    }
+                }
+            });
+            if let Some(y) = moved {
+                let at = scroll_offset(ui, "items").y;
+                scroll_to(ui, "items", vec2(0., at.clamp((y + h * 2. - a.height()).max(0.), y)))
+            }
+        })
+    }
+    /// One library entry. Returns a step when the arrow keys leave it.
+    fn item(&mut self, ui: &mut Ui, b: Rect, i: &LibraryItem, n: usize, rail: bool) -> Option<isize> {
+        let id = ui.make_id(("item", &i.uri));
+        let c = b.shrink2(vec2(8., 0.));
+        self.v.right_targets.push((c, Menu::library_item(i)));
+        let r = ui.interact(id, c, Sense::Click);
+        if let Some(node) = ui.access(id, rust_glass::accessibility::Role::Button, c) {
+            node.label(&i.name);
+        }
+        if n == self.v.shelf_row {
+            ui.ctx.focusable(id)
+        }
+        let h = ui.ctx.animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
+        let route = item_route(i);
+        let open = route.as_ref().is_some_and(|x| x.uri() == self.route.uri());
+        let t = ui.ctx.animate_bool(id.with("on"), open, Tuning::SNAP);
+        let plays = self.audio.is_context_active(route.as_ref().map_or(&i.uri, |r| r.uri()));
+        ui.painter().fill(c, 12., Color::white(0.14 * t + 0.07 * h * (1. - t)));
+        let z = if rail { 44. } else { 34. };
+        let art = if rail { Rect::from_center_size(b.center(), Vec2::splat(z)) } else { sub(c, 8., 5., z, z) };
+        if i.kind == LibraryKind::Folder {
+            folder_art(ui, art)
+        } else {
+            self.cover(ui, art, &i.art, i.kind == LibraryKind::Artist, item_icon(i))
+        }
+        if rail {
+            if plays {
+                let m = Rect::from_center_size(art.max - vec2(9., 9.), vec2(20., 20.));
+                ui.painter().fill(m, 6., INK.fade(0.9));
+                bars(ui, m.center(), 11., self.audio.is_playing())
+            }
+            if r.hovered {
+                beside(ui, id, c, &i.name)
+            }
+        } else {
+            let w = c.width() - 52. - if plays { 32. } else { 8. };
+            let line = item_line(i);
+            // Without a second line the name sits in the middle.
+            let y = if line.is_empty() && !i.pinned { 12. } else { 4. };
+            text(ui, sub(c, 52., y, w, 20.), &i.name, 14., Weight::Semibold, if plays { ACCENT } else { WHITE });
+            let pin = if i.pinned { 16. } else { 0. };
+            if i.pinned {
+                ui.painter().icon(vec2(c.left() + 58., c.top() + 32.), 13., Icon::Pin, ACCENT)
+            }
+            text(ui, sub(c, 52. + pin, 23., w - pin, 17.), &line, 12., Weight::Regular, MUTED);
+            if plays {
+                bars(ui, vec2(c.right() - 18., c.center().y), 14., self.audio.is_playing())
+            }
+        }
+        ui.focus_ring(id, c.shrink(3.), 10.);
+        if r.hovered {
+            ui.ctx.cursor = rust_glass::context::Cursor::Pointer
+        }
+        if r.clicked() {
+            self.v.shelf_row = n;
+            match route {
+                Some(route) => {
+                    // The filter stays, so several matches can be opened in a row.
+                    let q = self.v.query.clone();
+                    self.navigate_side(route, 5 + n);
+                    self.v.query = q
+                }
+                None => self.open(ui.ctx, &i.uri),
+            }
+        } else if r.secondary_clicked {
+            self.popup(ui.ctx, Menu::library_item(i))
+        }
+        if !r.focused {
+            return None;
+        }
+        [(Key::Down, 1), (Key::Up, -1)].into_iter().find(|(k, _)| ui.ctx.input.take_key(*k)).map(|(_, step)| step)
+    }
+    /// The library when only covers fit. `unfold` offers the way back to names.
+    pub fn rail(&mut self, ui: &mut Ui, unfold: bool) {
+        let a = ui.available();
+        self.history_buttons(ui, sub(a, 8., 12., 52., 32.));
+        let find = (Icon::Search, "Search", Route::Search(String::new()), matches!(self.route, Route::Search(_)));
+        let all = (Icon::Library, "Library", Route::library(), matches!(self.route, Route::Library(_)));
+        let places = std::iter::once(find).chain(self.places()).chain([all]);
+        for (n, (i, label, route, on)) in places.enumerate() {
+            let b = sub(a, 12., 48. + n as f32 * 36., 44., 34.);
+            let (r, h) = hit(ui, label, b, label);
+            let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
+            ui.painter().fill(b, 12., Color::white(0.14 * t + 0.07 * h * (1. - t)));
+            ui.painter().icon(b.center(), 19., i, MUTED.lerp(WHITE, h.max(t)));
+            if r.hovered {
+                beside(ui, r.id, b, label)
+            }
+            if r.clicked() {
+                self.v.focus_search = i == Icon::Search;
+                self.visit(route)
+            }
+        }
+        let dj = self.dj_access == Some(true);
+        let mut low = a.height() - 42.;
+        self.me(ui, sub(a, 19., low, 30., 30.));
+        if dj {
+            low -= 42.
+        }
+        self.dj_button(sub(a, 17., low, 34., 34.));
+        if unfold {
+            low -= 38.;
+            let b = sub(a, 12., low, 44., 34.);
+            if icon(ui, "unfold", b, Icon::ChevronRight, "", false) {
+                self.fold_library(false)
+            }
+            let id = ui.make_id("unfold");
+            ui.ctx.access_label(id, "Show names");
+            if ui.ctx.input.pointer.is_some_and(|p| b.contains(p)) {
+                beside(ui, id, b, "Show names")
+            }
+        }
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 236.), max: vec2(a.right(), a.top() + low - 4.) }, true)
+    }
+    /// The library as covers, for people who search by eye. It follows the filters of the column.
+    pub fn library_page(&mut self, ui: &mut Ui, route: &Route, l: &LibraryV3) {
         ui.spacing = 0.;
-        let area = ui.allocate(vec2(w, max_h.max(if next_slot > 0 { 69. } else { 0. })));
-        let base_alpha = ui.opacity;
-        for &(i, y, vis, visible) in &rows {
-            let item = &l.items[i];
-            use LibraryKind::*;
-            let (label, ic) = match item.kind {
-                Playlist => ("Playlist", Icon::Music),
-                Album => ("Album", Icon::Music),
-                Artist => ("Artist", Icon::User),
-                Show => ("Podcast", Icon::Mic),
-                Audiobook => ("Audiobook", Icon::Library),
-                Folder => ("Folder", Icon::Folder),
-                LikedSongs => ("Collection", Icon::Heart),
-                YourEpisodes => ("Episodes", Icon::Mic),
-                _ => ("Saved", Icon::Star),
-            };
-            let b = rect(area.left(), area.top() + y, w, 69.);
-            if !b.intersects(&ui.clip) || vis <= 0.01 {
+        let root = route.uri().is_empty();
+        let name = self.library().iter().find(|i| i.uri == route.uri()).map_or("Library".into(), |i| i.name.clone());
+        page_title(ui, &name);
+        ui.space(12.);
+        if root && self.v.rail {
+            let a = Rect::from_min_size(ui.next_pos(), vec2(ui.available_width(), 32.));
+            let kinds = self.kinds(ui, sub(a, 0., 0., (a.width() - 44.).min(480.), 28.));
+            row(ui, kinds);
+            if icon(ui, "create", sub(a, a.width() - 32., -2., 32., 32.), Icon::Plus, "Create playlist or folder", false) {
+                self.popup(ui.ctx, Menu::Create)
+            }
+            ui.space(16.);
+        }
+        let found = if root { self.found(false).unwrap_or_default() } else { Rc::default() };
+        let items = if root { &found[..] } else { &l.items[..] };
+        if items.is_empty() {
+            let (title, hint) = if root { ("Nothing here", "Choose another filter, or clear the search") } else { ("This folder is empty", "Move playlists here from their menu") };
+            state(ui, if root { Icon::Library } else { Icon::Folder }, title, hint, None);
+            return;
+        }
+        let w = ui.available_width();
+        let cols = ((w + 18.) / (self.look.card + 18.)).round().max(2.) as usize;
+        let z = (w + 18.) / cols as f32 - 18.;
+        for (n, b) in cells(ui, items.len(), cols, vec2(18., 20.), z + 46.) {
+            let i = &items[n];
+            if i.kind != LibraryKind::Folder {
+                self.tile(ui, ("tile", &i.uri), b, &item_card(i), Menu::library_item(i));
                 continue;
             }
-            ui.opacity = base_alpha * vis.clamp(0., 1.);
-            let interactive = visible && vis > 0.04;
-            let (clicked, secondary, h) = if interactive {
-                let (r, h) = hit(ui, ("lib", &item.uri), b, &item.name);
-                (r.clicked(), r.secondary_clicked, h)
-            } else {
-                (false, false, 0.)
-            };
-            if interactive {
-                let menu = Menu::library_item(item);
-                self.v.right_targets.push((b, menu));
+            let (r, h) = hit(ui, ("tile", &i.uri), b, &i.name);
+            self.v.right_targets.push((b, Menu::library_item(i)));
+            folder_art(ui, sub(b, 0., 0., z, z));
+            text(ui, sub(b, 1., z + 7., z - 2., 21.), &i.name, 14.5, Weight::Semibold, WHITE.lerp(ACCENT, h));
+            text(ui, sub(b, 1., z + 27., z - 2., 19.), &item_line(i), 13., Weight::Regular, MUTED);
+            if r.clicked() {
+                self.go(Route::Library(i.uri.clone()))
+            } else if r.secondary_clicked {
+                self.popup(ui.ctx, Menu::library_item(i))
             }
-            ui.painter().fill(b, 14., Color::white(0.035 + h * 0.075));
-            self.cover(
-                ui,
-                sub(b, 9., 8., 53., 53.),
-                &item.art,
-                item.kind == Artist,
-                ic,
-            );
-            text(
-                ui,
-                sub(b, 78., 8., w - 232., 27.),
-                &item.name,
-                16.,
-                Weight::Semibold,
-                WHITE,
-            );
-            let subtitle = if item.subtitle.is_empty() {
-                label.into()
-            } else {
-                format!("{label}   ·   {}", item.subtitle)
-            };
-            text(
-                ui,
-                sub(b, 78., 35., w - 232., 24.),
-                &subtitle,
-                14.,
-                Weight::Regular,
-                MUTED,
-            );
-            if item.pinned {
-                ui.painter()
-                    .icon(vec2(b.right() - 134., b.center().y), 18., Icon::Pin, ACCENT)
-            }
-            let u = match item.kind {
-                LikedSongs => LIKED,
-                YourEpisodes => "spotify:playlist:37i9dQZF1FgnTBfUlzkeKt",
-                _ => &item.uri,
-            };
-            if item.kind != Folder {
-                let pb = sub(b, w - 100., 16., 37., 37.);
-                if interactive {
-                    if play(ui, ("libplay", &item.uri), pb, self.playing(u), false) {
-                        self.play_route(ui.ctx, Route::item(u))
-                    }
-                } else {
-                    ui.painter().fill(pb, Corner::Capsule, Color::white(0.13));
-                    ui.painter().icon(pb.center(), 18., Icon::Play, INK);
-                }
-            }
-            if interactive {
-                if secondary
-                    || icon(
-                        ui,
-                        ("libmore", &item.uri),
-                        sub(b, w - 53., 14., 41., 41.),
-                        Icon::Ellipsis,
-                        "Options",
-                        false,
-                    )
-                {
-                    self.popup(ui.ctx, Menu::library_item(item))
-                }
-                if clicked {
-                    if item.kind == Folder {
-                        self.go(Route::Library(u.into()))
-                    } else {
-                        self.open(ui.ctx, u)
-                    }
-                }
-            } else {
-                ui.painter().icon(
-                    sub(b, w - 53., 14., 41., 41.).center(),
-                    20.,
-                    Icon::Ellipsis,
-                    MUTED,
-                );
-            }
-            ui.opacity = base_alpha;
-        }
-        let any_visible = next_slot > 0 || rows.iter().any(|(_, _, vis, _)| *vis > 0.01);
-        if !any_visible {
-            empty(
-                ui,
-                Icon::Library,
-                "Nothing saved here yet",
-                "Find something you like in Search.",
-            )
         }
     }
     pub fn current(&self, u: &str) -> bool {
@@ -221,359 +408,180 @@ impl Desk {
     pub fn playing(&self, u: &str) -> bool {
         self.audio.is_playing() && (self.current(u) || self.audio.is_context_active(u))
     }
+    /// Pressing this row pauses or resumes instead of starting over.
+    fn is_here(&self, u: &str, t: &Track, idx: usize) -> bool {
+        self.current(&t.uri) && self.audio.context_uri == u && self.audio.context_index == idx
+    }
     pub fn play_index(&mut self, name: &str, u: &str, ts: &[Track], idx: usize) {
-        if ts.get(idx).is_some_and(|t| self.track_blocked(t)) {
+        if ts.get(idx).is_none_or(|t| self.track_blocked(t)) {
             return;
         }
-        if self.current(&ts[idx].uri)
-            && self.audio.context_uri == u
-            && self.audio.context_index == idx
-        {
+        if self.is_here(u, &ts[idx], idx) {
             self.toggle()
         } else {
             self.start(name, u, ts, idx)
         }
     }
-    pub fn tracks(
-        &mut self,
-        ui: &mut Ui,
-        name: &str,
-        u: &str,
-        ts: &[Track],
-        editable: Option<&PlaylistPage>,
-        limit: Option<usize>,
-    ) {
-        if ts.is_empty() {
-            empty(
-                ui,
-                Icon::Music,
-                "No tracks yet",
-                "Open a song’s menu to add it to a playlist.",
-            );
-            return;
+    pub fn rows(&mut self, ui: &mut Ui, list: Rows) {
+        let (w, h) = (ui.available_width(), self.look.row);
+        let ts = list.tracks;
+        let album = w > 640.
+            && !list.uri.starts_with("spotify:album:")
+            && ts.iter().take(30).any(|t| t.album.as_ref().is_some_and(|a| !a.name.is_empty()));
+        let plays = w > 860. && ts.iter().take(30).any(|t| t.playcount.is_some());
+        let time_x = w - 92.;
+        let plays_x = time_x - 40. - if plays { 96. } else { 0. };
+        let text_x = if list.art { 46. + h } else { 46. };
+        let free = plays_x - text_x - 8.;
+        let title_w = (if album { free * 0.57 } else { free }).max(60.);
+        let album_x = text_x + title_w + 18.;
+        if album || plays {
+            let a = row(ui, 26.);
+            text(ui, sub(a, text_x, 0., 120., 26.), "Title", 12., Weight::Medium, MUTED);
+            if album {
+                text(ui, sub(a, album_x, 0., 120., 26.), "Album", 12., Weight::Medium, MUTED);
+            }
+            if plays {
+                right(ui, sub(a, plays_x, 0., 92., 26.), "Plays", 12., Weight::Medium, MUTED);
+            }
+            right(ui, sub(a, time_x, 0., 50., 26.), "Time", 12., Weight::Medium, MUTED);
         }
-        let w = ui.available_width();
-        let album = w > 680.
-            && !u.starts_with("spotify:album:")
-            && ts
-                .iter()
-                .take(30)
-                .any(|t| t.album.as_ref().is_some_and(|al| !al.name.is_empty()));
-        let has_plays = ts.iter().any(|t| t.playcount.is_some());
-        let plays = has_plays && if album { w >= 900. } else { w >= 700. };
-        let title_w = if album {
-            (w * 0.43 - 36.).max(120.)
-        } else {
-            w - 267. - if plays { 151. } else { 0. }
-        };
-        let head = row(ui, 28.);
-        text(
-            ui,
-            sub(head, 14., 0., 20., 28.),
-            "#",
-            13.,
-            Weight::Medium,
-            FAINT,
-        );
-        text(
-            ui,
-            sub(head, 46., 0., 160., 28.),
-            "Title",
-            13.,
-            Weight::Medium,
-            FAINT,
-        );
-        if album {
-            text(
-                ui,
-                sub(head, title_w + 119., 0., 120., 28.),
-                "Album",
-                13.,
-                Weight::Medium,
-                FAINT,
-            )
-        }
-        if plays {
-            center(
-                ui,
-                sub(head, w - 302., 0., 126., 28.),
-                "Plays",
-                13.,
-                Weight::Medium,
-                FAINT,
-            );
-        }
-        ui.painter().icon(
-            vec2(head.right() - 84., head.center().y),
-            16.,
-            Icon::Clock,
-            FAINT,
-        );
-        ui.painter().fill(
-            rect(head.left(), head.bottom(), w, 1.),
-            0.,
-            Color::white(0.1),
-        );
-        let n = limit.unwrap_or(ts.len()).min(ts.len());
-        let area = row(ui, 60. * n as f32);
-        let first = ((ui.clip.top() - area.top()) / 60.).floor().max(0.) as usize;
-        let last = (((ui.clip.bottom() - area.top()) / 60.).ceil().max(0.) as usize).min(n);
-        for i in first..last {
-            let t = &ts[i];
-            let b = sub(area, 0., 60. * i as f32, w, 58.);
-            let id = ui.make_id(("track", limit, i, &t.uri));
-            let source = editable.and_then(|l| {
-                l.uids
-                    .get(i)
-                    .filter(|x| !x.is_empty())
-                    .map(|x| (u.to_owned(), x.clone()))
-            });
-            self.v
-                .right_targets
-                .push((b, Menu::track(t.clone(), source.clone())));
-            let (r, _) = hit(ui, id, b, &t.title);
+        let n = list.limit.min(ts.len());
+        let area = row(ui, h * n as f32);
+        // Only rows in view are laid out, so three thousand cost the same as twenty.
+        let first = ((ui.clip.top() - area.top()) / h).floor().max(0.) as usize;
+        let last = (((ui.clip.bottom() - area.top()) / h).ceil().max(0.) as usize).min(n);
+        for (i, t) in ts.iter().enumerate().take(last).skip(first) {
+            let b = sub(area, 0., h * i as f32, w, h - 2.);
+            let mid = |x: f32, w: f32| sub(b, x, 0., w, b.height());
+            let id = ui.make_id(("row", list.limit, i, &t.uri));
+            let source = list.own.and_then(|l| l.uids.get(i).filter(|x| !x.is_empty()).map(|x| (list.uri.to_owned(), x.clone())));
+            self.v.right_targets.push((b, Menu::track(t.clone(), source.clone())));
+            let name = if t.title.is_empty() { "Untitled" } else { &t.title };
+            let (r, _) = hit(ui, id, b, name);
+            let menu_open = matches!(&self.v.menu, Some(Menu::Song(song, _)) if song.uri == t.uri);
+            let inside = r.hovered || self.over(ui, b) || ui.ctx.shows_focus(id) || menu_open;
+            let hover = ui.ctx.animate_bool(id.with("inside"), inside, Tuning::SNAP);
             let on = self.current(&t.uri);
-            let inside = r.hovered
-                || ui
-                    .ctx
-                    .input
-                    .pointer
-                    .is_some_and(|p| b.contains(p) && ui.clip.contains(p));
-            let hover = ui
-                .ctx
-                .animate_bool(id.with("row-hover"), inside, Tuning::new(0.26, 1.0));
-            let active = ui
-                .ctx
-                .animate_bool(id.with("row-active"), on, Tuning::new(0.34, 1.0));
-            ui.painter().fill(
-                b,
-                13.,
-                Color::white(0.075 * hover).lerp(ACCENT.fade(0.115), active),
-            );
-            let index = sub(b, 0., 0., 39., 58.);
-            let vis = hover.max(active).clamp(0., 1.);
-            if vis > 0.01 {
-                ui.painter().icon(
-                    index.center(),
-                    18.,
-                    if on && self.audio.is_playing() {
-                        Icon::Pause
-                    } else {
-                        Icon::Play
-                    },
-                    ACCENT.fade(vis),
-                );
+            ui.painter().fill(b, h * 0.24, Color::white(0.075 * hover).lerp(ACCENT.fade(0.13), if on { 1. } else { 0. }));
+            let index = mid(0., 42.);
+            if hover > 0.01 {
+                let glyph = if self.audio.is_playing() && self.is_here(list.uri, t, i) { Icon::Pause } else { Icon::Play };
+                ui.painter().icon(index.center(), 17., glyph, WHITE.fade(hover));
             }
-            if vis < 0.99 {
-                center(
-                    ui,
-                    index,
-                    &(i + 1).to_string(),
-                    13.,
-                    Weight::Regular,
-                    FAINT.fade(1. - vis),
-                );
+            if on && hover < 0.99 {
+                let old = ui.opacity;
+                ui.opacity *= 1. - hover;
+                bars(ui, index.center(), 15., self.audio.is_playing());
+                ui.opacity = old;
+            } else if hover < 0.99 {
+                center(ui, index, &(i + 1).to_string(), 13., Weight::Regular, MUTED.fade(1. - hover));
             }
-            self.cover(ui, sub(b, 44., 7., 44., 44.), &t.art, false, Icon::Music);
-            text(
-                ui,
-                sub(b, 102., 4., title_w, 26.),
-                &t.title,
-                15.5,
-                Weight::Semibold,
-                WHITE.lerp(ACCENT, active),
-            );
-            let artists = sub(b, 102., 29., title_w, 22.);
-            let mut artist_targets = Vec::new();
-            let artist_hit = artist_links(
-                ui,
-                id.with("artists"),
-                artists,
-                &t.artists,
-                &t.artist_names,
-                13.5,
-                Weight::Regular,
-                MUTED,
-                &mut artist_targets,
-            );
-            for (rect, artist) in artist_targets {
-                self.v
-                    .right_targets
-                    .push((rect, Menu::artist(artist)));
+            if list.art {
+                let z = h - 10.;
+                self.cover(ui, sub(b, 42., 4., z, z), &t.art, false, Icon::Music);
             }
-            let mut artist_menu = false;
-            if let Some(hit) = artist_hit {
-                if hit.secondary {
-                    self.popup(ui.ctx, Menu::artist(hit.artist));
-                    artist_menu = true;
-                } else {
-                    self.open(ui.ctx, &hit.artist.uri);
-                }
+            let artists = !t.artist_names.is_empty();
+            let y = b.height() * 0.5;
+            let title = sub(b, text_x, if artists { y - 20. } else { y - 11. }, title_w, 22.);
+            text(ui, title, name, 14.5, Weight::Semibold, if on { ACCENT } else { WHITE });
+            let mut on_artist = false;
+            if artists {
+                on_artist = self.artist_line(ui, id.with("by"), sub(b, text_x, y, title_w, 18.), t, 12.5);
             }
             if let Some(al) = t.album.as_ref().filter(|_| album) {
-                let album_w = (w - title_w - 295. - if plays { 140. } else { 0. }).max(60.);
-                let a = sub(b, title_w + 119., 0., album_w, 58.);
-                let (link, h) = hit(ui, id.with("album"), a, &al.name);
-                text(ui, a, &al.name, 14., Weight::Regular, MUTED.lerp(WHITE, h));
-                if link.clicked() && !al.uri.is_empty() {
+                let a = mid(album_x, plays_x - album_x - 14.);
+                if link_text_ex(ui, id.with("album"), a, &al.name, 13.5, Weight::Regular, MUTED).0 && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
                 }
             }
-            if plays {
-                if let Some(n) = t.playcount {
-                    center(
-                        ui,
-                        sub(b, w - 302., 0., 126., 58.),
-                        &format_count(n),
-                        13.,
-                        Weight::Regular,
-                        MUTED,
-                    );
-                }
+            if let Some(n) = t.playcount.filter(|_| plays) {
+                right(ui, mid(plays_x, 92.), &format_count(n), 13., Weight::Regular, MUTED);
             }
-            if !local_files::is_local_uri(&t.uri)
-                && icon(
-                    ui,
-                    id.with("like"),
-                    sub(b, w - 164., 11., 36., 36.),
-                    Icon::Heart,
-                    "Save",
-                    self.saved(&t.uri),
-                )
-            {
-                self.like(ui.ctx, t)
-            }
-            center(
-                ui,
-                sub(b, w - 123., 0., 75., 58.),
-                &format_ms(t.duration_ms),
-                13.,
-                Weight::Regular,
-                MUTED,
-            );
-            let menu_open = matches!(
-                &self.v.menu,
-                Some(menus::Menu::Song(song, _)) if song.uri == t.uri
-            );
-            let dots_vis = ui
-                .ctx
-                .animate_bool(id.with("dots-vis"), inside || menu_open, Tuning::new(0.22, 1.0))
-                .clamp(0., 1.);
-            let old_opacity = ui.opacity;
-            ui.opacity = old_opacity * dots_vis;
-            let dots_clicked = icon(
-                ui,
-                id.with("dots"),
-                sub(b, w - 42., 11., 36., 36.),
-                Icon::Ellipsis,
-                "Song options",
-                false,
-            );
-            ui.opacity = old_opacity;
-            if dots_clicked || (r.secondary_clicked && !artist_menu) {
+            self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, hover);
+            let time = if t.duration_ms == 0 { "–".into() } else { format_ms(t.duration_ms) };
+            right(ui, mid(time_x, 50.), &time, 13., Weight::Regular, MUTED);
+            let old = ui.opacity;
+            ui.opacity *= hover;
+            let dots = icon(ui, id.with("dots"), sub(b, w - 38., y - 17., 34., 34.), Icon::Ellipsis, "Song options", false);
+            ui.opacity = old;
+            if dots || r.secondary_clicked && !on_artist {
                 self.popup(ui.ctx, Menu::track(t.clone(), source))
-            }
-            if r.clicked() {
-                if let Route::Search(q) = &self.route {
-                    let q = q.clone();
-                    self.extra.remember(&q);
-                    self.remember_history(recent_item_from_track(t));
-                }
+            } else if r.clicked() {
                 if self.track_blocked(t) {
-                    ui.ctx.toast(Some(Icon::Warning), "This artist is blocked.");
+                    ui.ctx.toast(Some(Icon::Warning), "This artist is blocked.")
                 } else {
-                    self.play_index(name, u, ts, i)
+                    if let Route::Search(q) = &self.route {
+                        let q = q.clone();
+                        self.extra.remember(&q);
+                        self.remember_history(recent_item_from_track(t));
+                    }
+                    self.play_index(list.name, list.uri, ts, i)
                 }
             }
         }
     }
     pub fn files(&mut self, ui: &mut Ui, ts: &[Track]) {
-        title(ui, "Local Files");
-        para(
-            ui,
-            "MP3, M4A, AAC, FLAC, Ogg and WAV. Drop a folder here or choose one below.",
-        );
-        ui.horizontal(|ui| {
-            if action(ui, "Add folder", Icon::Plus, true) {
+        ui.spacing = 0.;
+        page_title(ui, "Local files");
+        let folders = self.prefs.local_folders.clone();
+        if folders.is_empty() && ts.is_empty() {
+            if state(ui, Icon::Folder, "No music folders yet", "Add one or drop it here: MP3, M4A, AAC, FLAC, Ogg, WAV", Some(("Add folder", Icon::Plus))) {
                 self.jobs.pick_folder()
             }
-            if action(
-                ui,
-                if self.v.scanning {
-                    "Scanning…"
-                } else {
-                    "Rescan"
-                },
-                Icon::Repeat,
-                false,
-            ) {
-                self.scan()
-            }
-        });
-        for (i, path) in self.prefs.local_folders.clone().iter().enumerate() {
+            return;
+        }
+        ui.space(12.);
+        for (i, path) in folders.iter().enumerate() {
             let a = row(ui, 36.);
-            text(
-                ui,
-                sub(a, 0., 0., a.width() - 47., 36.),
-                path,
-                14.,
-                Weight::Medium,
-                MUTED,
-            );
-            if !self.v.scanning
-                && icon(
-                    ui,
-                    ("remove", i),
-                    sub(a, a.width() - 34., 1., 34., 34.),
-                    Icon::Close,
-                    "Remove folder from library",
-                    false,
-                )
-            {
-                self.prefs.local_folders.retain(|p| p != path);
-                self.save();
-                let root = PathBuf::from(path);
-                let jobs = self.jobs.clone();
-                self.v.scanning = true;
-                let keep: Vec<_> = self.prefs.local_folders.iter().map(PathBuf::from).collect();
-                tokio::task::spawn_blocking(move || {
-                    let mut files = local_files::load_registry();
-                    files.retain(|f| {
-                        !f.path.starts_with(&root) || keep.iter().any(|k| f.path.starts_with(k))
-                    });
-                    jobs.send(Event::Scanned(local_files::save_registry(&files).is_ok()))
-                });
+            let (_, h) = hit(ui, ("folder", i), a, path);
+            ui.painter().fill(a, 10., Color::white(0.05 * h));
+            ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Folder, MUTED);
+            text(ui, sub(a, 34., 0., a.width() - 76., 36.), path, 14., Weight::Regular, MUTED.lerp(WHITE, h));
+            if !self.v.scanning && icon(ui, ("remove", i), sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, "Remove folder", false) {
+                self.forget_folder(path)
             }
         }
-        self.v.editing |= ui
-            .search_field(&mut self.v.local_filter, "Filter local files")
-            .focused;
+        ui.space(8.);
+        let a = row(ui, 36.);
+        if pill(ui, "add", sub(a, 0., 0., 126., 36.), "Add folder", Some(Icon::Plus), false) {
+            self.jobs.pick_folder()
+        }
+        if pill(ui, "rescan", sub(a, 134., 0., 118., 36.), if self.v.scanning { "Scanning…" } else { "Rescan" }, Some(Icon::Repeat), false) {
+            self.scan()
+        }
+        let w = (a.width() - 268.).clamp(120., 320.);
+        self.v.editing |= ui.in_rect("local-filter", sub(a, a.width() - w, 0., w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.local_filter).search().hint("Filter").width(w)).focused);
+        ui.space(12.);
         let q = self.v.local_filter.trim().to_lowercase();
         let filter: Vec<Track> = if q.is_empty() {
             vec![]
         } else {
-            ts.iter()
-                .filter(|t| {
-                    t.title.to_lowercase().contains(&q)
-                        || t.artist_names.to_lowercase().contains(&q)
-                })
-                .cloned()
-                .collect()
+            ts.iter().filter(|t| t.title.to_lowercase().contains(&q) || t.artist_names.to_lowercase().contains(&q)).cloned().collect()
         };
         let songs = if q.is_empty() { ts } else { &filter };
         if songs.is_empty() {
-            empty(
-                ui,
-                Icon::Folder,
-                "No matching files",
-                "Add a music folder or adjust your search.",
-            )
+            let (title, hint) = if q.is_empty() { ("No songs in these folders", "Add another one, or rescan after copying music here") } else { ("No songs match the filter", "Try part of a title or an artist") };
+            state(ui, Icon::Music, title, hint, None);
         } else {
-            self.tracks(ui, "Local Files", LOCAL, songs, None, None)
+            self.rows(ui, Rows { name: "Local files", uri: LOCAL, tracks: songs, own: None, limit: usize::MAX, art: ui.available_width() >= pages::TIGHT })
         }
     }
+    fn forget_folder(&mut self, path: &str) {
+        self.prefs.local_folders.retain(|p| p != path);
+        self.save();
+        let root = PathBuf::from(path);
+        let jobs = self.jobs.clone();
+        self.v.scanning = true;
+        let keep: Vec<_> = self.prefs.local_folders.iter().map(PathBuf::from).collect();
+        tokio::task::spawn_blocking(move || {
+            let mut files = local_files::load_registry();
+            files.retain(|f| !f.path.starts_with(&root) || keep.iter().any(|k| f.path.starts_with(k)));
+            jobs.send(Event::Scanned(local_files::save_registry(&files).is_ok()))
+        });
+    }
     pub fn settings(&mut self, ui: &mut Ui) {
-        title(ui, "Settings");
+        page_title(ui, "Settings");
         let a = row(ui, 94.);
         surface(ui, a, 23., 0.);
         if let Some(p) = self.pages.get(&Route::Profile).cloned() {
@@ -596,11 +604,7 @@ impl Desk {
                 let status = if self.v.plan.is_empty() {
                     "Signed in with Spotify".into()
                 } else {
-                    format!(
-                        "Spotify   ·   {}   ·   {}",
-                        self.v.plan.to_uppercase(),
-                        self.v.market
-                    )
+                    format!("Spotify {}, {}", self.v.plan, self.v.market)
                 };
                 text(
                     ui,
@@ -631,7 +635,7 @@ impl Desk {
         ) {
             self.popup(ui.ctx, Menu::Logout)
         }
-        heading(ui, "Playback");
+        group(ui, "Playback");
         let a = self.setting(ui, "Volume");
         self.volume(ui, a);
         let b = self.setting(ui, "Audio output");
@@ -711,7 +715,7 @@ impl Desk {
                 "Connect uses a private Spotify session, so Discord shows only Rustify.",
             );
         }
-        heading(ui, "Appearance");
+        group(ui, "Appearance");
         if self.setting_switch(ui, "Blurred artwork", !self.extra.plain) {
             self.extra.plain ^= true
         }
@@ -754,10 +758,10 @@ impl Desk {
         if self.setting_switch(ui, "Reduce motion", self.extra.reduce) {
             self.extra.reduce ^= true
         }
-        if self.setting_switch(ui, "Compact sidebar", self.extra.compact) {
+        if self.setting_switch(ui, "Library as covers only", self.extra.compact) {
             self.extra.compact ^= true
         }
-        heading(ui, "Lyrics");
+        group(ui, "Lyrics");
         let b = self.setting(ui, "Text size");
         ui.in_rect("text-size", b, |ui| {
             ui.add(
@@ -799,7 +803,7 @@ impl Desk {
         ) {
             self.extra.offset = 0
         }
-        heading(ui, "Discord Rich Presence");
+        group(ui, "Discord Rich Presence");
         if self.setting_switch(ui, "Share listening activity", self.extra.discord) {
             self.extra.discord ^= true;
             if self.extra.discord {
@@ -830,7 +834,7 @@ impl Desk {
             ui,
             "Uses the Rustify Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile.",
         );
-        heading(ui, "Storage");
+        group(ui, "Storage");
         let a = self.setting(ui, "Cache limit after restart");
         let limits = [128, 256, 512, 1024, 2048];
         let mut i = limits
@@ -849,7 +853,7 @@ impl Desk {
             if action(
                 ui,
                 &format!(
-                    "Clear cache  ·  {} MB",
+                    "Clear cache, {} MB",
                     self.v.cache_bytes.unwrap_or(0) / 1048576
                 ),
                 Icon::Trash,
@@ -857,12 +861,18 @@ impl Desk {
             ) {
                 self.popup(ui.ctx, Menu::Clear)
             }
-            if action(ui, "Local Files", Icon::Folder, false) {
-                self.go(Route::Files)
-            }
         });
-        heading(ui, "About Rustify");
-        para(ui,"Space   Play / pause        Ctrl + ← / →   Previous / next        Ctrl + F   Search        L   Lyrics        Q   Queue        F11   Full screen        Esc   Close");
+        group(ui, "Keyboard");
+        let half = ui.available_width() * 0.5;
+        for pair in SHORTCUTS.chunks(2) {
+            let a = row(ui, 26.);
+            for (n, (key, what)) in pair.iter().enumerate() {
+                let x = n as f32 * half;
+                text(ui, sub(a, x + 2., 0., 96., 26.), key, 14., Weight::Medium, WHITE);
+                text(ui, sub(a, x + 102., 0., half - 110., 26.), what, 14., Weight::Regular, MUTED);
+            }
+        }
+        group(ui, "About Rustify");
         let about = format!(
             "Rustify {} is independent of Spotify AB. PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.",
             updater::CURRENT_VERSION
@@ -915,5 +925,35 @@ impl Desk {
             ui.add(Toggle::new(&mut value).scale(0.86))
         })
         .changed()
+    }
+}
+
+fn group(ui: &mut Ui, s: &str) {
+    ui.space(14.);
+    section_title(ui, s)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn library_lines_say_each_thing_once_and_hide_generated_names() {
+        let line = |kind, subtitle: &str| item_line(&LibraryItem { kind, subtitle: subtitle.into(), ..Default::default() });
+        assert_eq!(line(LibraryKind::Artist, "Artist"), "Artist");
+        assert_eq!(line(LibraryKind::Playlist, "31abcdefghijklmnopqrstuvw0xy"), "Playlist");
+        assert_eq!(line(LibraryKind::Playlist, "Loop Collective"), "Playlist, Loop Collective");
+        assert_eq!(line(LibraryKind::Album, "Vera Lund"), "Album, Vera Lund");
+        let counted = |kind| item_line(&LibraryItem { kind, count: Some(4), ..Default::default() });
+        assert_eq!(counted(LibraryKind::LikedSongs), "4 songs");
+        assert_eq!(counted(LibraryKind::Folder), "Folder");
+    }
+    #[test]
+    fn filters_by_kind_and_text_and_keeps_pins_on_top() {
+        let item = |name: &str, kind, pinned| LibraryItem { name: name.into(), kind, pinned, ..Default::default() };
+        let all = [item("Ochre", LibraryKind::Album, false), item("Road", LibraryKind::Playlist, false), item("Дорога", LibraryKind::Playlist, true)];
+        let names = |kind, q| filter(&all, kind, q).into_iter().map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(names(None, ""), ["Дорога", "Ochre", "Road"]);
+        assert_eq!(names(Some(0), ""), ["Дорога", "Road"]);
+        assert_eq!(names(None, " дОРо "), ["Дорога"]);
+        assert!(names(Some(2), "").is_empty());
     }
 }

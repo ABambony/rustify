@@ -473,7 +473,9 @@ impl Desk {
         let w = 452.;
         let h = (ctx.screen.height() - 171.).clamp(340., 404.);
         let x = (home.center().x - w * 0.5).clamp(14., (ctx.screen.right() - w - 14.).max(14.));
-        let target = rect(x, home.center().y - 62. - h, w, h);
+        let above = home.center().y - 62. - h;
+        // A button near the top edge has no room above, so the panel opens below it.
+        let target = rect(x, if above < 0. { (home.bottom() + 24.).max(14.) } else { above }, w, h);
         // The small drop leaves the button first, then expands from its lower edge.
         let spread = smoothstep(0.17, 1., t);
         let rise = smoothstep(0., 0.76, t);
@@ -489,8 +491,12 @@ impl Desk {
             self.dj.bounds = a;
         }
         let radius = (30. + 26. * (1. - spread)).min(size.y * 0.5);
+        // The button stays quiet next to the avatar until the DJ is open, speaks or is pointed at.
+        let speaks = self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some());
+        let over = ctx.input.pointer.is_some_and(|p| home.contains(p));
+        let lit = ctx.animate_bool(id.with("lit"), self.dj.open || speaks || over, Tuning::SMOOTH).clamp(0., 1.).max(t);
         let mut shapes = vec![
-            GlassShape::new(home, Corner::Capsule).tint(Some(Color::hex(0x095bb5).fade(0.88)))
+            GlassShape::new(home, Corner::Capsule).tint(Some(Color::hex(0x095bb5).fade(0.88 * lit)))
         ];
         if t > 0.001 {
             shapes.push(GlassShape::new(a, radius).tint(Some(BLUE.fade(0.94))));
@@ -501,11 +507,7 @@ impl Desk {
         let mut ui = Ui::new(ctx, layer, id, a);
         ui.surface = Surface::Glass { dark: 1. };
         ui.painter().glass(&glass);
-        let speaking = self
-            .audio
-            .now_playing
-            .as_ref()
-            .is_some_and(|t| t.narration.is_some());
+        let speaking = speaks;
         let live = speaking && self.audio.is_playing();
         let level = ui.ctx.animate(
             id.with("voice"),
@@ -614,14 +616,15 @@ impl Desk {
         ui.painter().gradient(
             visual,
             Corner::Capsule,
-            Color::hex(0x398dff).fade(0.36 * (1. - fuse / 29.)),
-            Color::hex(0x0350aa).fade(0.55 * (1. - fuse / 29.)),
+            Color::hex(0x398dff).fade(0.36 * lit * (1. - fuse / 29.)),
+            Color::hex(0x0350aa).fade(0.55 * lit * (1. - fuse / 29.)),
             vec2(0.3, 1.),
         );
         if hov > 0.002 {
             ui.painter()
                 .fill(visual, Corner::Capsule, Color::white(0.09 * hov));
         }
+        ui.opacity = 0.6 + 0.4 * lit;
         jellyfish(
             &mut ui,
             visual.center(),
@@ -629,6 +632,7 @@ impl Desk {
             motion,
             level,
         );
+        ui.opacity = 1.;
         if r.hovered && !self.dj.open {
             tooltip(ui.ctx, r.id, home, "Spotify DJ");
         }

@@ -6,6 +6,8 @@ mod credits;
 mod dj;
 mod equalizer;
 mod instance;
+#[cfg(feature = "lab")]
+mod lab;
 mod media;
 mod model;
 mod stage;
@@ -125,8 +127,6 @@ impl Rustify {
                 d.v.entered = -1.;
                 d.v.prev_route = None;
                 d.v.prev_page = None;
-                d.v.loading_done = None;
-                d.v.loading_since = None;
             } else {
                 self.login_since = None;
             }
@@ -354,11 +354,9 @@ impl App for Rustify {
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
         ctx.theme.accent = ACCENT;
-        ctx.theme.focus_ring = false;
         ctx.theme.body_size = 15.;
-        ctx.theme.glass_tint = 0.22;
-        ctx.theme.thick.blur = 32.;
-        ctx.theme.regular.blur = 24.;
+        ctx.theme.scroll_bars = false;
+        Look::default().apply(ctx);
         ctx.quality = Quality::Reduced;
         self.glow = Some(glow(ctx));
         if !signed_out().exists() {
@@ -532,4 +530,7 @@ struct Desk {
     updater: updater::Updater,
     news: Option<updater::News>,
     v: View,
+    look: Look,
+    #[cfg(feature = "lab")]
+    lab: lab::Lab,
 }

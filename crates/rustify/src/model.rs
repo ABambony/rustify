@@ -91,7 +91,7 @@ impl Route {
 pub enum Page {
     Home(HomeData),
     Browse(Vec<BrowseCard>),
-    Search(SearchData, Vec<Card>),
+    Search(SearchData),
     Library(LibraryV3),
     List(PlaylistPage),
     Album(AlbumPage),
@@ -114,7 +114,7 @@ impl Page {
             Self::Show(p, ts) => (&p.show.name, &p.show.uri, ts),
             Self::Track(t) => (&t.title, &t.uri, std::slice::from_ref(t)),
             Self::Files(ts) => ("Local Files", LOCAL, ts),
-            Self::Search(s, _) => ("Search", "", &s.tracks),
+            Self::Search(s) => ("Search", "", &s.tracks),
             _ => return None,
         })
     }
@@ -148,15 +148,15 @@ pub enum Transition {
     None,
     Reveal,
     Slide(f32),
-    SlideX(f32),
     Morph,
 }
 pub const MORPH_DURATION: f64 = 0.26;
-pub const SPINNER_FADE: f64 = 0.26;
+pub const PAGE_FADE: f64 = 0.26;
 #[derive(Clone)]
 pub struct CoverMorph {
     pub art: ImageSet,
-    pub round: bool,
+    /// Whether the cover is a circle where the flight starts and where it ends.
+    pub round: [bool; 2],
     pub fallback: Icon,
     pub from: Rect,
     pub to: Rect,
@@ -169,7 +169,8 @@ pub struct MorphBack {
     pub origin: Route,
     pub dest: Route,
     pub art: ImageSet,
-    pub round: bool,
+    /// Whether the cover is a circle in the card and on the page.
+    pub round: [bool; 2],
     pub fallback: Icon,
     pub card: Rect,
     pub hero: Option<Rect>,
@@ -336,13 +337,31 @@ pub struct View {
     pub query: String,
     pub search_at: Option<f64>,
     pub focus_search: bool,
+    /// Some text field has the keyboard, so letters are not shortcuts.
     pub editing: bool,
-    pub filter: usize,
+    /// The search field has it.
+    pub searching: bool,
+    /// Library filter, an index into `library::KINDS`. `None` shows everything.
+    pub kind: Option<usize>,
+    /// The library entry Tab lands on. Up and Down move it, so the list is one stop, not forty.
+    pub shelf_row: usize,
+    /// The filtered library and the whole one, kept until something they depend on changes.
+    pub found: [Option<library::Found>; 2],
+    /// The library shows covers only.
+    pub rail: bool,
+    /// Lists and texts that were asked to show everything.
+    pub opened: HashSet<String>,
+    /// Home categories stay in place while the next one loads.
+    pub chips: Vec<HomeChip>,
+    /// Glass that floats over the page: the player, and the search field of the rail.
+    pub floating: [Rect; 2],
+    /// The button the player menu grows from, and whether volume is in reach without it.
+    pub more: Rect,
+    pub more_has_volume: bool,
     pub local_filter: String,
     pub pane: Pane,
     pub last_pane: Pane,
     pub expanded: bool,
-    pub video: usize,
     pub seek: Option<f32>,
     pub menu: Option<menus::Menu>,
     pub menu_pos: Vec2,
@@ -353,12 +372,12 @@ pub struct View {
     pub submenu_pos: Vec2,
     pub submenu_time: f64,
     pub right_targets: Vec<(Rect, menus::Menu)>,
+    /// How many of them belong to the page, and so lie under the player.
+    pub page_targets: usize,
     pub create_add_track: Option<Track>,
     pub sleep: Option<SleepTimer>,
     pub credits: Option<credits::Modal>,
     pub logout: bool,
-    pub shelves: HashMap<Id, usize>,
-    pub descriptions: HashSet<Id>,
     pub cache_bytes: Option<u64>,
     pub scanning: bool,
     pub rescan: bool,
@@ -372,14 +391,10 @@ pub struct View {
     pub restore: Option<Route>,
     pub started: bool,
     pub outputs: Option<Vec<(String, String)>>,
-    pub history_tab: usize,
     pub fullscreen: bool,
     pub media_tried: bool,
     pub media_error: bool,
     pub stage: stage::Stage,
-    pub loading_done: Option<f64>,
-    pub loading_out_from: f32,
-    pub loading_since: Option<f64>,
     pub page_in_at: f64,
     pub cover_morph: Option<CoverMorph>,
     pub morph_back: Option<MorphBack>,
@@ -390,19 +405,14 @@ pub struct View {
     pub history_searches: Vec<RecentItem>,
     pub history_loading: bool,
     pub history_at: f64,
-    pub search_filter: usize,
+    /// Kind of results the search page is narrowed to.
+    pub search_kind: &'static str,
     pub transition: Transition,
     pub transition_at: f64,
     pub next_transition: Option<Transition>,
     pub side_index: usize,
     pub prev_route: Option<Route>,
     pub prev_page: Option<Arc<Page>>,
-    pub lib_pos: HashMap<String, f32>,
-    pub home_prev: Option<HomeData>,
-    pub home_dir: f32,
-    pub home_at: f64,
-    pub home_pending: bool,
-    pub home_fade_only: bool,
     pub artist_modal: Option<ArtistModal>,
     pub artist_years: HashMap<String, Option<u32>>,
     pub bar_old: Option<Track>,
@@ -448,15 +458,14 @@ pub fn friendly(e: &str) -> &'static str {
         "Couldn’t load this item. Check your connection and try again."
     }
 }
+/// Order of the places in the library column. Pages slide in from the side they are on.
 pub fn sidebar_index(route: &Route) -> Option<usize> {
     match route {
-        Route::Home(_) => Some(0),
-        Route::Search(_) => Some(1),
-        Route::Library(_) => Some(2),
-        Route::Item(u, _) if u == LIKED => Some(3),
-        Route::Recents(_) => Some(4),
-        Route::Files => Some(5),
-        Route::Settings => Some(7),
+        Route::Search(_) => Some(0),
+        Route::Home(_) => Some(1),
+        Route::Recents(_) => Some(2),
+        Route::Files => Some(3),
+        Route::Library(_) => Some(4),
         _ => None,
     }
 }

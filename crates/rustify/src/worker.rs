@@ -69,6 +69,10 @@ impl Jobs {
         });
     }
     pub(crate) async fn fetch(&self, r: &Route) -> Result<Page, SpotifyError> {
+        #[cfg(feature = "lab")]
+        if let Some(page) = lab::fixture::page(r).await {
+            return page;
+        }
         let api = &self.api;
         let pf = Pathfinder::new(api.clone());
         let sp = SpClient::new(api.clone());
@@ -77,8 +81,7 @@ impl Jobs {
             Route::Home(f) => Page::Home(load_home(&pf, f).await?),
             Route::Search(q) if q.is_empty() => Page::Browse(load_browse(&pf).await?),
             Route::Search(q) => {
-                let (s, shows) = load_search_with_shows(&pf, q).await?;
-                Page::Search(s, shows)
+                Page::Search(load_search(&pf, q).await?)
             }
             Route::Library(f) => Page::Library(if f.is_empty() {
                 load_library_v3(&pf, user).await?
@@ -143,6 +146,8 @@ impl Jobs {
             .await
             .ok()
             .and_then(Result::ok);
+            #[cfg(feature = "lab")]
+            let data = data.or_else(|| lab::fixture::image(&url));
             let img = tokio::task::spawn_blocking(move || {
                 let data = data?;
                 let img = image::load_from_memory(&data).ok()?;

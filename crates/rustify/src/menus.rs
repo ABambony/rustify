@@ -732,9 +732,8 @@ impl Desk {
             && self.v.menu_exit.is_none()
         {
             let pointer = ctx.input.pointer.unwrap_or(self.v.menu_pos);
-            let target = self
-                .v
-                .right_targets
+            let covered = self.v.floating.iter().any(|f| f.contains(pointer));
+            let target = self.v.right_targets[if covered { self.v.page_targets } else { 0 }..]
                 .iter()
                 .rev()
                 .find(|(rect, _)| rect.contains(pointer))
