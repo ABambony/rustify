@@ -276,7 +276,7 @@ impl Desk {
             ui,
             sub(head, 14., 0., 20., 28.),
             "#",
-            14.5,
+            14.,
             Weight::Medium,
             FAINT,
         );
@@ -284,7 +284,7 @@ impl Desk {
             ui,
             sub(head, 46., 0., 160., 28.),
             tr("Title"),
-            13.,
+            14.,
             Weight::Medium,
             FAINT,
         );
@@ -293,7 +293,7 @@ impl Desk {
                 ui,
                 sub(head, title_w + 119., 0., 120., 28.),
                 tr("Album"),
-                13.,
+                14.,
                 Weight::Medium,
                 FAINT,
             )
@@ -303,7 +303,7 @@ impl Desk {
                 ui,
                 sub(head, date_x, 0., DATE_W, 28.),
                 tr("Date added"),
-                13.,
+                14.,
                 Weight::Medium,
                 FAINT,
             );
@@ -313,7 +313,7 @@ impl Desk {
                 ui,
                 sub(head, w - 302., 0., 126., 28.),
                 tr("Plays"),
-                13.,
+                14.,
                 Weight::Medium,
                 FAINT,
             );
@@ -413,7 +413,7 @@ impl Desk {
                 artists,
                 &t.artists,
                 &t.artist_names,
-                13.5,
+                14.5,
                 Weight::Regular,
                 MUTED,
                 &mut artist_targets,
@@ -439,7 +439,7 @@ impl Desk {
                 .max(60.);
                 let a = sub(b, title_w + 119., 0., album_w, 58.);
                 let (link, h) = hit(ui, id.with("album"), a, &al.name);
-                text(ui, a, &al.name, 14., Weight::Regular, MUTED.lerp(WHITE, h));
+                text(ui, a, &al.name, 14.5, Weight::Regular, MUTED.lerp(WHITE, h));
                 if link.clicked() && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
                 }
@@ -449,7 +449,7 @@ impl Desk {
                     ui,
                     sub(b, date_x, 0., DATE_W, 58.),
                     &format_added_at(&t.added_at),
-                    13.5,
+                    14.5,
                     Weight::Regular,
                     MUTED,
                 );
@@ -482,7 +482,7 @@ impl Desk {
                 ui,
                 sub(b, w - 123., 0., 75., 58.),
                 &format_ms(t.duration_ms),
-                13.,
+                14.5,
                 Weight::Regular,
                 MUTED,
             );
