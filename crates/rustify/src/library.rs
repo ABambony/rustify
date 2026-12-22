@@ -703,6 +703,18 @@ impl Desk {
         if self.setting_switch(ui, "Energy saver · 30 fps", self.extra.eco) {
             self.extra.eco ^= true
         }
+        if self.setting_switch(
+            ui,
+            "High-performance GPU",
+            self.extra.high_performance_gpu,
+        ) {
+            self.extra.high_performance_gpu ^= true;
+            self.save();
+        }
+        para(
+            ui,
+            "Uses the dedicated graphics card on computers with two GPUs. Takes effect after restarting Rustify.",
+        );
         if self.setting_switch(ui, "Reduce motion", self.extra.reduce) {
             self.extra.reduce ^= true
         }
