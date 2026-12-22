@@ -148,6 +148,7 @@ pub(crate) struct Paint {
     pub data: DrawData,
     /// Global material adjustments, from the theme.
     pub glass_tint: f32,
+    pub glass_appearance: crate::theme::GlassAppearance,
     pub reduce_transparency: bool,
     pub software: bool,
     pub increase_contrast: bool,
@@ -582,19 +583,36 @@ impl Painter<'_> {
         }
         let s = self.paint.ppp;
         let m: &Material = &g.material;
-        // WARP executes the blur pyramid and refraction on CPU. Keep the
-        // original geometry, clipping, theme and input with a single tint pass.
-        if self.paint.software {
-            let base = Color::hex(0xf3f7ff).lerp(Color::hex(0x121e3a),g.darkness);
+        let style = self.paint.glass_appearance;
+        // Disabled glass and WARP both preserve widget geometry with flat
+        // fills; neither emits optical glass commands. Only WARP can remain
+        // translucent, and its tint follows an explicit user choice.
+        if !style.enabled || self.paint.software {
+            let base = Color::hex(0xf3f7ff).lerp(Color::hex(0x121e3a), g.darkness);
+            let override_alpha = style.fallback_opacity.filter(|a| a.is_finite())
+                .map(|a| a.clamp(0.0, 1.0));
             for sh in &g.shapes {
-                let lens = m.glass_tint_response < 0.1 || m.blur <= 0.01;
-                let opacity = if lens { 0.10 } else if self.paint.reduce_transparency { 1.0 } else { 0.80 };
-                let tint = sh.tint.or(m.tint).unwrap_or(base.alpha(opacity));
+                let lens = m.glass_tint_response < 0.1 || (m.blur <= 0.01 && override_alpha.is_none());
+                let chosen = sh.tint.or(m.tint);
+                let tint = if !style.enabled {
+                    chosen.map_or(base, |c| base.lerp(c.alpha(1.0), c.a.clamp(0.0, 1.0)))
+                        .alpha(1.0)
+                } else if !lens && self.paint.reduce_transparency && override_alpha.is_some() {
+                    chosen.unwrap_or(base).alpha(1.0)
+                } else if !lens && !self.paint.reduce_transparency && let Some(a) = override_alpha {
+                    chosen.unwrap_or(base).alpha(a)
+                } else {
+                    let opacity = if lens { 0.10 } else if self.paint.reduce_transparency { 1.0 } else { 0.80 };
+                    chosen.unwrap_or(base.alpha(opacity))
+                };
                 self.fill(sh.rect, sh.corner, tint.fade(g.presence));
-                self.stroke(sh.rect, sh.corner, 1.0, Color::white(0.25*g.presence));
+                self.stroke(sh.rect, sh.corner, 1.0, Color::white(0.25 * g.presence));
             }
             return;
         }
+        let intensity = if style.intensity.is_finite() {
+            style.intensity.clamp(0.0, 1.5)
+        } else { 1.0 };
         // The setting runs from clear over the preset to fully tinted.
         let setting = self.paint.glass_tint.clamp(0.0, 1.0);
         let preset = crate::theme::Theme::DEFAULT_GLASS_TINT;
@@ -626,7 +644,7 @@ impl Painter<'_> {
         let max_depth = min_half * 0.98;
         let k = (max_depth / m.depth.max(0.1)).min(1.0);
         let depth = m.depth * k;
-        let refraction = m.refraction * k.max(0.35) * presence;
+        let refraction = m.refraction * k.max(0.35) * presence * intensity;
 
         let d = g.darkness;
         let mut lo = lerp(m.light_range.0, m.dark_range.0, d);
@@ -642,7 +660,8 @@ impl Painter<'_> {
             lo = lerp(lo, target, solid);
             hi = lerp(hi, lerp(1.0, 0.18, d), solid);
         }
-        let blur = m.blur * (1.0 + frost * 1.5) * (1.0 - 0.62 * clear) + 12.0 * solid_ui;
+        let blur = m.blur * (1.0 + frost * 1.5) * (1.0 - 0.62 * clear) * intensity
+            + 12.0 * solid_ui;
         let bounds = g.bounds();
         let grow = m.shadow_radius * 2.0 + m.shadow_y.abs() + 3.0;
         let shadow = (m.shadow * (1.0 + g.shadow_boost)).min(0.6);
@@ -663,11 +682,11 @@ impl Painter<'_> {
             fuse: g.fuse * s,
             inner_amount: refraction * s,
             inner_height: depth * s,
-            outer_amount: m.outer_refraction * k * presence * s,
+            outer_amount: m.outer_refraction * k * presence * s * intensity,
             outer_height: m.outer_depth * k * s,
-            dispersion: m.dispersion,
+            dispersion: if intensity == 0.0 { 0.0 } else { m.dispersion },
             blur: blur * s * presence.sqrt(),
-            magnify: lerp(1.0, m.magnify, presence),
+            magnify: lerp(1.0, m.magnify, presence * intensity),
             opacity: presence,
             face_lo: lo,
             face_hi: hi,
@@ -681,7 +700,7 @@ impl Painter<'_> {
             inner_shadow: m.inner_shadow,
             brightness: g.brightness,
             rim_base: m.rim_base,
-            pinch: m.pinch * k * presence * s,
+            pinch: m.pinch * k * presence * s * intensity,
             pinch_width: m.pinch_width * k * s,
             origin: [c.x * s, c.y * s],
             shadow: shadow * presence,
@@ -696,5 +715,63 @@ impl Painter<'_> {
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));
         l.glasses.push((inst, g.stat_key));
+    }
+}
+
+
+#[cfg(test)]
+mod glass_appearance_tests {
+    use super::*;
+    use crate::context::Context;
+    use crate::theme::GlassAppearance;
+
+    fn draw(style: GlassAppearance, software: bool, reduce_transparency: bool) -> DrawData {
+        let mut ctx = Context::new();
+        ctx.paint.software = software;
+        ctx.theme.reduce_transparency = reduce_transparency;
+        ctx.begin_frame(vec2(160.0, 90.0), 1.0, 0.1, &[]);
+        // Match the app resolving the appearance during update, not before
+        // begin_frame.
+        ctx.theme.glass_appearance = style;
+        ctx.sync_glass_theme();
+        let rect = Rect::from_min_size(vec2(6.0, 6.0), vec2(145.0, 75.0));
+        ctx.painter(0, rect).glass(&Glass::new(rect, Corner::Radius(12.0), Material::REGULAR));
+        ctx.paint.flatten(&[0]);
+        std::mem::take(&mut ctx.paint.data)
+    }
+
+    #[test]
+    fn disabled_glass_paints_in_place_without_optical_commands() {
+        for software in [false, true] {
+            let style = GlassAppearance { enabled: false, ..GlassAppearance::default() };
+            let data = draw(style, software, false);
+            assert!(data.glasses.is_empty());
+            assert!(data.gshapes.is_empty());
+            assert_eq!(data.shapes[0].color[3], 1.0);
+        }
+    }
+
+    #[test]
+    fn optical_intensity_scales_real_gpu_backdrop_parameters() {
+        let default = draw(GlassAppearance::default(), false, false);
+        let none = draw(GlassAppearance { intensity: 0.0, ..GlassAppearance::default() }, false, false);
+        let more = draw(GlassAppearance { intensity: 1.5, ..GlassAppearance::default() }, false, false);
+        let (a, b, c) = (&default.glasses[0], &none.glasses[0], &more.glasses[0]);
+        assert!(a.blur > 0.0 && a.inner_amount > 0.0);
+        assert_eq!(b.blur, 0.0);
+        assert_eq!(b.inner_amount, 0.0);
+        assert_eq!(b.outer_amount, 0.0);
+        assert!(c.blur > a.blur && c.inner_amount > a.inner_amount);
+    }
+
+    #[test]
+    fn software_uses_flat_tint_opacity_and_keeps_accessibility_priority() {
+        let p = GlassAppearance { fallback_opacity: Some(0.65), ..GlassAppearance::default() };
+        let flat = draw(p, true, false);
+        let opaque = draw(p, true, true);
+        assert!(flat.glasses.is_empty() && opaque.glasses.is_empty());
+        assert_eq!(flat.shapes[0].color[3], 0.65);
+        assert_eq!(opaque.shapes[0].color[3], 1.0);
+        assert_eq!(draw(GlassAppearance::default(), true, false).shapes[0].color[3], 0.8);
     }
 }

@@ -168,6 +168,7 @@ impl Desk {
     pub fn skip(&mut self, step: i8) {
         self.v.stage.requested = step;
         if let Some(id) = self.remote_target().map(str::to_owned) {
+            self.v.remote_ab.clear();
             self.connect.skip(&id, step);
         } else if step < 0 {
             self.player.previous()
@@ -925,6 +926,7 @@ impl Desk {
                 }
                 if resp.clicked() {
                     if let Some(id) = self.remote_target().map(str::to_owned) {
+                        self.v.remote_ab.clear();
                         self.connect.skip(&id, 1);
                     } else {
                         self.player.play_upcoming(0);

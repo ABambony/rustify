@@ -292,29 +292,38 @@ fn ab_marker_button(ui: &mut Ui, key: &str, a: Rect, symbol: &str, label: &str, 
 }
 
 impl Desk {
-    pub fn local_ab_available(&self) -> bool {
-        self.remote_target().is_none() && !self.audio.audio_loading
+    pub fn ab_available(&self) -> bool {
+        self.audio.ab_repeat_available && !self.audio.audio_loading
             && (self.audio.playing || self.audio.paused)
-            && self.audio.duration_ms >= rustify_player::MIN_AB_GAP_MS
-            && self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none() && local_files::is_local_uri(&t.uri))
+            && (self.remote_target().is_none() || self.v.connect_pending.is_none())
     }
 
-    pub fn clear_local_ab(&self) {
-        if self.local_ab_available() {
-            self.player.send(PlayerCommand::LocalAbRepeat {
+    pub fn ab_action(&mut self, action: rustify_player::AbRepeatAction) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            if self.v.connect_pending.is_some() {
+                self.v.remote_ab.clear();
+                return;
+            }
+            if let Some(cluster) = self.v.connect.cluster.as_ref() {
+                let key = connect::AbKey::current(&self.v.connect, &id);
+                if let Some((key, ms)) = self.v.remote_ab.action(key, action, &cluster.player, connect::ab_clock_ms()) {
+                    let receipt = self.connect.seek_ab(key, ms);
+                    self.v.remote_ab.requested(receipt, Instant::now(), ms);
+                }
+            } else {
+                self.v.remote_ab.clear();
+            }
+        } else if self.ab_available() {
+            self.player.send(PlayerCommand::SetAbRepeat {
                 generation: self.audio.playback_generation,
-                action: rustify_player::AbRepeatAction::Clear,
+                action,
             });
         }
     }
 
     fn ab_controls(&mut self, ui: &mut Ui, x: f32, y: f32) {
         use rustify_player::{AbRepeat, AbRepeatAction, MIN_AB_GAP_MS};
-        let audio = &self.audio;
-        let action = |action| PlayerCommand::LocalAbRepeat {
-            generation: audio.playback_generation,
-            action,
-        };
+        let audio = self.audio.clone();
         let start = match audio.ab_repeat {
             AbRepeat::Off => None,
             AbRepeat::Start(ms) | AbRepeat::Active { start_ms: ms, .. } => Some(ms),
@@ -325,7 +334,7 @@ impl Desk {
         };
         let a_ready = start.is_some() || audio.position_ms <= audio.duration_ms.saturating_sub(MIN_AB_GAP_MS);
         if ab_marker_button(ui, "ab-start", rect(x - 23., y, 22., 38.), "A", &a_label, start.is_some(), a_ready) {
-            self.player.send(action(if start.is_some() { AbRepeatAction::Clear } else { AbRepeatAction::SetStart }));
+            self.ab_action(if start.is_some() { AbRepeatAction::Clear } else { AbRepeatAction::SetStart });
         }
         let end = audio.ab_repeat.bounds().map(|(_, b)| b);
         let b_label = match end {
@@ -334,7 +343,7 @@ impl Desk {
         };
         let b_ready = end.is_some() || start.is_some_and(|a| audio.position_ms >= a.saturating_add(MIN_AB_GAP_MS));
         if ab_marker_button(ui, "ab-end", rect(x + 1., y, 22., 38.), "B", &b_label, end.is_some(), b_ready) {
-            self.player.send(action(if end.is_some() { AbRepeatAction::Clear } else { AbRepeatAction::SetEnd }));
+            self.ab_action(if end.is_some() { AbRepeatAction::Clear } else { AbRepeatAction::SetEnd });
         }
     }
 
@@ -353,7 +362,7 @@ impl Desk {
                     .track_color(Color::white(0.18)),
             )
         });
-        if self.local_ab_available() {
+        if self.ab_available() {
             let start = match self.audio.ab_repeat {
                 rustify_player::AbRepeat::Off => None,
                 rustify_player::AbRepeat::Start(ms) | rustify_player::AbRepeat::Active { start_ms: ms, .. } => Some(ms),
@@ -418,7 +427,7 @@ impl Desk {
             .unwrap_or(self.audio.volume)
     }
     // Keep the existing coalesced remote-volume update path for both controls.
-    fn change_volume(&mut self, remote: Option<String>, v: f32, now: f64) {
+    pub(crate) fn change_volume(&mut self, remote: Option<String>, v: f32, now: f64) {
         if self.remote_volume_locked() {
             return;
         }
@@ -767,7 +776,7 @@ impl Desk {
         }
         let y = a.top() + 11.;
         // Six transport items fit the existing minimum 267-DIP row.
-        let ab_available = self.local_ab_available();
+        let ab_available = self.ab_available();
         let transport_x = if ab_available { x - 24. } else { x };
         let outer = if ab_available { 86. } else { 110. };
         let inner = if ab_available { 49. } else { 57. };
@@ -1055,7 +1064,12 @@ impl Desk {
                                 Weight::Semibold,
                                 WHITE,
                             );
-                            let artists = sub(b, 61., 30., b.width() - 66., 21.);
+                            let local = local_files::is_playable_local(&t.uri);
+                            if local {
+                                let badge = sub(b, b.width() - 97., 31., 90., 20.);
+                                center(ui, badge, tr("Local file"), 11., Weight::Medium, ACCENT);
+                            }
+                            let artists = sub(b, 61., 30., b.width() - 66. - if local { 95. } else { 0. }, 21.);
                             let mut artist_targets = Vec::new();
                             let artist_hit = artist_links(
                                 ui,

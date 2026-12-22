@@ -1,4 +1,4 @@
-//! Transient loop markers for ordinary local audio. No queue or repeat-mode changes.
+//! Transient loop markers for seekable audio. No queue or repeat-mode changes.
 pub const MIN_AB_GAP_MS: u64 = 500;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -6,10 +6,12 @@ use rust_glass::winit::{
     window::WindowLevel,
 };
 
-const MINI_W: f64 = 380.;
-const MINI_H: f64 = 184.;
+const MINI_W: f64 = 472.;
+const MINI_H: f64 = 148.;
 const MINI_MIN_W: f64 = 320.;
-const MINI_MIN_H: f64 = 170.;
+const MINI_MIN_H: f64 = 140.;
+const LYRICS_H: f64 = 388.;
+const LYRICS_MIN_H: f64 = 290.;
 const NORMAL_MIN_W: f64 = 760.;
 const NORMAL_MIN_H: f64 = 540.;
 
@@ -82,9 +84,33 @@ pub struct MiniWindow {
     saved: Option<Saved>,
     last_normal: Option<Placement>,
     last_normal_monitor: Option<Placement>,
+    lyrics_compact: Option<PhysicalSize<u32>>,
 }
 impl MiniWindow {
     pub fn active(&self) -> bool { self.saved.is_some() }
+    pub fn lyrics_open(&self)->bool { self.lyrics_compact.is_some() }
+
+    /// Expand/collapse only the compact window. Preserve normal restore state
+    /// and always-on-top; no focus request or provider action.
+    pub fn toggle_lyrics(&mut self,w:&Window) {
+        if !self.active() { return; }
+        let scale=w.scale_factor().max(0.25);
+        let mut p=capture(w);
+        let opening=self.lyrics_compact.is_none();
+        if opening {
+            self.lyrics_compact=Some(w.inner_size());
+            p.height=(LYRICS_H*scale).round() as u32;
+        } else if let Some(old)=self.lyrics_compact.take() {
+            p.width=old.width;p.height=old.height;
+        }
+        if let Some(m)=w.current_monitor().or_else(||w.primary_monitor()) {
+            p=fit_window_placement(w,p,monitor_placement(&m),(12.*scale).round()as u32);
+        }
+        let min_h=if opening {LYRICS_MIN_H}else{MINI_MIN_H};
+        w.set_min_inner_size(Some(LogicalSize::new(
+            MINI_MIN_W.min(p.width as f64/scale),min_h.min(p.height as f64/scale))));
+        request(w,p);
+    }
 
     pub fn observe(&mut self, w: &Window) {
         if !self.active() && !w.is_maximized() && w.fullscreen().is_none() {
@@ -148,6 +174,7 @@ impl MiniWindow {
     /// original display vanished), old maximized state, and normal window level.
     pub fn exit(&mut self, w: &Window) {
         let Some(saved) = self.saved.take() else { return; };
+        self.lyrics_compact=None;
         w.set_window_level(WindowLevel::Normal);
         let old_monitor = saved.monitor.and_then(|old| w.available_monitors()
             .map(|m| monitor_placement(&m))
@@ -171,44 +198,185 @@ impl MiniWindow {
 
 #[derive(Clone)]
 pub struct Snapshot {
+    pub track_key: String,
     pub title: String,
     pub artist: String,
     pub playing: bool,
     pub loading: bool,
     pub has_track: bool,
+    pub can_toggle: bool,
     pub can_previous: bool,
     pub can_next: bool,
+    pub can_seek: bool,
+    pub can_volume: bool,
+    pub position_ms: u64,
+    pub duration_ms: u64,
     pub volume: f32,
+    pub ab_available: bool,
+    pub ab: rustify_player::AbRepeat,
+    pub lyrics: LyricsPanel,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum MiniAction { Restore, Toggle, Previous, Next, Mute, Volume(f32) }
+pub enum MiniAction {
+    Restore, Lyrics, LoadLyrics, Toggle, Previous, Next, Mute, Volume(f32), Seek(u64),
+    Ab(rustify_player::AbRepeatAction),
+}
 
 #[derive(Clone, Copy)]
 struct Layout {
-    titlebar: Rect, restore: Rect, artwork: Rect, title: Rect, artist: Rect,
-    status: Rect, prev: Rect, play: Rect, next: Rect, mute: Rect, slider: Rect,
+    restore: Rect, lyrics: Rect, artwork: Rect, title: Rect, artist: Rect, status: Rect,
+    prev: Rect, play: Rect, next: Rect, ab_a: Rect, ab_b: Rect, mute: Rect, slider: Rect,
+    elapsed: Rect, seek: Rect, duration: Rect,
 }
 fn layout(a: Rect) -> Layout {
-    let w = a.width();
-    let h = a.height();
-    let control_y = (h - 48.).max(100.);
-    let art_size = (control_y - 44.).clamp(42., 72.);
-    let meta_x = 24. + art_size;
+    let w=a.width();let h=a.height();
+    let art=if w<360.{56.}else{76.};
+    let meta_x=12.+art+11.;
+    let y=58.;let seek_y=(h-34.).max(102.);
+    let label_w=if w>=420.{48.}else{42.};
+    let status_w=72.;
     Layout {
-        titlebar: sub(a, 12., 7., (w - 62.).max(0.), 27.),
-        restore: sub(a, (w - 42.).max(8.), 7., 32., 28.),
-        artwork: sub(a, 12., 38., art_size, art_size),
-        title: sub(a, meta_x, 38., (w - meta_x - 12.).max(0.), 25.),
-        artist: sub(a, meta_x, 63., (w - meta_x - 12.).max(0.), 21.),
-        status: sub(a, meta_x, 84., (w - meta_x - 12.).max(0.), 19.),
-        prev: sub(a, 10., control_y, 34., 36.),
-        play: sub(a, 46., control_y, 40., 36.),
-        next: sub(a, 88., control_y, 34., 36.),
-        mute: sub(a, 130., control_y, 34., 36.),
-        slider: sub(a, 166., control_y + 1., (w - 178.).max(1.), 34.),
+        restore:sub(a,w-35.,7.,27.,27.),
+        lyrics:sub(a,w-67.,7.,27.,27.),
+        artwork:sub(a,12.,12.,art,art),
+        title:sub(a,meta_x,10.,(w-meta_x-71.).max(0.),25.),
+        artist:sub(a,meta_x,34.,(w-meta_x-status_w-22.).max(0.),19.),
+        status:sub(a,w-status_w-12.,36.,status_w,16.),
+        prev:sub(a,meta_x,y,26.,34.),play:sub(a,meta_x+28.,y,32.,34.),
+        next:sub(a,meta_x+62.,y,26.,34.),
+        ab_a:sub(a,meta_x+92.,y+4.,22.,26.),ab_b:sub(a,meta_x+116.,y+4.,22.,26.),
+        mute:sub(a,meta_x+142.,y,24.,34.),
+        slider:sub(a,meta_x+168.,y+1.,(w-meta_x-180.).max(1.),32.),
+        elapsed:sub(a,12.,seek_y+2.,label_w,26.),
+        seek:sub(a,12.+label_w+4.,seek_y,(w-32.-label_w*2.).max(1.),30.),
+        duration:sub(a,w-12.-label_w,seek_y+2.,label_w,26.),
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Caps { toggle: bool, previous: bool, next: bool, seek: bool, volume: bool }
+fn remote_caps(device: &connect::DeviceView, restrictions: connect::RemoteRestrictions,
+               playing: bool, has_track: bool, duration: u64) -> Caps {
+    if device.is_offline || !device.can_be_controlled || restrictions.remote_control {
+        return Caps::default();
+    }
+    Caps {
+        toggle: has_track && if playing { !restrictions.pause } else { !restrictions.resume },
+        previous: has_track && !restrictions.skip_prev,
+        next: has_track && !restrictions.skip_next,
+        seek: has_track && duration > 0 && !restrictions.seek,
+        volume: !device.disable_volume,
+    }
+}
+
+#[derive(Clone,Default)]
+pub struct LyricsPanel {
+    pub open:bool,
+    pub local:bool,
+    pub loading:bool,
+    pub can_load:bool,
+    pub page:Option<Arc<Page>>,
+}
+fn parse_lrc_timestamp(s:&str)->Option<u64>{
+    let (m,seconds)=s.split_once(':')?;
+    let (sec,frac)=seconds.split_once('.').map_or((seconds,""),|(a,b)|(a,b));
+    if m.is_empty()||sec.is_empty()||frac.len()>3||
+        !m.bytes().chain(sec.bytes()).chain(frac.bytes()).all(|b|b.is_ascii_digit()){return None;}
+    let m=m.parse::<u64>().ok()?;let sec=sec.parse::<u64>().ok()?;
+    if m>1440||sec>=60{return None;}
+    let ms=if frac.is_empty(){0}else{frac.parse::<u64>().ok()?*10u64.pow(3-frac.len()as u32)};
+    let t=m*60000+sec*1000+ms;
+    (t<=86_400_000).then_some(t)
+}
+fn parse_local_lyrics(timed:bool,bytes:&[u8])->Option<lyrics::Lyrics>{
+    if bytes.len()>128*1024{return None;}
+    let text=std::str::from_utf8(bytes).ok()?.trim_start_matches('\u{feff}');
+    let mut lines=Vec::new();let mut plain=Vec::new();
+    for raw in text.lines().take(2048){
+        let mut rest=raw.trim();
+        if rest.is_empty(){continue;}
+        let mut stamps=Vec::new();
+        if timed {
+            for _ in 0..16 {
+                let Some(after)=rest.strip_prefix('[')else{break;};
+                let Some((tag,next))=after.split_once(']')else{break;};
+                if let Some(ms)=parse_lrc_timestamp(tag){stamps.push(ms);rest=next.trim_start();}
+                else{break;}
+            }
+        }
+        let words=rest.chars().take(512).collect::<String>();
+        if !stamps.is_empty(){
+            for ms in stamps{
+                if lines.len()>=2048{break;}
+                lines.push(lyrics::LyricLine{start_ms:ms,words:words.clone(),..Default::default()});
+            }
+        }else if !timed||!raw.trim_start().starts_with('['){
+            if !words.is_empty(){plain.push(lyrics::LyricLine{words,..Default::default()});}
+        }
+    }
+    let sync_type=if timed&&!lines.is_empty(){lines.sort_by_key(|l|l.start_ms);"LINE_SYNCED"}
+        else{lines=plain;"UNSYNCED"};
+    if lines.is_empty(){return None;}
+    Some(lyrics::Lyrics{sync_type:sync_type.into(),lines,..Default::default()})
+}
+
+/// One bounded sidecar worker at a time. Immediately clear displayed lyrics
+/// on a track change; an old worker result is discarded.
+#[derive(Default)]
+pub struct MiniLyricsCache{
+    uri:Option<String>,path:Option<PathBuf>,ready:bool,requested:bool,page:Option<Arc<Page>>,
+    worker:Option<(PathBuf,mpsc::Receiver<Option<Arc<Page>>>)>,
+}
+impl MiniLyricsCache{
+    pub fn clear(&mut self){self.uri=None;self.path=None;self.ready=false;self.requested=false;self.page=None;}
+    fn uri_path(&mut self,uri:Option<&str>){
+        if self.uri.as_deref()!=uri{
+            self.uri=uri.map(str::to_owned);
+            let path=uri.filter(|u|local_files::is_local_uri(u)).and_then(local_files::path_for_uri);
+            self.set_path(path);
+        }
+    }
+    pub fn request_uri(&mut self,uri:Option<&str>){
+        self.uri_path(uri);self.requested=true;self.ready=false;
+    }
+    pub fn load_uri(&mut self,ctx:&mut Context,uri:Option<&str>)->LyricsPanel{
+        self.uri_path(uri);self.poll(ctx)
+    }
+    pub fn request_path(&mut self,path:Option<PathBuf>){
+        self.set_path(path);self.requested=true;self.ready=false;
+    }
+    pub fn load_path(&mut self,ctx:&mut Context,path:Option<PathBuf>)->LyricsPanel{
+        self.set_path(path);self.poll(ctx)
+    }
+    fn set_path(&mut self,path:Option<PathBuf>){
+        if self.path!=path{self.path=path;self.ready=false;self.requested=false;self.page=None;}
+    }
+    fn poll(&mut self,ctx:&mut Context)->LyricsPanel{
+        let result=self.worker.as_ref().and_then(|(_,rx)|match rx.try_recv(){
+            Ok(page)=>Some(page),Err(mpsc::TryRecvError::Disconnected)=>Some(None),
+            Err(mpsc::TryRecvError::Empty)=>None,
+        });
+        if let Some(page)=result{
+            let (path,_)=self.worker.take().unwrap();
+            if self.requested&&self.path.as_ref()==Some(&path){self.page=page;self.ready=true;}
+        }
+        if self.requested&&!self.ready&&self.worker.is_none(){
+            if let Some(path)=self.path.clone(){
+                let (tx,rx)=mpsc::channel();let work=path.clone();
+                std::thread::spawn(move||{
+                    let page=local_files::lyric_sidecar(&work)
+                        .and_then(|(timed,bytes)|parse_local_lyrics(timed,&bytes))
+                        .map(|l|Arc::new(Page::Lyrics(l)));
+                    let _=tx.send(page);
+                });
+                self.worker=Some((path,rx));
+            }
+        }
+        if self.worker.is_some(){ctx.request_repaint_after(Duration::from_millis(80));}
+        LyricsPanel{open:true,local:true,loading:self.requested&&self.path.is_some()&&!self.ready,
+            can_load:self.path.is_some()&&(!self.requested||self.ready&&self.page.is_none()),page:self.page.clone()}
+    }
+}
 type ArtPixels = (u32, u32, Vec<u8>);
 
 /// A bounded CPU worker, one at a time even if tracks change rapidly. The
@@ -286,88 +454,272 @@ impl MiniArtwork {
         }
         if self.worker.is_some() { ui.ctx.request_repaint_after(Duration::from_millis(80)); }
         if let Some(image)=self.image {
-            ui.painter().image(a,15.,image,rect(0.,0.,1.,1.),WHITE);
+            ui.painter().image(a,5.,image,rect(0.,0.,1.,1.),WHITE);
         } else { default_art(ui,a); }
     }
 }
 
 pub fn default_art(ui: &mut Ui, a: Rect) {
     let mut p = ui.painter();
-    p.gradient(a, 15., Color::hex(0x3a3760), Color::hex(0x1a1b32), vec2(1., 0.5));
-    p.icon(a.center(), (a.width() * 0.42).max(16.), Icon::Music, WHITE);
+    p.gradient(a,5.,Color::hex(0x424242),Color::hex(0x222222),vec2(0.8,1.));
+    p.stroke(a.shrink(0.5),5.,1.,Color::white(0.10));
+    p.icon(a.center(),(a.width()*0.32).max(16.),Icon::Music,MUTED);
 }
 
-/// Shared local/authenticated adapter UI. The caller owns playback; this
-/// function reports only explicit actions and never starts a provider.
+fn label_node(ui: &mut Ui, key: &str, r: Rect, label: &str) {
+    let id=ui.make_id(key);
+    if let Some(n)=ui.access(id,rust_glass::accessibility::Role::Label,r) { n.label(label); }
+}
+fn mini_accent()->Color { css::active().accent.unwrap_or(Color::hex(0x1ed760)) }
+fn play_button(ui:&mut Ui,r:Rect,playing:bool,enabled:bool)->bool {
+    ui.add_enabled(enabled, |ui| {
+        let label=if playing { tr("Pause") } else { tr("Play") };
+        let (hit, hover)=hit(ui,"mini-play",r,label);
+        let b=Rect::from_center_size(r.center(),vec2(31.,31.));
+        let tint=WHITE.lerp(Color::hex(0xd9d9d9),hover*0.2);
+        let mut p=ui.painter();
+        p.fill(b,Corner::Capsule,tint);
+        p.icon(b.center(),17.,if playing {Icon::Pause} else {Icon::Play},Color::hex(0x121212));
+        hit.clicked()
+    })
+}
+fn marker_button(ui:&mut Ui,key:&str,r:Rect,label:&str,symbol:&str,enabled:bool,selected:bool)->bool {
+    ui.add_enabled(enabled,|ui| {
+        let (hit,hover)=hit(ui,key,r,label);
+        let mut p=ui.painter();
+        if selected {
+            p.fill(r,7.,mini_accent().fade(0.17));
+            p.stroke(r,7.,1.,mini_accent().fade(0.7));
+        } else if hover>0.001 {
+            p.fill(r,7.,Color::white(0.10*hover));
+        }
+        center(ui,r,symbol,11.,Weight::Bold,if selected {mini_accent()} else {MUTED});
+        hit.clicked()
+    })
+}
+fn marker_start(ab:rustify_player::AbRepeat)->Option<u64> {
+    use rustify_player::AbRepeat::*;
+    match ab { Off=>None,Start(a)|Active{start_ms:a,..}=>Some(a) }
+}
+
+fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
+    use rust_glass::{accessibility::Role,widgets::scroll::{scroll_to,set_scroll_offset}};
+    use std::rc::Rc;
+    ui.painter().fill(a,9.,Color::black(0.22));
+    ui.painter().stroke(a.shrink(0.5),9.,1.,Color::white(0.07));
+    text(ui,sub(a,10.,3.,a.width()-20.,25.),tr("Lyrics"),13.,Weight::Bold,WHITE);
+    let b=sub(a,10.,33.,a.width()-20.,(a.height()-42.).max(1.));
+    let page=snapshot.lyrics.page.as_ref();
+    let Some(Page::Lyrics(l))=page.map(Arc::as_ref).filter(|p|matches!(p,Page::Lyrics(x)if !x.lines.is_empty())) else{
+        return ui.in_rect("mini-lyrics-empty",b,|ui|{
+            let title=if snapshot.lyrics.loading{tr("Loading local lyrics…")}else{tr("Lyrics unavailable")};
+            let r=row(ui,24.);
+            text(ui,r,title,14.,Weight::Semibold,WHITE);
+            let explanation=if snapshot.lyrics.local{tr("Add a .lrc or .txt lyrics file beside the audio file.")}
+                else{tr("Lyrics are only shown when already loaded in the main player.")};
+            para(ui,explanation);
+            label_node(ui,"mini-lyrics-empty-label",r,title);
+            if snapshot.lyrics.can_load&&!snapshot.lyrics.loading {
+                let row=row(ui,34.);
+                return pill(ui,"mini-load-local-lyrics",row,tr("Load local lyrics"),Some(Icon::Mic),false);
+            }
+            false
+        });
+    };
+    let source=if snapshot.lyrics.local{tr("Local lyrics")}else{
+        l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"))
+    };
+    let src=rect(a.right()-160.,a.top()+5.,150.,21.);
+    center(ui,src,source,10.,Weight::Medium,MUTED);
+    let active=crate::playback::active_line(l,snapshot.position_ms);
+    let synced=l.sync_type!="UNSYNCED";
+    let lines=&l.lines[..l.lines.len().min(2048)];
+    let page_id=Arc::as_ptr(page.unwrap()) as usize;
+    ui.in_rect(("mini-lyrics",snapshot.track_key.as_str(),page_id),b,|ui|{
+        let style=TextStyle::new(17.).weight(Weight::Bold).wrap((b.width()-12.).max(8.));
+        let id=ui.make_id(("lyrics-metrics",b.width().to_bits(),lines.len()));
+        let heights:Rc<Vec<f32>>=ui.ctx.try_get(id).unwrap_or_else(||{
+            let v:Rc<Vec<f32>>=Rc::new(lines.iter().map(|line|
+                ui.layout_text(&line.words,&style).size.y.max(17.)+12.).collect());
+            ui.ctx.set(id,v.clone());v
+        });
+        let manual=ui.make_id("manual");
+        if ui.ctx.input.scroll.y!=0.&&ui.ctx.input.pointer.is_some_and(|p|b.contains(p)){
+            ui.ctx.set(manual,ui.ctx.time+3.);
+        }
+        let resume=ui.ctx.get::<f64>(manual);
+        let lead=if synced{(b.height()-heights[0]).max(0.)*0.5}else{0.};
+        let tail=if synced{(b.height()-heights.last().copied().unwrap_or(0.)).max(0.)*0.5}else{0.};
+        let n=active.filter(|&n|n<lines.len()).unwrap_or(0);
+        let last=ui.ctx.try_get::<usize>(id.with("last"));
+        ScrollArea::new().id("mini-lyric-lines").height(b.height()).fade(8.,8.).show(ui,|ui|{
+            ui.spacing=0.;ui.space(lead);
+            for (i,line) in lines.iter().enumerate(){
+                let r=row(ui,heights[i]);
+                if !ui.clip.intersects(&r){continue;}
+                let on=synced&&active==Some(i);
+                let words=if line.words.trim().is_empty(){"· · ·"}else{line.words.as_str()};
+                let color=if !synced||on{WHITE}else{MUTED.fade(0.66)};
+                let layout=ui.layout_text(words,&style);
+                let x=if l.is_rtl{r.right()-layout.size.x-4.}else{r.left()+4.};
+                ui.painter().text(vec2(x,r.center().y-layout.size.y*0.5),&layout,color);
+                let aid=ui.make_id(("mini-lyric-line",i));
+                if let Some(node)=ui.access(aid,Role::Label,r){node.label(words).selected(on);}
+            }
+            ui.space(tail);
+        });
+        if synced&&ui.ctx.time>=resume&&(last!=Some(n)||resume>0.){
+            let y=(lead+heights[..n].iter().sum::<f32>()+(heights[n]-b.height())*0.5).max(0.);
+            if last.is_none(){set_scroll_offset(ui,"mini-lyric-lines",vec2(0.,y));ui.ctx.request_repaint();}
+            else{scroll_to(ui,"mini-lyric-lines",vec2(0.,y));}
+            ui.ctx.set(id.with("last"),n);ui.ctx.set(manual,0f64);
+        }
+    });
+    false
+}
+
+/// Shared normal/local/remote adapter renderer. A remote command is emitted
+/// only from an enabled widget; the adapter rechecks the current restrictions.
 pub fn draw(
     ctx: &mut Context, glow: ImageId, snapshot: &Snapshot,
     artwork: impl FnOnce(&mut Ui, Rect),
 ) -> Option<MiniAction> {
-    if ctx.input.take_key(Key::Escape) { return Some(MiniAction::Restore); }
-    let a = ctx.screen;
-    let l = layout(a);
-    background(ctx, glow, 0x48598f);
-    let mut action = None;
-    Panel::new("mini-player", a).padding(0.).corner(0.).show(ctx, |ui| {
-        text(ui, l.titlebar, tr("Mini player"), 13., Weight::Semibold, MUTED);
-        if icon(ui, "mini-restore", l.restore, Icon::ArrowsOut, tr("Restore window"), false) {
-            action = Some(MiniAction::Restore);
+    use rustify_player::{AbRepeatAction,MIN_AB_GAP_MS};
+    if ctx.input.take_key(Key::Escape) { return Some(if snapshot.lyrics.open {MiniAction::Lyrics}else{MiniAction::Restore}); }
+    let a=ctx.screen;
+    let compact=if snapshot.lyrics.open {rect(a.left(),a.top(),a.width(),(MINI_H as f32).min(a.height()))} else {a};
+    let l=layout(compact);
+    // Charcoal rather than the main player's saturated purple glow; custom
+    // background tokens and normal Liquid Glass material still apply.
+    {
+        let theme=css::active();
+        let top=theme.bg_top.unwrap_or(Color::hex(0x202020));
+        let bottom=theme.bg_bottom.unwrap_or(Color::hex(0x101010));
+        let mut p=ctx.background();
+        p.gradient(a,0.,top,bottom,vec2(0.,1.));
+        if let Some(c)=theme.bg_glow{
+            p.image(Rect::from_center_size(vec2(a.center().x,a.top()),
+                vec2(a.width()*1.4,a.height()*1.3)),0.,glow,UV,c);
         }
-        artwork(ui, l.artwork);
-        text(ui, l.title, &snapshot.title, 17., Weight::Bold, WHITE);
-        text(ui, l.artist, &snapshot.artist, 13., Weight::Regular, MUTED);
-        let status = if snapshot.loading { tr("Loading track…") }
-            else if !snapshot.has_track { tr("Nothing playing") }
-            else if snapshot.playing { tr("Playing") } else { tr("Paused") };
-        text(ui, l.status, status, 12., Weight::Medium, ACCENT);
-        use rust_glass::accessibility::Role;
-        for (key, r, label) in [
-            ("mini-title-label",l.title,snapshot.title.as_str()),
-            ("mini-artist-label",l.artist,snapshot.artist.as_str()),
-            ("mini-status-label",l.status,status),
-        ] {
-            let id=ui.make_id(key);
-            if let Some(node)=ui.access(id,Role::Label,r) { node.label(label); }
+    }
+    let mut action=None;
+    Panel::new("mini-player",a).padding(0.).corner(0.).show(ctx,|ui| {
+        artwork(ui,l.artwork);
+        // One aligned metadata row, no oversized title or decorative header.
+        text(ui,l.title,&snapshot.title,15.,Weight::Bold,WHITE);
+        text(ui,l.artist,&snapshot.artist,11.,Weight::Regular,MUTED);
+        let status=if snapshot.loading {tr("Loading track…")}
+            else if !snapshot.has_track {tr("Nothing playing")}
+            else if snapshot.playing {tr("Playing")} else {tr("Paused")};
+        let status_tint=if snapshot.playing {mini_accent()} else {MUTED};
+        center(ui,l.status,status,10.,Weight::Medium,status_tint);
+        label_node(ui,"mini-title-label",l.title,&snapshot.title);
+        label_node(ui,"mini-artist-label",l.artist,&snapshot.artist);
+        label_node(ui,"mini-status-label",l.status,status);
+        if icon(ui,"mini-restore",l.restore,Icon::ArrowsOut,tr("Restore window"),false) {
+            action=Some(MiniAction::Restore);
         }
-        for (r, icon_value, label, enabled, command) in [
-            (l.prev, Icon::Backward, tr("Previous"), snapshot.can_previous, MiniAction::Previous),
-            (l.play, if snapshot.playing { Icon::Pause } else { Icon::Play },
-                if snapshot.playing { tr("Pause") } else { tr("Play") },
-                snapshot.has_track, MiniAction::Toggle),
-            (l.next, Icon::Forward, tr("Next"), snapshot.can_next, MiniAction::Next),
-        ] {
-            if ui.add_enabled(enabled, |ui| icon(ui, label, r, icon_value, label, false)) {
-                action = Some(command);
+        if ui.add_enabled(snapshot.has_track||snapshot.lyrics.open,|ui|
+            icon(ui,"mini-lyrics-toggle",l.lyrics,Icon::Mic,tr("Lyrics"),snapshot.lyrics.open)){
+            action=Some(MiniAction::Lyrics);
+        }
+        if ui.add_enabled(snapshot.can_previous,|ui|
+            icon(ui,"mini-previous",l.prev,Icon::Backward,tr("Previous"),false)) {
+            action=Some(MiniAction::Previous);
+        }
+        if play_button(ui,l.play,snapshot.playing,snapshot.can_toggle) {
+            action=Some(MiniAction::Toggle);
+        }
+        if ui.add_enabled(snapshot.can_next,|ui|
+            icon(ui,"mini-next",l.next,Icon::Forward,tr("Next"),false)) {
+            action=Some(MiniAction::Next);
+        }
+
+        let start=marker_start(snapshot.ab);
+        let end=snapshot.ab.bounds().map(|(_,b)|b);
+        let a_label=start.map_or_else(||tr("Set loop start A").to_owned(),|t|
+            tf("Clear A–B repeat (A: {time})",&[("time",&format_ms(t))]));
+        let b_label=end.map_or_else(||tr("Set loop end B (at least 0.5 s after A)").to_owned(),|t|
+            tf("Clear A–B repeat (B: {time})",&[("time",&format_ms(t))]));
+        let can_a=snapshot.ab_available && (start.is_some() ||
+            snapshot.position_ms<=snapshot.duration_ms.saturating_sub(MIN_AB_GAP_MS));
+        let can_b=snapshot.ab_available && (end.is_some() || start.is_some_and(|x|
+            snapshot.position_ms>=x.saturating_add(MIN_AB_GAP_MS)));
+        if marker_button(ui,"mini-ab-a",l.ab_a,&a_label,"A",can_a,start.is_some()) {
+            action=Some(MiniAction::Ab(if start.is_some(){AbRepeatAction::Clear}else{AbRepeatAction::SetStart}));
+        }
+        if marker_button(ui,"mini-ab-b",l.ab_b,&b_label,"B",can_b,end.is_some()) {
+            action=Some(MiniAction::Ab(if end.is_some(){AbRepeatAction::Clear}else{AbRepeatAction::SetEnd}));
+        }
+
+        let muted=snapshot.volume<=0.;
+        if ui.add_enabled(snapshot.can_volume,|ui|icon(ui,"mini-mute",l.mute,
+            if muted{Icon::VolumeX}else{Icon::Volume},
+            if muted{tr("Unmute  ·  M")}else{tr("Mute  ·  M")},false)) {
+            action=Some(MiniAction::Mute);
+        }
+        let mut volume=snapshot.volume.clamp(0.,1.);
+        ui.in_rect("mini-volume",l.slider,|ui| {
+            let from=ui.ctx.access_nodes().len();
+            let r=ui.add_enabled(snapshot.can_volume,|ui|ui.add(
+                Slider::new(&mut volume,0.0..=1.0).scale(0.46).width(l.slider.width())
+                    .tint(WHITE).track_color(Color::white(0.13))));
+            ui.ctx.access_label_since(from,tr("Volume"));
+            if snapshot.can_volume && r.changed() { action=Some(MiniAction::Volume(volume)); }
+        });
+        if snapshot.can_volume {
+            let wheel=ui.scroll_wheel(ui.make_id("mini-speaker-wheel"),l.mute,false,true);
+            if wheel.y!=0. { action=Some(MiniAction::Volume((volume+wheel.y/56.*0.05).clamp(0.,1.))); }
+        }
+
+        // Seek previews are keyed by playback identity. An old drag cannot
+        // seek a different track; commit only on release or keyboard/AT change.
+        let duration=snapshot.duration_ms;
+        let can_seek=snapshot.can_seek && duration>0;
+        let mem=ui.make_id(("mini-seek-preview",snapshot.track_key.as_str(),duration));
+        let prior:Option<f32>=ui.ctx.get(mem);
+        let mut pos=prior.unwrap_or_else(|| if duration>0 {
+            (snapshot.position_ms.min(duration) as f64/duration as f64) as f32
+        } else {0.});
+        ui.in_rect(("mini-seek",snapshot.track_key.as_str()),l.seek,|ui| {
+            let from=ui.ctx.access_nodes().len();
+            let r=ui.add_enabled(can_seek,|ui|ui.add(
+                Slider::new(&mut pos,0.0..=1.0).tracking().scale(0.46).width(l.seek.width())
+                    .tint(mini_accent()).track_color(Color::white(0.14))));
+            ui.ctx.access_label_since(from,tr("Playback position"));
+            if can_seek && r.held { ui.ctx.set(mem,Some(pos)); }
+            else { ui.ctx.set(mem,None::<f32>); }
+            if can_seek && (r.released || r.changed()&&!r.held) {
+                let target=(f64::from(pos.clamp(0.,1.))*duration as f64).round() as u64;
+                action=Some(MiniAction::Seek(target.min(duration)));
+            }
+        });
+        if snapshot.ab_available && duration>0 {
+            let x=|ms:u64|l.seek.left()+l.seek.width()*(ms.min(duration) as f64/duration as f64)as f32;
+            if let Some(start)=start {
+                let ax=x(start);
+                if let Some(end)=end {
+                    ui.painter().fill(rect(ax,l.seek.top()+4.,(x(end)-ax).max(0.),2.),1.,mini_accent().fade(0.8));
+                    ui.painter().fill(rect(x(end)-1.,l.seek.top()+2.,2.,5.),1.,mini_accent());
+                }
+                ui.painter().fill(rect(ax-1.,l.seek.top()+2.,2.,5.),1.,mini_accent());
             }
         }
-        let muted = snapshot.volume <= 0.;
-        if icon(ui, "mini-mute", l.mute, if muted { Icon::VolumeX } else { Icon::Volume },
-                if muted { tr("Unmute  ·  M") } else { tr("Mute  ·  M") }, muted) {
-            action = Some(MiniAction::Mute);
-        }
-        let mut volume = snapshot.volume.clamp(0., 1.);
-        ui.in_rect("mini-volume", l.slider, |ui| {
-            let from = ui.ctx.access_nodes().len();
-            let changed = ui.add(Slider::new(&mut volume, 0.0..=1.0)
-                .scale(0.59).width(l.slider.width())
-                .tint(WHITE).track_color(Color::white(0.18))).changed();
-            ui.ctx.access_label_since(from, tr("Volume"));
-            if changed { action = Some(MiniAction::Volume(volume)); }
-        });
-        let wheel = ui.scroll_wheel(ui.make_id("mini-speaker-wheel"), l.mute, false, true);
-        if wheel.y != 0. {
-            action = Some(MiniAction::Volume((volume + wheel.y / 56. * 0.05).clamp(0., 1.)));
+        let displayed=if can_seek { (f64::from(pos)*duration as f64).round() as u64 }
+            else { snapshot.position_ms.min(duration) };
+        center(ui,l.elapsed,&format_ms(displayed),10.,Weight::Medium,MUTED);
+        center(ui,l.duration,&format_ms(duration),10.,Weight::Medium,MUTED);
+        if snapshot.lyrics.open && a.bottom()>compact.bottom()+44. {
+            let panel=rect(a.left()+12.,compact.bottom()+3.,a.width()-24.,a.bottom()-compact.bottom()-13.);
+            if mini_lyrics_panel(ui,panel,snapshot){action=Some(MiniAction::LoadLyrics);}
         }
     });
-    // Widgets consume their own keys first, so Space on a focused button
-    // cannot also toggle playback.
     if action.is_none() {
-        if ctx.input.take_key(Key::Space) && snapshot.has_track {
-            action = Some(MiniAction::Toggle);
-        } else {
+        if ctx.input.take_key(Key::Space) && snapshot.can_toggle { action=Some(MiniAction::Toggle); }
+        else if snapshot.can_volume {
             let count=ctx.input.keys.len();
-            ctx.input.keys.retain(|(key,m)| !(*key==Key::Char('m') && !m.command && !m.ctrl && !m.alt && !m.shift));
-            if ctx.input.keys.len()!=count { action=Some(MiniAction::Mute); }
+            ctx.input.keys.retain(|(key,m)|!(*key==Key::Char('m')&&!m.command&&!m.ctrl&&!m.alt&&!m.shift));
+            if ctx.input.keys.len()!=count {action=Some(MiniAction::Mute);}
         }
     }
     action
@@ -375,43 +727,79 @@ pub fn draw(
 
 impl Desk {
     pub fn can_mini_player(&self) -> bool {
-        if self.v.fullscreen || self.remote_target().is_some() { return false; }
-        if let Some(t) = &self.audio.now_playing {
-            self.audio.context_uri == LOCAL && local_files::is_playable_local(&t.uri)
+        // Mini mode follows any track already present in the normal player.
+        // Leave provider loading/selection to the existing main player.
+        !self.v.fullscreen && (self.audio.now_playing.is_some() || self.route==Route::Files)
+    }
+    fn mini_caps(&self)->Caps {
+        let has_track=self.audio.now_playing.is_some();
+        if let Some(id)=self.remote_target() {
+            let Some(cluster)=self.v.connect.cluster.as_ref().filter(|_|self.v.connect.connected) else {return Caps::default()};
+            let Some(device)=cluster.active().filter(|d|d.id==id) else {return Caps::default()};
+            remote_caps(device,cluster.player.restrictions,self.audio.is_playing(),has_track,self.audio.duration_ms)
         } else {
-            self.route == Route::Files
+            Caps {toggle:has_track,previous:has_track,next:has_track,
+                seek:has_track&&self.audio.duration_ms>0,volume:true}
         }
     }
 
-    pub fn mini_ui(&mut self, ctx: &mut Context, glow: ImageId) -> Option<MiniAction> {
-        let song = self.audio.now_playing.clone();
-        let has_track = song.as_ref().is_some_and(|t| local_files::is_playable_local(&t.uri));
-        let snap = Snapshot {
-            title: song.as_ref().map(|t| t.title.clone()).unwrap_or_else(|| tr("Nothing playing").into()),
-            artist: song.as_ref().map(|t| t.artist_names.clone()).unwrap_or_default(),
-            playing: self.audio.is_playing(), loading: self.audio.audio_loading,
-            has_track, can_previous: has_track,
-            can_next: has_track && self.audio.upcoming.first()
-                .is_some_and(|item| local_files::is_playable_local(&item.track.uri)),
-            volume: self.audio.volume,
+    pub fn mini_ui(&mut self,ctx:&mut Context,glow:ImageId,lyrics_open:bool)->Option<MiniAction>{
+        let song=self.audio.now_playing.clone();
+        let has_track=song.is_some();
+        let caps=self.mini_caps();
+        let volume=self.remote_target().and_then(|id|self.v.connect_volume.as_ref()
+            .filter(|v|v.target==id).map(|v|v.value)).unwrap_or(self.audio.volume);
+        let lyric_panel=if !lyrics_open { LyricsPanel::default() }
+            else if let Some(t)=song.as_ref() {
+                if local_files::is_local_uri(&t.uri){
+                    self.v.mini_lyrics.load_uri(ctx,Some(&t.uri))
+                }else{
+                    self.v.mini_lyrics.clear();
+                    LyricsPanel{open:true,page:self.pages.get(&Route::Lyrics(t.uri.clone())).cloned(),..Default::default()}
+                }
+            }else{self.v.mini_lyrics.clear();LyricsPanel{open:true,..Default::default()}};
+        let snap=Snapshot {
+            track_key:song.as_ref().map(|t|format!("{}:{}",t.uri,self.audio.playback_generation)).unwrap_or_default(),
+            title:song.as_ref().map(|t|t.title.clone()).unwrap_or_else(||tr("Nothing playing").into()),
+            artist:song.as_ref().map(|t|t.artist_names.clone()).unwrap_or_default(),
+            playing:self.audio.is_playing(),loading:self.audio.audio_loading,has_track,
+            can_toggle:caps.toggle,can_previous:caps.previous,can_next:caps.next,
+            can_seek:caps.seek,can_volume:caps.volume,position_ms:self.audio.position_ms,
+            duration_ms:self.audio.duration_ms,volume,ab_available:self.ab_available(),ab:self.audio.ab_repeat,
+            lyrics:lyric_panel,
         };
-        draw(ctx, glow, &snap, |ui, a| {
-            self.v.mini_artwork.draw_uri(ui,a,song.as_ref().map(|t|t.uri.as_str()));
+        draw(ctx,glow,&snap,|ui,a| {
+            if let Some(t)=&song {
+                if local_files::is_playable_local(&t.uri) {
+                    self.v.mini_artwork.draw_uri(ui,a,Some(&t.uri));
+                } else {
+                    self.v.mini_artwork.clear(ui.ctx);
+                    if !self.art.cached_mini_cover(ui,a,&t.art) { default_art(ui,a); }
+                }
+            } else { self.v.mini_artwork.clear(ui.ctx);default_art(ui,a); }
         })
     }
 
-    pub fn mini_action(&mut self, action: MiniAction) {
-        if !self.can_mini_player() { return; }
-        let has_track = self.audio.now_playing.as_ref().is_some_and(|t| local_files::is_playable_local(&t.uri));
+    pub fn request_mini_lyrics(&mut self){
+        if let Some(t)=self.audio.now_playing.as_ref(){
+            if local_files::is_local_uri(&t.uri){self.v.mini_lyrics.request_uri(Some(&t.uri));}
+        }
+    }
+    pub fn mini_action(&mut self,action:MiniAction,now:f64){
+        if !self.can_mini_player(){return;}
+        let caps=self.mini_caps();
         match action {
-            MiniAction::Restore => {},
-            MiniAction::Toggle if has_track => self.player.toggle_pause(),
-            MiniAction::Previous if has_track => self.player.previous(),
-            MiniAction::Next if has_track && self.audio.upcoming.first()
-                .is_some_and(|item| local_files::is_playable_local(&item.track.uri)) => self.player.next(),
-            MiniAction::Mute => self.mute(),
-            MiniAction::Volume(v) => self.player.set_volume(v.clamp(0., 1.)),
-            _ => {},
+            MiniAction::Restore|MiniAction::Lyrics=>{},
+            MiniAction::LoadLyrics=>self.request_mini_lyrics(),
+            MiniAction::Toggle if caps.toggle=>self.toggle(),
+            MiniAction::Previous if caps.previous=>self.skip(-1),
+            MiniAction::Next if caps.next=>self.skip(1),
+            MiniAction::Seek(ms) if caps.seek=>self.seek_active(ms.min(self.audio.duration_ms)),
+            MiniAction::Mute if caps.volume=>self.mute(),
+            MiniAction::Volume(v) if caps.volume&&v.is_finite()=>
+                self.change_volume(self.remote_target().map(str::to_owned),v.clamp(0.,1.),now),
+            MiniAction::Ab(action) if self.ab_available()=>self.ab_action(action),
+            _=>{},
         }
     }
 }
@@ -421,10 +809,10 @@ mod tests {
     use super::*;
     #[test]
     fn mini_layout_keeps_transport_volume_and_restore_in_bounds() {
-        for (w,h) in [(320.,170.),(380.,184.),(510.,240.),(760.,540.)] {
+        for (w,h) in [(320.,140.),(360.,140.),(472.,148.),(510.,240.),(760.,540.)] {
             let screen=rect(0.,0.,w,h);
             let l=layout(screen);
-            let controls=[l.restore,l.prev,l.play,l.next,l.mute,l.slider];
+            let controls=[l.restore,l.lyrics,l.prev,l.play,l.next,l.ab_a,l.ab_b,l.mute,l.slider,l.seek];
             for r in controls {
                 assert!(r.is_positive() && r.left()>=0. && r.top()>=0.
                     && r.right()<=w && r.bottom()<=h);
@@ -432,11 +820,32 @@ mod tests {
             for i in 0..controls.len() { for j in i+1..controls.len() {
                 assert!(!controls[i].intersects(&controls[j]));
             }}
-            assert!(l.slider.width()>=100.);
+            assert!(l.slider.width()>=60.);
+            assert!(l.seek.width()>=190.);
             assert!(!l.artwork.intersects(&l.title));
+            assert!(!l.artwork.intersects(&l.prev));
             assert!(!l.status.intersects(&l.play));
+            assert!(!l.elapsed.intersects(&l.seek));
+            assert!(!l.duration.intersects(&l.seek));
+            assert!(!l.restore.intersects(&l.title));
         }
     }
+    #[test]
+    fn disabled_remote_controls_follow_actual_capabilities() {
+        let mut d=connect::DeviceView{can_be_controlled:true,..Default::default()};
+        let mut restrictions=connect::RemoteRestrictions::default();
+        let c=remote_caps(&d,restrictions,true,true,60000);
+        assert!(c.toggle&&c.previous&&c.next&&c.seek&&c.volume);
+        restrictions.pause=true;restrictions.skip_next=true;restrictions.seek=true;
+        d.disable_volume=true;
+        let c=remote_caps(&d,restrictions,true,true,60000);
+        assert!(!c.toggle&&c.previous&&!c.next&&!c.seek&&!c.volume);
+        assert!(remote_caps(&d,restrictions,false,true,60000).toggle);
+        d.is_offline=true;
+        let c=remote_caps(&d,restrictions,false,true,60000);
+        assert!(!c.toggle&&!c.previous&&!c.next&&!c.seek&&!c.volume);
+    }
+
     #[test]
     fn oversized_and_negative_monitor_placement_clamps_without_overflow() {
         let monitor=Placement{x:-1920,y:-120,width:1920,height:1080};
@@ -489,39 +898,74 @@ mod tests {
     #[test]
     #[ignore = "requires Headless GPU in a disposable offline environment"]
     fn mini_headless_pointer_controls() {
-        use rust_glass::{headless::Headless, input::Event as E, accessibility::Role};
-        struct Demo { snapshot: Snapshot, glow: ImageId, actions: Vec<MiniAction> }
+        use rust_glass::{headless::Headless,input::Event as E,accessibility::Role};
+        use rustify_player::AbRepeat;
+        struct Demo { snapshot:Snapshot, glow:ImageId, cover:ImageId, actions:Vec<MiniAction> }
         impl App for Demo {
             fn update(&mut self,ctx:&mut Context,_:&FrameInfo) {
-                if let Some(a)=draw(ctx,self.glow,&self.snapshot,default_art) {
+                let cover=self.cover;
+                if let Some(a)=draw(ctx,self.glow,&self.snapshot,|ui,r|ui.painter().image(r,9.,cover,UV,WHITE)) {
                     self.actions.push(a);
                     match a {
                         MiniAction::Toggle=>self.snapshot.playing=!self.snapshot.playing,
                         MiniAction::Volume(v)=>self.snapshot.volume=v,
                         MiniAction::Mute=>self.snapshot.volume=0.,
+                        MiniAction::Seek(ms)=>self.snapshot.position_ms=self.snapshot.ab.seek_target(ms),
+                        MiniAction::Ab(action)=>{self.snapshot.ab.apply(action,self.snapshot.position_ms,self.snapshot.duration_ms);},
                         _=>{},
                     }
                 }
             }
         }
         i18n::set(i18n::Language::English);
-        for (w,h,dpi) in [(320,170,1.),(760,368,2.)] {
+        // 320 logical points at 100%, default 448 at 100% and 200%.
+        for (w,h,dpi) in [(320,140,1.),(472,148,1.),(944,296,2.)] {
             let mut host=Headless::new(w,h,dpi).unwrap();
+            host.ctx.theme.dark=true;
+            host.ctx.theme.glass_tint=0.22;
+            host.ctx.theme.thick.blur=32.;
+            host.ctx.theme.regular.blur=24.;
             host.ctx.set_accessibility(true);
             let glow=super::glow(&mut host.ctx);
-            let mut app=Demo { glow, actions:Vec::new(),snapshot:Snapshot{
-                title:"Synthetic local song with long Unicode title ŽÅ".into(), artist:"Local fixture".into(),
-                playing:true,loading:false,has_track:true,can_previous:true,can_next:true,volume:0.6,
+            // Synthetic local artwork for a realistic layout; no provider
+            // image, stream or account. A soft concentric violet sunset.
+            let mut pixels=Vec::with_capacity(96*96*4);
+            for y in 0..96_i32 {for x in 0..96_i32 {
+                let d=((x-48)*(x-48)+(y-37)*(y-37))as f32;
+                let ring=if (d.sqrt()as i32)%13<3 {0.22}else{0.0};
+                let v=(1.-(d/3300.).min(1.)).max(0.);
+                let r=(34.+v*150.+ring*80.)as u8;
+                let g=(25.+v*45.+ring*35.)as u8;
+                let b=(62.+v*112.+ring*100.)as u8;
+                pixels.extend([r,g,b,255]);
+            }}
+            let cover=host.ctx.add_image(96,96,pixels);
+            let mut app=Demo{glow,cover,actions:Vec::new(),snapshot:Snapshot {
+                track_key:"synthetic:local:1".into(),
+                title:"Night Drive — Extended Mix".into(),artist:"Synthetic local fixture".into(),
+                playing:true,loading:false,has_track:true,can_toggle:true,can_previous:true,can_next:true,
+                can_seek:true,can_volume:true,position_ms:42000,duration_ms:225000,volume:0.65,
+                ab_available:true,ab:AbRepeat::Off,lyrics:LyricsPanel::default(),
             }};
             host.step(&mut app,0.05,&[E::Focus(true)]);
-            for _ in 0..4 { host.step(&mut app,0.05,&[]) }
+            for _ in 0..8 {host.step(&mut app,0.05,&[])}
             let click=|h:&mut Headless,a:&mut Demo,label:&str| {
-                let node=h.ctx.access_nodes().iter().find(|n| n.label==label && n.role==Role::Button)
+                let n=h.ctx.access_nodes().iter().find(|n|n.label==label&&n.role==Role::Button)
                     .unwrap_or_else(||panic!("missing {label}"));
-                assert!(!node.disabled);
-                let p=node.rect.center();
+                assert!(!n.disabled,"disabled {label}");
+                let p=n.rect.center();
                 h.step(a,0.05,&[E::PointerMoved(p)]);
                 h.step(a,0.05,&[E::PointerDown]);
+                h.step(a,0.05,&[E::PointerUp]);
+                h.step(a,0.05,&[]);
+            };
+            let drag=|h:&mut Headless,a:&mut Demo,label:&str,start:f32,end:f32| {
+                let r=h.ctx.access_nodes().iter().find(|n|n.label==label&&n.role==Role::Slider)
+                    .unwrap_or_else(||panic!("missing slider {label}")).rect;
+                let p=|f:f32|vec2(r.left()+r.width()*f,r.center().y);
+                h.step(a,0.05,&[E::PointerMoved(p(start))]);
+                h.step(a,0.05,&[E::PointerDown]);
+                h.step(a,0.05,&[E::PointerMoved(p(end))]);
                 h.step(a,0.05,&[E::PointerUp]);
                 h.step(a,0.05,&[]);
             };
@@ -529,22 +973,143 @@ mod tests {
             click(&mut host,&mut app,"Play"); assert!(app.snapshot.playing);
             click(&mut host,&mut app,"Previous"); assert_eq!(app.actions.last(),Some(&MiniAction::Previous));
             click(&mut host,&mut app,"Next"); assert_eq!(app.actions.last(),Some(&MiniAction::Next));
-            let slider=host.ctx.access_nodes().iter().find(|n| n.label=="Volume"&&n.role==Role::Slider).unwrap().rect;
-            let p1=vec2(slider.left()+slider.width()*0.6,slider.center().y);
-            let p2=vec2(slider.left()+slider.width()*0.25,slider.center().y);
-            host.step(&mut app,0.05,&[E::PointerMoved(p1)]);
-            host.step(&mut app,0.05,&[E::PointerDown]);
-            host.step(&mut app,0.05,&[E::PointerMoved(p2)]);
-            host.step(&mut app,0.05,&[E::PointerUp]);
-            assert!(app.snapshot.volume<0.4,"volume {}",app.snapshot.volume);
-            click(&mut host,&mut app,"Mute  ·  M"); assert_eq!(app.snapshot.volume,0.);
+            drag(&mut host,&mut app,"Volume",0.65,0.40);
+            assert!((0.15..0.6).contains(&app.snapshot.volume),"volume {}",app.snapshot.volume);
+            click(&mut host,&mut app,"Set loop start A");
+            assert_eq!(app.snapshot.ab,AbRepeat::Start(42000));
+            drag(&mut host,&mut app,"Playback position",0.2,0.61);
+            assert!(app.snapshot.position_ms>100000,"seek {}",app.snapshot.position_ms);
+            click(&mut host,&mut app,"Set loop end B (at least 0.5 s after A)");
+            assert!(app.snapshot.ab.bounds().is_some());
+            // Save settled controls and real rendered sample art. Nothing
+            // touches native playback, provider traffic or credentials.
+            host.step(&mut app,0.05,&[E::PointerLeft]);
+            for _ in 0..22 {host.step(&mut app,0.05,&[])}
             if let Some(dir)=std::env::var_os("RUSTIFY_MINI_SHOTS") {
                 image::RgbaImage::from_raw(w,h,host.pixels()).unwrap()
-                    .save(PathBuf::from(dir).join(format!("mini-{w}x{h}@{dpi}.png"))).unwrap();
+                    .save(PathBuf::from(dir).join(format!("mini-spotify-{w}x{h}@{dpi}.png"))).unwrap();
             }
-            click(&mut host,&mut app,"Restore window"); assert_eq!(app.actions.last(),Some(&MiniAction::Restore));
+            click(&mut host,&mut app,"Mute  ·  M"); assert_eq!(app.snapshot.volume,0.);
+            // Remote-style restrictions visibly disable controls and do not emit actions.
+            app.snapshot.can_toggle=false;app.snapshot.can_previous=false;app.snapshot.can_next=false;
+            app.snapshot.can_seek=false;app.snapshot.can_volume=false;app.snapshot.ab_available=false;
+            host.step(&mut app,0.05,&[]);
+            for label in ["Pause","Previous","Next","Playback position","Volume"] {
+                assert!(host.ctx.access_nodes().iter().find(|n|n.label==label).unwrap().disabled,"{label}");
+            }
+            let before=app.actions.len();
+            host.step(&mut app,0.05,&[E::Key(Key::Space)]);
+            assert_eq!(app.actions.len(),before);
+            click(&mut host,&mut app,"Restore window");assert_eq!(app.actions.last(),Some(&MiniAction::Restore));
             host.step(&mut app,0.05,&[E::Key(Key::Escape)]);
             assert_eq!(app.actions.last(),Some(&MiniAction::Restore));
+        }
+    }
+
+    #[test]
+    fn local_lrc_and_plain_lyrics_parse_without_fabricating_timing(){
+        let timed=parse_local_lyrics(true,b"[ar:Metadata]\n[00:03.50][00:10.000]Second synthetic line\n[00:01]First original line\n[00:99]bad timestamp").unwrap();
+        assert_eq!(timed.sync_type,"LINE_SYNCED");
+        assert_eq!(timed.lines.iter().map(|l|l.start_ms).collect::<Vec<_>>(),vec![1000,3500,10000]);
+        assert_eq!(crate::playback::active_line(&timed,4000),Some(1));
+        let plain=parse_local_lyrics(false,b"Synthetic line A\nSynthetic line B").unwrap();
+        assert_eq!(plain.sync_type,"UNSYNCED");
+        assert!(crate::playback::active_line(&plain,5000).is_none());
+        assert!(parse_local_lyrics(true,b"[ar:x]\n[00:99]bad").is_none());
+        assert!(parse_local_lyrics(false,&vec![b'a';128*1024+1]).is_none());
+    }
+
+    #[test]
+    fn explicit_local_lyrics_request_and_track_switch_discard_stale_content(){
+        let dir=std::env::temp_dir().join(format!("mini-lyrics-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first=dir.join("first.wav");let second=dir.join("second.wav");
+        std::fs::write(&first,b"synthetic").unwrap();std::fs::write(&second,b"synthetic").unwrap();
+        std::fs::write(first.with_extension("lrc"),b"[00:00]first synthetic lyrics").unwrap();
+        std::fs::write(second.with_extension("lrc"),b"[00:00]second synthetic lyrics").unwrap();
+        let mut cache=MiniLyricsCache::default();let mut ctx=Context::new();
+        let before=cache.load_path(&mut ctx,Some(first.clone()));
+        assert!(before.page.is_none()&&before.can_load&&!before.loading&&cache.worker.is_none());
+        cache.request_path(Some(first.clone()));
+        let until=Instant::now()+Duration::from_secs(3);
+        let first_page=loop{
+            let state=cache.load_path(&mut ctx,Some(first.clone()));
+            if let Some(page)=state.page{break page;}
+            assert!(Instant::now()<until,"local lyrics worker timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(matches!(first_page.as_ref(),Page::Lyrics(l)if l.lines[0].words=="first synthetic lyrics"));
+        let switched=cache.load_path(&mut ctx,Some(second.clone()));
+        assert!(switched.page.is_none()&&switched.can_load&&!switched.loading&&cache.worker.is_none());
+        cache.request_path(Some(second.clone()));
+        let until=Instant::now()+Duration::from_secs(3);
+        let second_page=loop{
+            let state=cache.load_path(&mut ctx,Some(second.clone()));
+            if let Some(page)=state.page{break page;}
+            assert!(Instant::now()<until,"local lyrics worker timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(matches!(second_page.as_ref(),Page::Lyrics(l)if l.lines[0].words=="second synthetic lyrics"));
+        cache.clear();
+        assert!(cache.page.is_none());
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore="requires Headless GPU; lyrics fixture contains original synthetic lines, no network"]
+    fn mini_headless_lyrics_toggle_follow_and_empty(){
+        use rust_glass::{headless::Headless,input::Event as E,accessibility::Role};
+        struct Demo{snapshot:Snapshot,glow:ImageId,actions:Vec<MiniAction>}
+        impl App for Demo{fn update(&mut self,ctx:&mut Context,_:&FrameInfo){
+            if let Some(a)=draw(ctx,self.glow,&self.snapshot,default_art){
+                self.actions.push(a);
+                if a==MiniAction::Lyrics{self.snapshot.lyrics.open=!self.snapshot.lyrics.open;}
+            }
+        }}
+        i18n::set(i18n::Language::English);
+        for (w,h,dpi) in [(472,388,1.),(944,776,2.)]{
+            let mut host=Headless::new(w,h,dpi).unwrap();
+            host.ctx.theme.dark=true;host.ctx.set_accessibility(true);
+            let glow=super::glow(&mut host.ctx);
+            let lines=b"[00:00]The room is quiet, the night is blue
+[00:05]A little light moves through the air
+[00:10]We follow the road past sleeping lights
+[00:15]The morning waits beyond the hill
+[00:20]A new day slowly starts";
+            let page=Arc::new(Page::Lyrics(parse_local_lyrics(true,lines).unwrap()));
+            let mut app=Demo{glow,actions:Vec::new(),snapshot:Snapshot{
+                track_key:"synthetic:lyrics:1".into(),title:"Night Drive".into(),artist:"Original synthetic fixture".into(),
+                playing:true,loading:false,has_track:true,can_toggle:true,can_previous:true,can_next:true,
+                can_seek:true,can_volume:true,position_ms:1000,duration_ms:24000,volume:0.68,
+                ab_available:false,ab:rustify_player::AbRepeat::Off,
+                lyrics:LyricsPanel{page:Some(page),local:true,..Default::default()},
+            }};
+            host.step(&mut app,0.05,&[E::Focus(true)]);
+            for _ in 0..5{host.step(&mut app,0.05,&[]);}
+            let btn=host.ctx.access_nodes().iter().find(|n|n.role==Role::Button&&n.label=="Lyrics").unwrap().rect.center();
+            host.step(&mut app,0.05,&[E::PointerMoved(btn)]);host.step(&mut app,0.05,&[E::PointerDown]);host.step(&mut app,0.05,&[E::PointerUp]);
+            for _ in 0..15{host.step(&mut app,0.05,&[]);}
+            assert!(app.snapshot.lyrics.open&&app.actions.last()==Some(&MiniAction::Lyrics));
+            let selected=|h:&Headless,label:&str|h.ctx.access_nodes().iter().any(|n|n.label==label&&n.selected==Some(true));
+            assert!(selected(&host,"The room is quiet, the night is blue"));
+            app.snapshot.position_ms=11000;
+            host.step(&mut app,0.05,&[E::PointerLeft]);
+            for _ in 0..25{host.step(&mut app,0.05,&[]);}
+            assert!(selected(&host,"We follow the road past sleeping lights"));
+            assert!(!selected(&host,"The room is quiet, the night is blue"));
+            if let Some(dir)=std::env::var_os("RUSTIFY_MINI_SHOTS"){
+                image::RgbaImage::from_raw(w,h,host.pixels()).unwrap()
+                    .save(PathBuf::from(dir).join(format!("mini-lyrics-{w}x{h}@{dpi}.png"))).unwrap();
+            }
+            app.snapshot.track_key="synthetic:lyrics:none".into();
+            app.snapshot.lyrics.page=None;
+            app.snapshot.lyrics.local=false;
+            host.step(&mut app,0.05,&[]);
+            assert!(host.ctx.access_nodes().iter().any(|n|n.label=="Lyrics unavailable"));
+            assert!(!host.ctx.access_nodes().iter().any(|n|n.label=="We follow the road past sleeping lights"));
+            host.step(&mut app,0.05,&[E::Key(Key::Escape)]);
+            assert!(!app.snapshot.lyrics.open);
         }
     }
 

@@ -598,8 +598,9 @@ impl Desk {
                                 self.single(&t)
                             }
                         }
-                        if action(ui, tr("Add to queue"), Icon::Queue, false) {
-                            self.queue_track_active(&t, false);
+                        if action(ui, tr("Add to queue"), Icon::Queue, false)
+                            && self.queue_track_active(&t, false)
+                        {
                             ui.ctx.toast(Some(Icon::Check), tr("Added to queue"))
                         }
                     });

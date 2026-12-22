@@ -965,6 +965,20 @@ impl Art {
             }
         }
     }
+    /// Mini player may reuse an image already present in the ordinary cover
+    /// cache. A cache miss is deliberately a fallback, not an extra request.
+    pub(crate) fn cached_mini_cover(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet) -> bool {
+        let Some(source)=art.sources.iter().filter(|s|self.images.contains_key(&s.url))
+            .max_by_key(|s|s.width.or(s.height).unwrap_or(0)) else {return false;};
+        let Some(entry)=self.images.get_mut(&source.url) else {return false;};
+        entry.seen=ui.ctx.frame;
+        let ratio=entry.aspect.max(0.01);
+        let target=(a.width()/a.height().max(1.)).max(0.01);
+        let uv=if ratio>target {let w=target/ratio;rect((1.-w)*0.5,0.,w,1.)}
+            else {let h=ratio/target;rect(0.,(1.-h)*0.5,1.,h)};
+        ui.painter().image(a,9.,entry.id,uv,WHITE);
+        true
+    }
     pub fn color(&self, art: &ImageSet) -> Option<u32> {
         art.sources
             .iter()

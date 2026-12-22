@@ -437,9 +437,7 @@ impl Context {
             }
         }
         self.paint.begin(ppp);
-        self.paint.glass_tint = self.theme.glass_tint;
-        self.paint.reduce_transparency = self.theme.reduce_transparency;
-        self.paint.increase_contrast = self.theme.increase_contrast;
+        self.sync_glass_theme();
         self.text.begin_frame(ppp, time);
 
         std::mem::swap(&mut self.hits, &mut self.prev_hits);
@@ -789,6 +787,15 @@ impl Context {
         self.layers[i].used = self.frame;
         self.paint.ensure_layer(i);
         i
+    }
+
+    /// Applies glass theme changes to the current frame's subsequent paint.
+    /// Useful when an app resolves its appearance after `begin_frame`.
+    pub fn sync_glass_theme(&mut self) {
+        self.paint.glass_tint = self.theme.glass_tint;
+        self.paint.glass_appearance = self.theme.glass_appearance;
+        self.paint.reduce_transparency = self.theme.reduce_transparency;
+        self.paint.increase_contrast = self.theme.increase_contrast;
     }
 
     /// Returns a painter for `layer` that clips to `clip`.

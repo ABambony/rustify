@@ -132,8 +132,8 @@ impl Desk {
             } else if self.v.editing {
                 ctx.set_focus(None);
                 self.v.editing = false
-            } else if self.local_ab_available() && self.audio.ab_repeat != rustify_player::AbRepeat::Off {
-                self.clear_local_ab();
+            } else if self.ab_available() && self.audio.ab_repeat != rustify_player::AbRepeat::Off {
+                self.ab_action(rustify_player::AbRepeatAction::Clear);
             } else if self.v.fullscreen {
                 self.v.fullscreen = false
             } else if self.v.pane != Pane::None {

@@ -3,6 +3,23 @@
 use crate::color::Color;
 use crate::material::Material;
 
+/// Optional glass controls. Defaults match the original renderer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassAppearance {
+    /// Paint solid surfaces rather than sampling the backdrop when false.
+    pub enabled: bool,
+    /// Scale optical blur and refraction on the GPU. One is the material preset.
+    pub intensity: f32,
+    /// Optional flat tint opacity on software renderers, which do not blur.
+    pub fallback_opacity: Option<f32>,
+}
+
+impl Default for GlassAppearance {
+    fn default() -> Self {
+        Self { enabled: true, intensity: 1.0, fallback_opacity: None }
+    }
+}
+
 /// Appearance and accessibility settings. Change them through
 /// [`Context::theme`](crate::Context::theme) at any time.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +37,8 @@ pub struct Theme {
     /// the system wide transparency setting of iOS 27. The material presets
     /// are tuned for [`Theme::DEFAULT_GLASS_TINT`].
     pub glass_tint: f32,
+    /// Enable the optical material and adjust its strength where supported.
+    pub glass_appearance: GlassAppearance,
     /// Lets small glass elements switch between light and dark with what is
     /// behind them.
     pub adaptive: bool,
@@ -63,6 +82,7 @@ impl Default for Theme {
             accent: Color::BLUE,
             focus_ring: true,
             glass_tint: Theme::DEFAULT_GLASS_TINT,
+            glass_appearance: GlassAppearance::default(),
             adaptive: true,
             reduce_transparency: false,
             reduce_motion: false,

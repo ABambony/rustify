@@ -69,18 +69,20 @@ pub fn set_active(theme: CustomTheme) {
     ACTIVE_THEME.with(|cell| *cell.borrow_mut() = theme);
 }
 
+pub(super) fn configured_glass_tint() -> f32 {
+    let t = active();
+    t.glass_tint.or(t.glass_opacity).filter(|n| n.is_finite()).unwrap_or(0.22).clamp(0.0, 1.0)
+}
+
 pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
     let t = active();
     ctx.theme.accent = t.accent.unwrap_or(default_accent);
-    ctx.theme.glass_tint = t
-        .glass_tint
-        .or(t.glass_opacity)
-        .unwrap_or(0.22)
-        .clamp(0.0, 1.0);
+    ctx.theme.glass_tint = configured_glass_tint();
     let thick_blur = t.blur.unwrap_or(32.0).max(0.0);
     let regular_blur = t.blur.map(|b| (b * 0.75).max(0.0)).unwrap_or(24.0);
     ctx.theme.thick.blur = thick_blur;
     ctx.theme.regular.blur = regular_blur;
+    crate::appearance::apply(ctx);
 }
 
 pub fn default_css_path() -> PathBuf {

@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod appearance;
 mod artist_modal;
 mod chrome;
 mod connect;
@@ -11,6 +12,7 @@ mod i18n;
 mod instance;
 mod media;
 mod mini;
+mod mixed_queue;
 mod model;
 mod stage;
 mod verse;
@@ -208,6 +210,7 @@ impl Rustify {
     }
 
     fn shutdown(&mut self) {
+        appearance::flush();
         self.global_hotkeys.stop();
         if let Some(local) = self.local.as_mut() {
             local.save();
@@ -405,9 +408,17 @@ impl App for Rustify {
         !cfg!(windows)
     }
     fn minimized_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(if self.local.as_ref().is_some_and(local_mode::LocalDesk::loop_active) {22} else {400}))
+        let delay = if self.local.as_ref().is_some_and(local_mode::LocalDesk::loop_active) {
+            22
+        } else if self.desk.as_ref().is_some_and(Desk::remote_ab_active) {
+            125
+        } else {
+            400
+        };
+        Some(Duration::from_millis(delay))
     }
     fn minimized_update(&mut self) {
+        appearance::flush();
         self.sync_tray_visibility();
         self.pump_tray();
         self.pump_hotkeys();
@@ -416,6 +427,7 @@ impl App for Rustify {
         }
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
+            d.poll_remote_ab_minimized(&a);
             if let Some(media) = &mut d.media {
                 d.v.media_error = media.sync(&a).is_err();
             }
@@ -470,7 +482,7 @@ impl App for Rustify {
             css::apply_to_context(ctx, ACCENT);
             if let Some(w) = self.window.as_deref() { self.mini.observe(w) }
             let action = if self.mini.active() {
-                local.render_mini(ctx, self.glow.unwrap())
+                local.render_mini(ctx, self.glow.unwrap(), self.mini.lyrics_open())
             } else {
                 background(ctx, self.glow.unwrap(), 0x8056fa);
                 local.render(ctx)
@@ -485,6 +497,10 @@ impl App for Rustify {
                 }
                 local_mode::LocalUi::Mini => {
                     if self.open_mini_player() { ctx.set_focus(None) }
+                }
+                local_mode::LocalUi::MiniLyrics => {
+                    if let Some(w)=self.window.as_deref(){self.mini.toggle_lyrics(w)}
+                    ctx.request_repaint();
                 }
                 local_mode::LocalUi::Restore => {
                     if let Some(w) = self.window.as_deref() { self.mini.exit(w) }
@@ -529,15 +545,20 @@ impl App for Rustify {
             if self.mini.active() && !d.can_mini_player() {
                 if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
                 d.v.mini_artwork.clear(ctx);
+                d.v.mini_lyrics.clear();
             }
             if self.mini.active() {
-                if let Some(action) = d.mini_ui(ctx, self.glow.unwrap()) {
+                if let Some(action) = d.mini_ui(ctx, self.glow.unwrap(), self.mini.lyrics_open()) {
                     if action == mini::MiniAction::Restore {
                         if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
                         d.v.mini_artwork.clear(ctx);
+                        d.v.mini_lyrics.clear();
                         ctx.set_focus(None);
                         ctx.request_repaint();
-                    } else { d.mini_action(action); }
+                    } else if action==mini::MiniAction::Lyrics {
+                        if let Some(w)=self.window.as_deref(){self.mini.toggle_lyrics(w);}
+                        ctx.request_repaint();
+                    } else { d.mini_action(action,ctx.time); }
                 }
             } else {
                 d.shell(ctx, self.glow.unwrap());
@@ -558,6 +579,7 @@ impl App for Rustify {
                 if std::fs::write(signed_out(), b"").is_ok() && login::logout().is_ok() {
                     if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
                     d.v.mini_artwork.clear(ctx);
+                    d.v.mini_lyrics.clear();
                     d.shutdown(ctx);
                     self.desk = None;
                     self.global_hotkeys.stop();
@@ -592,7 +614,10 @@ impl App for Rustify {
     fn close_requested(&mut self, ctx: &mut Context) -> bool {
         if self.mini.active() && !tray::exiting() {
             if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
-            if let Some(d) = self.desk.as_mut() { d.v.mini_artwork.clear(ctx); }
+            if let Some(d) = self.desk.as_mut() {
+                d.v.mini_artwork.clear(ctx);
+                d.v.mini_lyrics.clear();
+            }
             if let Some(local) = self.local.as_mut() { local.clear_mini(ctx); }
             ctx.set_focus(None);
             ctx.request_repaint();

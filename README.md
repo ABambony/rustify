@@ -180,6 +180,13 @@ The `.deb`, `.rpm`, Arch, AppImage, and `.tar.gz` downloads remain the standard 
 - one running copy: launching Rustify again brings the open window forward, and reinstalling closes it automatically;
 - Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`, and NixOS/Nix flake; macOS: universal `.dmg` and `.zip`.
 
+## Liquid Glass appearance
+
+In **Settings → Appearance → Liquid Glass** (or **Settings** in the local player), turn glass off for solid surfaces,
+adjust transparency, or set the GPU's blur and distortion intensity. Software renderers use tint only and disable
+the intensity slider. These controls do not change window opacity or the separate blurred-artwork setting.
+Settings are stored on this device; **Reset Liquid Glass** restores the original look, including inherited Custom CSS tint.
+
 ## Global media shortcuts
 
 On Windows, assign optional system-wide shortcuts under **Settings → Global shortcuts**. All six actions start off.

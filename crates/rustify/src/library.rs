@@ -429,6 +429,20 @@ impl Desk {
                     );
                 }
             }
+            if u == LOCAL && icon(
+                ui,
+                id.with("queue-file"),
+                sub(b, w - 164., 11., 36., 36.),
+                Icon::Queue,
+                tr("Add to queue"),
+                false,
+            ) {
+                if self.queue_track_active(t, false) {
+                    ui.ctx.toast(Some(Icon::Check), tr("Added to queue"));
+                } else {
+                    ui.ctx.toast(Some(Icon::Warning), tr("Local files can only be queued on this device."));
+                }
+            }
             if !local_files::is_local_uri(&t.uri)
                 && icon(
                     ui,
@@ -572,6 +586,23 @@ impl Desk {
                 tr("Add a music folder or adjust your search."),
             )
         } else {
+            if self.remote_target().is_some() {
+                para(ui, tr("Local files can only be queued on this device."));
+            } else {
+                let batch = crate::mixed_queue::batch(songs, &self.audio.upcoming);
+                if !batch.is_empty() && action(
+                    ui,
+                    &tf("Add {count} local files to queue", &[("count", &batch.len().to_string())]),
+                    Icon::Queue,
+                    false,
+                ) {
+                    let count = batch.len().to_string();
+                    for file in batch { self.player.add_to_queue(file.clone()); }
+                    ui.ctx.toast(Some(Icon::Queue), tf("Added {count} local files to queue", &[("count", &count)]));
+                    self.v.pane = Pane::Queue;
+                    self.v.history_tab = 0;
+                }
+            }
             self.tracks(ui, tr("Local Files"), LOCAL, songs, None, None)
         }
     }
@@ -759,6 +790,7 @@ impl Desk {
             );
         }
         heading(ui, tr("Appearance"));
+        crate::appearance::settings(ui);
         if self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
             self.extra.plain ^= true
         }

@@ -249,7 +249,7 @@ fn export_playlist(path: &Path, tracks: &[LocalTrack]) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) enum LocalUi { Continue, SignIn, Mini, Restore }
+pub(crate) enum LocalUi { Continue, SignIn, Mini, MiniLyrics, Restore }
 pub(crate) struct LocalDesk {
     state: State,
     state_path: PathBuf,
@@ -268,6 +268,7 @@ pub(crate) struct LocalDesk {
     before_mute: f32,
     ab: AbRepeat,
     mini_artwork: crate::mini::MiniArtwork,
+    mini_lyrics: crate::mini::MiniLyricsCache,
 }
 
 impl LocalDesk {
@@ -281,7 +282,7 @@ impl LocalDesk {
             state, state_path:path, state_writable:ok,
             player:None, playing:false, eq:Arc::new(EqShared::new()), pending:None,
             note:(!ok).then_some("Could not read local player settings. Existing data was kept."),
-            queue_view:false, show_hotkeys:false, filter:String::new(), path_input:String::new(), saved_at:Instant::now(), volume_dirty:false, before_mute, ab:AbRepeat::Off, mini_artwork:Default::default(),
+            queue_view:false, show_hotkeys:false, filter:String::new(), path_input:String::new(), saved_at:Instant::now(), volume_dirty:false, before_mute, ab:AbRepeat::Off, mini_artwork:Default::default(),mini_lyrics:Default::default(),
         };
         desk.state.startup_local = true;
         desk.save();
@@ -477,9 +478,10 @@ impl LocalDesk {
         }
     }
     pub(crate) fn clear_mini(&mut self, ctx:&mut Context) {
-        self.mini_artwork.clear(ctx)
+        self.mini_artwork.clear(ctx);
+        self.mini_lyrics.clear()
     }
-    pub(crate) fn render_mini(&mut self,ctx:&mut Context,glow:crate::ImageId)->LocalUi {
+    pub(crate) fn render_mini(&mut self,ctx:&mut Context,glow:crate::ImageId,lyrics_open:bool)->LocalUi {
         use crate::mini::{self, MiniAction};
         self.tick();
         if self.playing || self.volume_dirty || self.pending.is_some() {
@@ -487,14 +489,23 @@ impl LocalDesk {
         }
         let track=self.current();
         let path=track.map(|t|t.path.clone());
-        let snapshot=mini::Snapshot {
+        let mut snapshot=mini::Snapshot {
+            track_key:track.map(|t|t.path.to_string_lossy().into_owned()).unwrap_or_default(),
             title:track.map(|t|t.title().to_owned()).unwrap_or_else(||tr("Local player").to_owned()),
             artist:tr("Local Files").to_owned(),
-            playing:self.playing(),loading:self.pending.is_some(),has_track:track.is_some()||!self.state.queue.is_empty(),
-            can_previous:self.can_previous(),can_next:self.can_next(),volume:self.volume(),
+            playing:self.playing(),loading:self.pending.is_some(),has_track:track.is_some(),
+            can_toggle:track.is_some()||!self.state.queue.is_empty(),
+            can_previous:self.can_previous(),can_next:self.can_next(),
+            can_seek:track.is_some()&&self.duration_ms()>0,can_volume:true,
+            position_ms:self.position_ms(),duration_ms:self.duration_ms(),volume:self.volume(),
+            ab_available:self.player.is_some()&&self.duration_ms()>=rustify_player::MIN_AB_GAP_MS,
+            ab:self.ab,lyrics:mini::LyricsPanel::default(),
         };
-        match mini::draw(ctx,glow,&snapshot,|ui,a|self.mini_artwork.draw_path(ui,a,path)) {
+        if lyrics_open{snapshot.lyrics=self.mini_lyrics.load_path(ctx,path.clone());}
+        match mini::draw(ctx,glow,&snapshot,|ui,a|self.mini_artwork.draw_path(ui,a,path.clone())) {
             Some(MiniAction::Restore)=>{self.clear_mini(ctx);return LocalUi::Restore}
+            Some(MiniAction::Lyrics)=>return LocalUi::MiniLyrics,
+            Some(MiniAction::LoadLyrics)=>self.mini_lyrics.request_path(path),
             Some(MiniAction::Toggle)=>self.toggle(),
             Some(MiniAction::Previous)=>self.skip(-1),
             Some(MiniAction::Next)=>self.skip(1),
@@ -502,6 +513,8 @@ impl LocalDesk {
                 let v=self.volume();self.set_volume(if v>0. {0.} else {self.before_mute})
             }
             Some(MiniAction::Volume(v))=>self.set_volume(v),
+            Some(MiniAction::Seek(ms))=>self.seek_ms(ms),
+            Some(MiniAction::Ab(a))=>self.mark(a),
             None=>{}
         }
         LocalUi::Continue
@@ -524,7 +537,10 @@ impl LocalDesk {
                     self.show_hotkeys=false;
                 }
                 ui.in_rect("local-hotkeys-view",sub(a,0.,50.,w,(h-50.).max(20.)),|ui| {
-                    ScrollArea::new().show(ui,crate::hotkeys::settings);
+                    ScrollArea::new().show(ui, |ui| {
+                        crate::appearance::settings(ui);
+                        crate::hotkeys::settings(ui);
+                    });
                 });
                 return;
             }
@@ -543,7 +559,7 @@ impl LocalDesk {
                 if action(ui,tr("Library"),Icon::Library,!self.queue_view) {self.queue_view=false}
                 if action(ui,tr("Queue"),Icon::MusicQueue,self.queue_view) {self.queue_view=true}
             }));
-            if pill(ui,"local-show-hotkeys",sub(a,w-258.,68.,168.,36.),tr("Shortcuts"),Some(Icon::Keyboard),false) {
+            if pill(ui,"local-show-hotkeys",sub(a,w-258.,68.,168.,36.),tr("Settings"),Some(Icon::Keyboard),false) {
                 self.show_hotkeys=true;
             }
             let start=match self.ab {AbRepeat::Start(a)=>Some(a),AbRepeat::Active{start_ms,..}=>Some(start_ms),_=>None};
@@ -822,4 +838,57 @@ mod tests {
             image::RgbaImage::from_raw(760,540,host.pixels()).unwrap().save(p).unwrap();
         }
     }
+    #[test]
+    #[ignore = "requires Headless GPU; signed-out local adapter, no audio device or provider"]
+    fn local_mini_adapter_seek_volume_restore() {
+        use rust_glass::{headless::Headless,input::Event as E,accessibility::Role};
+        use crate::{App,FrameInfo,ImageId};
+        assert_eq!(std::env::var("RUSTIFY_SYNTHETIC_LOCAL_QA").as_deref(),Ok("1"));
+        let parent=std::env::var("RUSTIFY_QA_PARENT_NETNS").unwrap();
+        assert_ne!(fs::read_link("/proc/self/ns/net").unwrap().to_str().unwrap(),parent);
+        crate::i18n::set(crate::i18n::Language::English);
+        let fixture=Fixture::new();
+        let path=fixture.0.join("Local mini fixture.wav");
+        wav(&path,6);
+        let mut desk=LocalDesk::open_at(fixture.0.join("mini-state.json"));
+        let row=super::track(&path).unwrap();
+        desk.merge_import(Import{tracks:vec![row],playlist:true});
+        desk.state.index=Some(0);
+        desk.state.position_ms=1000;
+        desk.set_volume(0.6);
+        assert!(desk.player.is_none()&&!desk.playing());
+        struct Demo{desk:LocalDesk,glow:ImageId,restore:bool}
+        impl App for Demo{
+            fn update(&mut self,ctx:&mut Context,_:&FrameInfo){
+                if matches!(self.desk.render_mini(ctx,self.glow,false),LocalUi::Restore){self.restore=true;}
+            }
+        }
+        let mut host=Headless::new(320,132,1.).unwrap();
+        host.ctx.theme.dark=true;
+        host.ctx.set_accessibility(true);
+        let glow=crate::glow(&mut host.ctx);
+        let mut app=Demo{desk,glow,restore:false};
+        host.step(&mut app,0.05,&[E::Focus(true)]);
+        for _ in 0..5{host.step(&mut app,0.05,&[]);}
+        let drag=|h:&mut Headless,a:&mut Demo,label:&str,start:f32,end:f32|{
+            let r=h.ctx.access_nodes().iter().find(|n|n.role==Role::Slider&&n.label==label)
+                .expect("named actual local mini slider").rect;
+            let p=|f:f32|crate::vec2(r.left()+r.width()*f,r.center().y);
+            h.step(a,0.05,&[E::PointerMoved(p(start))]);
+            h.step(a,0.05,&[E::PointerDown]);
+            h.step(a,0.05,&[E::PointerMoved(p(end))]);
+            h.step(a,0.05,&[E::PointerUp]);
+            h.step(a,0.05,&[]);
+        };
+        drag(&mut host,&mut app,"Playback position",0.17,0.65);
+        assert!((3000..5000).contains(&app.desk.position_ms()),"seek {}",app.desk.position_ms());
+        drag(&mut host,&mut app,"Volume",0.6,0.28);
+        assert!((0.1..0.5).contains(&app.desk.volume()),"volume {}",app.desk.volume());
+        let restore=host.ctx.access_nodes().iter().find(|n|n.role==Role::Button&&n.label=="Restore window").unwrap().rect.center();
+        host.step(&mut app,0.05,&[E::PointerMoved(restore)]);
+        host.step(&mut app,0.05,&[E::PointerDown]);
+        host.step(&mut app,0.05,&[E::PointerUp]);
+        assert!(app.restore && app.desk.player.is_none() && !app.desk.playing());
+    }
+
 }
