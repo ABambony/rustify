@@ -709,8 +709,12 @@ impl Updater {
         self.offer.is_some() && self.closing_at.is_none()
     }
 
+    pub fn checking(&self) -> bool {
+        self.check_rx.is_some()
+    }
+
     pub fn summary(&self) -> String {
-        if self.check_rx.is_some() {
+        if self.checking() {
             return "Checking for updates…".into();
         }
         if let Some(t) = &self.transfer {

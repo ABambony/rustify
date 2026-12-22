@@ -746,15 +746,18 @@ pub fn empty(ui: &mut Ui, i: Icon, s: &str, detail: &str) {
     )
 }
 pub fn spinner(ui: &mut Ui, mid: Vec2, alpha: f32) {
+    sized_spinner(ui, mid, alpha, 16.);
+}
+pub fn sized_spinner(ui: &mut Ui, mid: Vec2, alpha: f32, radius: f32) {
     let tick = (ui.ctx.time * 12.) as usize;
     let mut p = ui.painter();
     for i in 0..12 {
         let a = i as f32 * std::f32::consts::TAU / 12.;
         let d = vec2(a.sin(), -a.cos());
         p.line(
-            mid + d * 9.,
-            mid + d * 16.,
-            3.5,
+            mid + d * (radius * 0.5625),
+            mid + d * radius,
+            3.5 * radius / 16.,
             Color::white(alpha * (1. - ((tick + 12 - i) % 12) as f32 * 0.073)),
         )
     }

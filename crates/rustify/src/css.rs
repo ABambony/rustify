@@ -87,7 +87,7 @@ pub fn default_css_path() -> PathBuf {
     user_data::data_dir().join("custom.css")
 }
 
-const TEMPLATE_CSS: &str = r#"/* Rustify Custom CSS тАФ changes apply immediately (hot-reload)
+const TEMPLATE_CSS: &str = r#"/* Rustify Custom CSS — changes apply immediately (hot-reload)
  *
  * Examples:
  *
@@ -145,11 +145,38 @@ pub fn ensure_template(path: &Path) {
     }
 }
 
+pub fn open_folder(path: &Path) {
+    use std::process::Command;
+
+    ensure_template(path);
+    let Some(parent) = path.parent() else { return };
+    #[cfg(windows)]
+    {
+        let mut explorer = Command::new("explorer.exe");
+        if path.is_file() {
+            explorer.arg(format!("/select,{}", path.display()));
+        } else {
+            explorer.arg(parent);
+        }
+        let _ = explorer.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut open = Command::new("open");
+        if path.is_file() {
+            open.arg("-R").arg(path);
+        } else {
+            open.arg(parent);
+        }
+        let _ = open.spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(parent).spawn();
+}
+
 /// Open a local file with the system default application.
 pub fn open_file(path: &Path) {
-    if !path.exists() {
-        ensure_template(path);
-    }
+    ensure_template(path);
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
@@ -218,7 +245,7 @@ impl CssWatcher {
         let (tx, rx) = mpsc::channel();
         Self {
             path,
-            enabled: true,
+            enabled: false,
             loaded: false,
             started: false,
             theme: CustomTheme::default(),
@@ -226,7 +253,7 @@ impl CssWatcher {
             tx,
             window: Arc::new(Mutex::new(None)),
             stop: Arc::new(AtomicBool::new(false)),
-            watch_enabled: Arc::new(AtomicBool::new(true)),
+            watch_enabled: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -236,19 +263,14 @@ impl CssWatcher {
         }
     }
 
-    fn load_now(&mut self) {
-        self.loaded = true;
-        self.theme = if self.enabled {
-            std::fs::read_to_string(&self.path)
-                .ok()
-                .map(|raw| parse_css_with_stats(&raw).0)
-                .unwrap_or_default()
-        } else {
-            CustomTheme::default()
-        };
+    fn read_theme(path: &Path) -> CustomTheme {
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|raw| parse_css_with_stats(&raw).0)
+            .unwrap_or_default()
     }
 
-    fn ensure_watcher(&mut self) {
+    fn ensure_watcher(&mut self, mut last_sig: Option<(SystemTime, u64)>) {
         if self.started {
             return;
         }
@@ -261,17 +283,13 @@ impl CssWatcher {
         let _ = std::thread::Builder::new()
             .name("rustify-css-watch".into())
             .spawn(move || {
-                let mut last_sig = file_signature(&path);
                 while !stop.load(Ordering::Relaxed) {
                     if enabled.load(Ordering::Relaxed) {
                         let sig = file_signature(&path);
-                        if sig != last_sig {
+                        if sig != last_sig && enabled.load(Ordering::Relaxed) {
                             last_sig = sig;
                             let theme = if sig.is_some() {
-                                std::fs::read_to_string(&path)
-                                    .ok()
-                                    .map(|raw| parse_css_with_stats(&raw).0)
-                                    .unwrap_or_default()
+                                Self::read_theme(&path)
                             } else {
                                 CustomTheme::default()
                             };
@@ -284,9 +302,6 @@ impl CssWatcher {
                                 }
                             }
                         }
-                    } else {
-                        // Re-check the file when enabled again.
-                        last_sig = None;
                     }
                     std::thread::sleep(Duration::from_millis(180));
                 }
@@ -297,7 +312,8 @@ impl CssWatcher {
         if self.enabled != enabled {
             self.enabled = enabled;
             self.watch_enabled.store(enabled, Ordering::Relaxed);
-            if enabled {
+            if !enabled {
+                self.theme = CustomTheme::default();
                 self.loaded = false;
             }
             self.sync_active();
@@ -306,10 +322,13 @@ impl CssWatcher {
 
     pub fn poll(&mut self) -> bool {
         if self.enabled && !self.loaded {
-            self.load_now();
-        }
-        if self.enabled {
-            self.ensure_watcher();
+            while self.rx.try_recv().is_ok() {}
+            let sig = file_signature(&self.path);
+            if sig.is_some() {
+                self.theme = Self::read_theme(&self.path);
+            }
+            self.loaded = true;
+            self.ensure_watcher(sig);
         }
         let mut changed = false;
         while let Ok(theme) = self.rx.try_recv() {
@@ -1297,6 +1316,12 @@ mod tests {
         ));
         let path = dir.join("custom.css");
         let mut watcher = CssWatcher::new(path.clone());
+        assert!(!watcher.enabled);
+        assert!(!watcher.watch_enabled.load(Ordering::Relaxed));
+        assert!(!watcher.poll());
+        assert!(!watcher.started && !watcher.loaded);
+        assert!(!dir.exists());
+        watcher.set_enabled(true);
         watcher.poll();
         assert!(!path.exists());
         assert_eq!(active(), CustomTheme::default());
@@ -1319,10 +1344,12 @@ mod tests {
         std::fs::write(&path, "body { background-color: #101010; }").unwrap();
 
         let mut watcher = CssWatcher::new(path.clone());
+        assert!(!watcher.poll());
+        assert_eq!(active(), CustomTheme::default());
+        watcher.set_enabled(true);
         watcher.poll();
         assert_eq!(active().bg_top, Some(Color::hex(0x101010)));
 
-        std::thread::sleep(Duration::from_millis(50));
         std::fs::write(
             &path,
             "body { background-color: #203040; } button { opacity: 0.6; }",

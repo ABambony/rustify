@@ -17,7 +17,7 @@ static INSTALLED: OnceLock<bool> = OnceLock::new();
 pub fn portable_action(ui: &mut Ui, child: &mut Option<Child>) {
     if !INSTALLED.get().copied().unwrap_or(false)
         && child.is_none()
-        && action(ui, "Install Rustify", Icon::Download, false)
+        && action(ui, "Install full version", Icon::Download, false)
     {
         match std::env::current_exe().and_then(|exe| Command::new(exe).arg("--install").spawn()) {
             Ok(process) => *child = Some(process),

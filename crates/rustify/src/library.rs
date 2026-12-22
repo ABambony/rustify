@@ -757,15 +757,18 @@ impl Desk {
         if self.setting_switch(ui, "Compact sidebar", self.extra.compact) {
             self.extra.compact ^= true
         }
-        if self.setting_switch(ui, "Custom CSS (hot-reload)", !self.extra.no_css) {
-            self.extra.no_css ^= true;
+        if self.setting_switch(ui, "Custom CSS (hot-reload)", self.extra.custom_css) {
+            self.extra.custom_css ^= true;
             self.save();
         }
-        if !self.extra.no_css {
+        if self.extra.custom_css {
             let css_path = css::default_css_path();
             para(ui, &format!("CSS file: {}", css_path.display()));
             ui.horizontal(|ui| {
-                if action(ui, "Open custom.css", Icon::Folder, false) {
+                if action(ui, "Open folder", Icon::Folder, false) {
+                    css::open_folder(&css_path);
+                }
+                if action(ui, "Open file", Icon::Pencil, false) {
                     css::open_file(&css_path);
                 }
             });
@@ -875,37 +878,47 @@ impl Desk {
             }
         });
         heading(ui, "About Rustify");
-        para(ui,"Space   Play / pause        Ctrl + ← / →   Previous / next        Ctrl + F   Search        L   Lyrics        Q   Queue        F11   Full screen        Esc   Close");
-        let about = format!(
-            "Rustify {} is independent of Spotify AB. PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.",
-            updater::CURRENT_VERSION
+        let status = row(ui, 26.);
+        let checking = self.updater.checking();
+        let spinning = checking && !self.extra.reduce;
+        if spinning {
+            sized_spinner(ui, status.min + vec2(10., 13.), 0.9, 8.);
+        }
+        let x = if spinning { 28. } else { 0. };
+        let summary = format!(
+            "Version {}  ·  {}",
+            updater::CURRENT_VERSION,
+            self.updater.summary()
         );
-        para(ui, &about);
-        let u = row(ui, 42.);
         text(
             ui,
-            sub(u, 2., 0., u.width() - 180., 42.),
-            &self.updater.summary(),
+            sub(status, x, 0., status.width() - x, 26.),
+            &summary,
             14.,
             Weight::Medium,
             MUTED,
         );
-        if pill(
-            ui,
-            "check-update",
-            sub(u, u.width() - 176., 2., 176., 38.),
-            "Check for updates",
-            Some(Icon::Download),
-            false,
-        ) {
-            self.updater.check_now();
+        let actions = |ui: &mut Ui| {
+            if action(ui, "Check for updates", Icon::Repeat, false) && !checking {
+                self.updater.check_now();
+            }
+            #[cfg(windows)]
+            crate::setup::portable_action(ui, &mut self.setup_child);
+        };
+        if ui.available_width() >= 390. {
+            ui.horizontal(actions);
+        } else {
+            ui.vertical(ui.available_width(), actions);
         }
-        #[cfg(windows)]
-        crate::setup::portable_action(ui, &mut self.setup_child);
+        ui.space(4.);
+        para(ui, "Rustify is independent of Spotify AB.");
+        para(ui, "PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.");
         ui.hyperlink(
             "View license",
             "https://creativecommons.org/licenses/by-nc-sa/4.0/",
         );
+        heading(ui, "Keyboard shortcuts");
+        shortcuts(ui);
     }
     fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
         let a = row(ui, 48.);
@@ -934,5 +947,31 @@ impl Desk {
             ui.add(Toggle::new(&mut value).scale(0.86))
         })
         .changed()
+    }
+}
+
+fn shortcuts(ui: &mut Ui) {
+    let items = [
+        ("Space", "Play / pause"),
+        ("Ctrl + ← / →", "Previous / next"),
+        ("Ctrl + F", "Search"),
+        ("L", "Lyrics"),
+        ("Q", "Queue"),
+        ("F11", "Full screen"),
+        ("Esc", "Close"),
+    ];
+    let columns = (ui.available_width() / 220.).floor().clamp(1., 4.) as usize;
+    for group in items.chunks(columns) {
+        let line = row(ui, 28.);
+        let width = line.width() / columns as f32;
+        for (i, &(key, label)) in group.iter().enumerate() {
+            let x = i as f32 * width;
+            let w = (ui.ctx.measure(key, 13., Weight::Semibold).x + 16.).max(28.);
+            let cap = sub(line, x, 1., w, 26.);
+            ui.painter().fill(cap, 7., Color::white(0.09));
+            center(ui, cap, key, 13., Weight::Semibold, text_color());
+            let desc = sub(line, x + w + 9., 0., width - w - 14., 28.);
+            text(ui, desc, label, 14., Weight::Regular, MUTED);
+        }
     }
 }

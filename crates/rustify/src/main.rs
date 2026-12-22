@@ -393,7 +393,7 @@ impl App for Rustify {
             }
         }
         self.css
-            .set_enabled(self.desk.as_ref().is_none_or(|d| !d.extra.no_css));
+            .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);
         if let Some(d) = self.desk.as_mut() {
