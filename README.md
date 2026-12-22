@@ -135,6 +135,30 @@ For a per-user installation, extract the Linux tar.gz and run `./install.sh` ins
 </details>
 <!-- downloads:end -->
 
+### NixOS / Nix (flake)
+
+NixOS and other Nix users can build or run Rustify directly from `main` with flakes enabled:
+
+```sh
+nix run github:Davidonchik/rustify
+```
+
+Install it into your profile:
+
+```sh
+nix profile install github:Davidonchik/rustify
+```
+
+Or add it as a flake input:
+
+```nix
+inputs.rustify.url = "github:Davidonchik/rustify";
+# ...
+environment.systemPackages = [ inputs.rustify.packages.${pkgs.system}.default ];
+```
+
+The `.deb`, `.rpm`, Arch, AppImage, and `.tar.gz` downloads remain the standard Linux packages for other distributions.
+
 ## Features
 
 - OAuth device-flow login;
@@ -148,7 +172,7 @@ For a per-user installation, extract the Linux tar.gz and run `./install.sh` ins
 - [Spotify Connect (beta)](#spotify-connect-beta) for two-way playback control and device switching;
 - GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
 - one running copy: launching Rustify again brings the open window forward, and reinstalling closes it automatically;
-- Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`; macOS: universal `.dmg` and `.zip`.
+- Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`, and NixOS/Nix flake; macOS: universal `.dmg` and `.zip`.
 
 ## Discord Rich Presence
 
