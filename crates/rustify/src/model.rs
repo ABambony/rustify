@@ -217,7 +217,10 @@ pub struct Extras {
     pub discord_migrated: bool,
     pub canvas: bool,
     pub reduce: bool,
+    /// The library shows covers only.
     pub compact: bool,
+    /// Width the listener gave the library. 0 is the usual one.
+    pub library_width: f32,
     pub eco: bool,
     pub fps_limit: FpsLimit,
     pub close_behavior: CloseBehavior,
@@ -349,6 +352,9 @@ pub struct View {
     pub found: [Option<library::Found>; 2],
     /// The library shows covers only.
     pub rail: bool,
+    /// Where the edge of the library was drawn, and how far it is dragged, past limits too.
+    pub library_edge: Rect,
+    pub library_pull: f32,
     /// Lists and texts that were asked to show everything.
     pub opened: HashSet<String>,
     /// Home categories stay in place while the next one loads.

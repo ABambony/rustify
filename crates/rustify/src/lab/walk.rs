@@ -134,6 +134,17 @@ impl Walk {
     fn tap(&mut self, key: Key) {
         self.key(key, false, false)
     }
+    /// Drags the edge of the library by `dx`, bit by bit like a hand does.
+    async fn pull(&mut self, dx: f32) {
+        let p = self.find("Library width").expect("an edge to drag");
+        self.at(p);
+        self.events(&[E::PointerDown]);
+        for n in 1..=12 {
+            self.at(p + vec2(dx * n as f32 / 12., 0.))
+        }
+        self.events(&[E::PointerUp]);
+        self.wait().await;
+    }
     fn text(&mut self, s: &str) {
         self.events(&[E::Text(s.into())]);
     }
@@ -440,6 +451,47 @@ async fn pointer_and_menus() {
     let b = w.desk().dj.bounds;
     assert!(b.top() >= 0. && b.bottom() <= 844. && b.left() >= 0., "{b:?}");
     w.save("57-dj");
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn the_library_resizes() {
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(list("m_rain")).await;
+    let usual = w.desk().look.side;
+    w.at(w.find("Library width").expect("an edge to drag"));
+    w.wait().await;
+    assert!(w.host.ctx.cursor == rust_glass::context::Cursor::ResizeHorizontal);
+    w.save("64-library-edge");
+    w.pull(60.).await;
+    assert_eq!(w.desk().extra.library_width, usual + 60., "it follows the pointer");
+    w.pull(900.).await;
+    assert_eq!(w.desk().extra.library_width, 420., "and stops long before the right side");
+    w.save("65-library-widest");
+    w.pull(-600.).await;
+    assert!(w.desk().extra.compact && w.desk().v.rail, "far to the left it folds to covers");
+    w.pull(60.).await;
+    assert!(w.desk().extra.compact, "a nudge is not enough to open it");
+    w.pull(160.).await;
+    assert!(!w.desk().extra.compact && w.desk().extra.library_width == 280.);
+    // The same without a mouse.
+    let edge = w.node("Library width").expect("an edge").id;
+    w.host.ctx.set_focus(Some(edge));
+    for (key, compact, width) in [(Key::Right, false, 300.), (Key::Left, false, 280.), (Key::Left, true, 280.), (Key::Right, false, 280.)] {
+        w.tap(key);
+        w.frames(2);
+        assert_eq!((w.desk().extra.compact, w.desk().extra.library_width), (compact, width), "{key:?}");
+    }
+    // With a side panel in the narrowest window that has names, the page still keeps its share.
+    let mut w = Walk::playing((1100, 700)).await;
+    w.desk().v.pane = Pane::Queue;
+    w.desk().extra.library_width = 420.;
+    w.wait().await;
+    w.pull(200.).await;
+    assert!(w.desk().v.floating[0].width() >= 420., "{:?}", w.desk().v.floating[0]);
+    w.save("66-library-and-queue");
+    // Where only a rail fits, there is nothing to drag.
+    let w = Walk::playing(SMALL).await;
+    assert!(w.find("Library width").is_none());
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]

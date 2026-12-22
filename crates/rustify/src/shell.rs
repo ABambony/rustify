@@ -5,6 +5,10 @@ use rust_glass::geometry::lerp;
 
 /// Width of the library when only covers fit.
 const RAIL: f32 = 68.;
+/// Narrowest and widest the library gets with names.
+const NAMES: (f32, f32) = (280., 420.);
+/// The page next to the library keeps this, however far the edge between them is dragged.
+const PAGE_MIN: f32 = 420.;
 /// Between a panel and the page next to it, on top of the margin.
 const GUTTER: f32 = 12.;
 /// Narrower windows show the library as a rail, and with the inspector open already these.
@@ -12,6 +16,19 @@ const NARROW: f32 = 940.;
 const NARROW_WITH_PANE: f32 = 1100.;
 const PLAYER: f32 = 980.;
 const SLIDE: Tuning = Tuning::new(0.28, 1.);
+
+/// What the library shows, and how wide it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shelf {
+    Rail,
+    Names(f32),
+}
+/// What becomes of the library when its edge is dragged to `w`, with `room` for it. Between a
+/// rail and names is nothing, so it goes to the closer one.
+fn shelf_at(w: f32, room: f32) -> Shelf {
+    let names = w.clamp(NAMES.0, NAMES.1.min(room).max(NAMES.0));
+    if (w - RAIL).abs() < (w - names).abs() { Shelf::Rail } else { Shelf::Names(names) }
+}
 
 impl Desk {
     /// Closes the topmost thing, one per press.
@@ -206,6 +223,8 @@ impl Desk {
             self.v.last_pane = self.v.pane;
         }
         let roomy = s.width() >= if side_open { NARROW_WITH_PANE } else { NARROW };
+        let room = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN - if side_open { t.side + gap } else { 0. };
+        let edge = (roomy && !self.v.fullscreen).then(|| self.pull_library(ctx, room));
         self.v.rail = !roomy || self.extra.compact;
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
@@ -214,7 +233,7 @@ impl Desk {
         let expand = slide(ctx, "stage", self.v.expanded);
 
         let h = s.bottom() - top - gap;
-        let w = lerp(t.side, RAIL, fold);
+        let w = lerp(self.names_width(room), RAIL, fold);
         let shelf = rect(gap - (w + gap) * away, top, w, h);
         let inspector = rect(s.right() - (t.side + gap) * pane, top, t.side, h);
         let area = Rect { min: vec2(shelf.right() + gap, s.top()), max: vec2(inspector.left() - gap, s.bottom()) };
@@ -228,6 +247,7 @@ impl Desk {
         } else {
             self.dj_button(rect(-99., -99., 32., 32.))
         }
+        self.library_edge(ctx, shelf, edge, room);
         let finder = fold > 0.5 && matches!(self.route, Route::Search(_)) && expand < 0.5;
         let field = rect(page.center().x - page.width().min(560.) * 0.5, top, page.width().min(560.), 44.);
         let inset = if finder { field.bottom() + 16. } else { top + GUTTER };
@@ -255,6 +275,62 @@ impl Desk {
         }
         self.recent_searches(ctx);
         self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar_w })
+    }
+    fn names_width(&self, room: f32) -> f32 {
+        let w = if self.extra.library_width > 0. { self.extra.library_width } else { self.look.side };
+        w.min(room)
+    }
+    /// Resizes the library while its edge is held, or with the arrow keys.
+    fn pull_library(&mut self, ctx: &mut Context, room: f32) -> Response {
+        let id = Id::new("library-edge");
+        let layer = ctx.layer(id, Order::Bar);
+        let r = ctx.interact(id, self.v.library_edge, Rect::EVERYTHING, layer, Sense::Drag);
+        let now = if self.extra.compact { RAIL } else { self.names_width(room) };
+        let mut to = None;
+        if r.pressed {
+            self.v.library_pull = now
+        } else if r.held && r.delta.x != 0. {
+            self.v.library_pull += r.delta.x;
+            to = Some(self.v.library_pull)
+        }
+        for (key, by) in [(Key::Left, -1.), (Key::Right, 1.)] {
+            if r.focused && ctx.input.take_key(key) {
+                // Longer where a short step would lead nowhere: from names to a rail and back.
+                let far = shelf_at(now + 20. * by, room) == shelf_at(now, room);
+                to = Some(now + by * if far { 150. } else { 20. })
+            }
+        }
+        if let Some(w) = to {
+            let shelf = shelf_at(w.round(), room);
+            self.extra.compact = shelf == Shelf::Rail;
+            if let Shelf::Names(w) = shelf {
+                self.extra.library_width = w
+            }
+        }
+        if r.released || to.is_some() && !r.held {
+            self.save()
+        }
+        if r.hovered || r.held {
+            ctx.cursor = rust_glass::context::Cursor::ResizeHorizontal
+        }
+        r
+    }
+    /// The gap between the library and the page. It shows a line while it can be dragged.
+    fn library_edge(&mut self, ctx: &mut Context, shelf: Rect, r: Option<Response>, room: f32) {
+        let gap = self.look.gap;
+        let a = rect(shelf.right() - 4., shelf.top(), gap + 4., shelf.height());
+        self.v.library_edge = if r.is_some() { a } else { Rect::default() };
+        let Some(r) = r else { return };
+        let layer = ctx.layer(r.id, Order::Bar);
+        let mut ui = Ui::new(ctx, layer, r.id, a);
+        let t = ui.ctx.animate_bool(r.id.with("hover"), r.hovered || r.held, Tuning::SNAP);
+        let line = Rect::from_center_size(vec2(shelf.right() + gap * 0.5, a.center().y), vec2(3., a.height() - 2. * self.look.radius));
+        ui.painter().fill(line, Corner::Capsule, Color::white(0.32 * t));
+        ui.focus_ring(r.id, line, 5.);
+        if let Some(n) = ui.access(r.id, rust_glass::accessibility::Role::Slider, a) {
+            n.label("Library width").numeric(shelf.width().into(), RAIL.into(), room.into(), None);
+        }
+        ui.ctx.focusable(r.id)
     }
     /// Menus, dialogs and the DJ, above whatever the layout has drawn.
     fn overlays(&mut self, ctx: &mut Context, show_news: bool) {
@@ -592,5 +668,19 @@ impl Desk {
         if r.clicked() {
             self.go(Route::Settings)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_library_stops_at_its_limits_and_folds_below_them() {
+        assert_eq!(shelf_at(350., 900.), Shelf::Names(350.));
+        assert_eq!(shelf_at(2000., 900.), Shelf::Names(NAMES.1), "never up to the right side of the window");
+        assert_eq!(shelf_at(2000., 304.), Shelf::Names(304.), "the page keeps its share");
+        assert_eq!(shelf_at(200., 900.), Shelf::Names(NAMES.0));
+        assert_eq!(shelf_at(150., 900.), Shelf::Rail);
+        assert_eq!(shelf_at(-40., 900.), Shelf::Rail);
     }
 }

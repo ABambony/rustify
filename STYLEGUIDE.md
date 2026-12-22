@@ -18,10 +18,12 @@ The library comes first. Most sessions start with something already saved, so th
 
 | Part | Size | Behavior |
 | --- | --- | --- |
-| Library column | 304 wide | Folds to a 68 wide rail of covers below 940, below 1100 with a side panel open, or by hand |
+| Library column | 304 wide, 280 to 420 by its edge | Folds to a 68 wide rail of covers below 940, below 1100 with a side panel open, or by hand: with its button, or by dragging the edge past the middle between the two |
 | Page | the rest | Tables stop at 1560 (`PAGE`), text at 880 (`TEXT`), covers use the full width. Every page keeps the same left edge |
 | Player | 76 high, up to 980 wide | Below 860 the volume moves into the menu, below 620 Lyrics and Queue do, and below a 560 wide page it becomes two lines, 104 high |
 | Side panel | 304 wide | Queue, Lyrics and Details share it; Devices and Audio output open in it from the menu |
+
+The edge never takes the page below 420 (`PAGE_MIN`), the narrowest one anywhere. `shelf_at` turns a dragged width into what the library becomes.
 
 Margins and gaps are 12, panel corners 26. The player lies on content, so a scroll area leaves room for it at the bottom (`insets` in `Desk::content`), and rows under it must not react to the pointer (`Desk::over`).
 
