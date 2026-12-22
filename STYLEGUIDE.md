@@ -84,6 +84,7 @@ Text for people: what happened, then what to do. No error codes, no internal ids
 - Everything works without a mouse, with a visible focus ring. Arrows move inside the library list, Tab moves between groups.
 - Esc closes one thing per press, the topmost first. The order is in `Desk::escape`; anything new that opens has to be added there.
 - Shortcuts are in `Desk::keys` and listed in Settings by `SHORTCUTS` (`library.rs`). Change both.
+- Ctrl + and − zoom (`Desk::rescale`). The layout never notices: a zoomed window is one with fewer or more points, and it stops at the smallest window the layout is made for (`MIN_SIZE`).
 - Typing filters the library at once and searches Spotify after 0.31 s. A pasted Spotify link opens right away.
 - Scroll bars are hidden on purpose (`theme.scroll_bars`). Edges fade to show that there is more, and shelves have arrows.
 

@@ -12,6 +12,9 @@ const WIDE: (u32, u32) = (1904, 1026);
 
 struct Demo(Desk, ImageId);
 impl App for Demo {
+    fn zoom(&self) -> f32 {
+        zoom(self.0.extra.zoom)
+    }
     fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
         self.0.tick(ctx);
         self.0.shell(ctx, self.1);
@@ -552,6 +555,37 @@ async fn the_library_opens_to_a_grid() {
     w.click("Open as a grid");
     w.wait().await;
     assert_eq!(w.desk().route, Route::library());
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn zoom_by_keys() {
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(list("m_rain")).await;
+    for (key, scale) in [('+', 1.1), ('=', 1.25), ('+', 1.5)] {
+        w.key(Key::Char(key), true, key == '+');
+        w.frames(2);
+        assert_eq!(w.host.ctx.pixels_per_point, scale);
+    }
+    w.wait().await;
+    w.save("76-zoom-in");
+    // Another step would leave less than the smallest window.
+    w.key(Key::Char('+'), true, true);
+    w.frames(2);
+    assert_eq!(w.host.ctx.pixels_per_point, 1.5);
+    assert!(w.host.ctx.screen.width() >= MIN_SIZE.0 && w.host.ctx.screen.height() >= MIN_SIZE.1);
+    // It works while something is typed, and types nothing.
+    w.key(Key::Char('0'), true, false);
+    w.wait().await;
+    assert_eq!(w.host.ctx.pixels_per_point, 1.);
+    w.click("Search");
+    for _ in 0..7 {
+        w.key(Key::Char('-'), true, false);
+    }
+    w.frames(2);
+    assert_eq!((w.host.ctx.pixels_per_point, w.desk().v.query.as_str()), (0.5, ""), "and stops at half the size");
+    w.tap(Key::Escape);
+    w.wait().await;
+    w.save("77-zoom-out");
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]

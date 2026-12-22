@@ -208,6 +208,12 @@ pub enum CloseBehavior {
     MinimizeToTray,
     Quit,
 }
+/// Sizes of the interface, the same steps as in Discord. The usual one is in the middle.
+const ZOOM: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2.];
+/// The factor `steps` away from the usual size.
+pub fn zoom(steps: i8) -> f32 {
+    ZOOM[(5 + steps.clamp(-5, 5)) as usize]
+}
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
@@ -224,6 +230,8 @@ pub struct Extras {
     /// Widths the listener gave the library with names and as a grid. 0 is the usual one.
     pub library_width: f32,
     pub library_grid_width: f32,
+    /// Steps larger or smaller than usual, for [`zoom`].
+    pub zoom: i8,
     pub eco: bool,
     pub fps_limit: FpsLimit,
     pub close_behavior: CloseBehavior,

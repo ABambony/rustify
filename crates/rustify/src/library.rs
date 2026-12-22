@@ -9,7 +9,7 @@ pub const KINDS: [&str; 6] = ["Playlists", "Albums", "Artists", "Podcasts", "Aud
 /// Height of an entry in the column, and of a cover in the rail.
 const ITEM: f32 = 44.;
 const RAIL_ITEM: f32 = 52.;
-const SHORTCUTS: [(&str, &str); 9] = [
+const SHORTCUTS: [(&str, &str); 11] = [
     ("Space", "Play or pause"),
     ("Ctrl ← →", "Previous or next"),
     ("Ctrl ↑ ↓", "Volume"),
@@ -19,6 +19,8 @@ const SHORTCUTS: [(&str, &str); 9] = [
     ("Q", "Queue"),
     ("F11", "Full screen"),
     ("Esc", "Close"),
+    ("Ctrl + −", "Zoom"),
+    ("Ctrl 0", "Usual size"),
 ];
 
 /// The filtered library, kept until the library, the kind or the query changes.

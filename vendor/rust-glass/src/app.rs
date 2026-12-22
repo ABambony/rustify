@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
+use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, KeyCode, NamedKey, PhysicalKey};
@@ -92,6 +92,9 @@ pub trait App {
     fn decorations(&self) -> bool { true }
     /// Minimum time between scheduled frames. None allows display refresh rate.
     fn frame_limit(&self) -> Option<Duration> { None }
+    /// How much larger than usual the interface is drawn. It stops where the window
+    /// would have less room than [`Options::min_size`].
+    fn zoom(&self) -> f32 { 1.0 }
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
@@ -265,6 +268,24 @@ fn frames_the_surface_does_not_pace_are_limited() {
     assert_eq!(frame_interval(None, false), Some(UNPACED_INTERVAL));
     assert_eq!(frame_interval(Some(eco), false), Some(eco));
     assert_eq!(frame_interval(Some(fps90), false), Some(fps90));
+}
+
+/// Pixels per point of a window of `size` pixels, with the zoom of the app as far as it leaves
+/// the window `min` points.
+fn pixels_per_point(size: PhysicalSize<u32>, scale: f64, zoom: f32, min: (f32, f32)) -> f32 {
+    let scale = scale as f32;
+    let room = (size.width as f32 / min.0).min(size.height as f32 / min.1) / scale;
+    scale * zoom.min(room.max(1.0))
+}
+
+#[test]
+fn zoom_leaves_room_for_the_smallest_window() {
+    let ppp = |w, h, scale, zoom| pixels_per_point(PhysicalSize::new(w, h), scale, zoom, (760.0, 540.0));
+    assert_eq!(ppp(1520, 1080, 1.0, 1.5), 1.5);
+    assert_eq!(ppp(1520, 1080, 1.0, 3.0), 2.0);
+    assert_eq!(ppp(1520, 1080, 2.0, 1.5), 2.0, "no room, and the scale of the display stays");
+    assert_eq!(ppp(400, 300, 1.0, 1.0), 1.0, "a tiled window can be smaller than allowed");
+    assert_eq!(ppp(400, 300, 1.0, 0.5), 0.5);
 }
 
 struct Host<A: App> {
@@ -449,9 +470,17 @@ impl<A: App> Host<A> {
         self.paced = false;
 
         if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
-        let ppp = live.window.scale_factor() as f32;
+        let scale = live.window.scale_factor();
+        let ppp = pixels_per_point(PhysicalSize { width, height }, scale, self.app.zoom(), self.options.min_size);
         let size = vec2(width as f32, height as f32) / ppp;
-        let events = std::mem::take(&mut self.events);
+        let mut events = std::mem::take(&mut self.events);
+        // A new scale moves everything under a pointer that rests.
+        let old = self.ctx.pixels_per_point;
+        if old != ppp
+            && let Some(p) = self.ctx.input.pointer
+        {
+            events.insert(0, Event::PointerMoved(p * (old / ppp)));
+        }
         let time = (now - self.start).as_secs_f64();
         run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
         if self.ctx.accessibility() {
@@ -465,8 +494,8 @@ impl<A: App> Host<A> {
                         live.window.set_ime_allowed(true);
                     }
                     live.window.set_ime_cursor_area(
-                        LogicalPosition::new(r.min.x, r.min.y),
-                        LogicalSize::new(r.width().max(1.0), r.height().max(1.0)),
+                        PhysicalPosition::new(r.min.x * ppp, r.min.y * ppp),
+                        PhysicalSize::new(r.width().max(1.0) * ppp, r.height().max(1.0) * ppp),
                     );
                 }
                 None => live.window.set_ime_allowed(false),
@@ -744,7 +773,10 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         if let Some(l) = &mut self.live {
             l.access.process_event(&l.window, &ev);
         }
-        let ppp = self.live.as_ref().map_or(1.0, |l| l.window.scale_factor());
+        let ppp = self.live.as_ref().map_or(1.0, |l| {
+            let (size, scale) = (l.window.inner_size(), l.window.scale_factor());
+            pixels_per_point(size, scale, self.app.zoom(), self.options.min_size).into()
+        });
         let mut dirty = true;
         let label = match &ev {
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } => "press",
@@ -922,7 +954,7 @@ fn fit_on_screen(window: &Window) {
     }
     let x = at.x + (area.width.saturating_sub(w) / 2) as i32;
     let y = at.y + (area.height.saturating_sub(h + reserve / 2) / 3) as i32;
-    window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+    window.set_outer_position(PhysicalPosition::new(x, y));
 }
 
 #[cfg(target_os = "windows")]

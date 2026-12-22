@@ -73,6 +73,8 @@ struct Rustify {
     glow: Option<ImageId>,
     login_since: Option<f64>,
 }
+/// The smallest window the layout is made for, in points.
+const MIN_SIZE: (f32, f32) = (760., 540.);
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
 }
@@ -311,6 +313,9 @@ impl Rustify {
     }
 }
 impl App for Rustify {
+    fn zoom(&self) -> f32 {
+        self.desk.as_ref().map_or(1., |d| zoom(d.extra.zoom))
+    }
     fn decorations(&self) -> bool {
         // Windows uses the custom traffic-light title strip; other desktops
         // get their native window decorations for moving/closing the window.
@@ -462,7 +467,7 @@ fn run_app() -> Result<(), String> {
             title: "Rustify".into(),
             icon: Some(chrome::app_icon()),
             size: (1340., 844.),
-            min_size: (760., 540.),
+            min_size: MIN_SIZE,
             ..Default::default()
         },
         app,

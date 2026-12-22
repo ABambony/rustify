@@ -88,6 +88,18 @@ impl Desk {
         if !ctx.input.keys.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
+        let command = |ctx: &mut Context, k: Key| {
+            let keys = &mut ctx.input.keys;
+            let count = keys.len();
+            keys.retain(|(key, m)| !(*key == k && m.command));
+            keys.len() != count
+        };
+        // Plus takes Shift on most keyboards, so its key counts without it too.
+        for (key, by) in [('+', 1), ('=', 1), ('-', -1), ('_', -1), ('0', 0)] {
+            if command(ctx, Key::Char(key)) {
+                self.rescale(ctx, by)
+            }
+        }
         if ctx.input.take_key(Key::F11) {
             self.full_screen()
         }
@@ -106,12 +118,6 @@ impl Desk {
         if self.updater.visible() || self.dj.editing || self.v.artist_modal.is_some() {
             return;
         }
-        let command = |ctx: &mut Context, k: Key| {
-            let keys = &mut ctx.input.keys;
-            let count = keys.len();
-            keys.retain(|(key, m)| !(*key == k && m.command));
-            keys.len() != count
-        };
         if command(ctx, Key::Char('f')) || command(ctx, Key::Char('k')) {
             self.v.focus_search = true;
             // Full screen hides the field, and the rail has none: it is on the search page.
@@ -153,6 +159,18 @@ impl Desk {
         }
         if ctx.input.take_key(Key::Char('m')) {
             self.mute()
+        }
+    }
+    /// Makes the interface a step larger or smaller, or with 0 as large as usual.
+    fn rescale(&mut self, ctx: &mut Context, by: i8) {
+        let next = if by == 0 { 0 } else { (self.extra.zoom + by).clamp(-5, 5) };
+        let room = ctx.screen.size() * (zoom(self.extra.zoom) / zoom(next));
+        if by > 0 && (room.x < MIN_SIZE.0 || room.y < MIN_SIZE.1) {
+            ctx.toast(Some(Icon::Info), "Make the window larger to zoom in further.");
+        } else if next != self.extra.zoom {
+            self.extra.zoom = next;
+            self.save();
+            ctx.request_repaint()
         }
     }
     /// Starts a frame: shortcuts and the release notes. Returns whether the notes are up.
