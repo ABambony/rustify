@@ -2,16 +2,6 @@ use super::*;
 fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
-/// Interface settings from the last run, or the defaults for a new profile.
-pub(crate) fn saved_extras() -> Extras {
-    std::fs::read(extras_path())
-        .ok()
-        .and_then(|x| serde_json::from_slice(&x).ok())
-        .unwrap_or_else(|| Extras {
-            lyric_size: 1,
-            ..Default::default()
-        })
-}
 
 fn restore_for_account(saved: &str, current: &str) -> bool {
     saved.is_empty() || current.is_empty() || saved.eq_ignore_ascii_case(current)
@@ -128,7 +118,13 @@ fn connect_toast(message: &str) -> String {
 impl Desk {
     pub fn new(s: AuthSession) -> Self {
         let prefs = user_data::load_preferences();
-        let mut extra = saved_extras();
+        let mut extra: Extras = std::fs::read(extras_path())
+            .ok()
+            .and_then(|x| serde_json::from_slice(&x).ok())
+            .unwrap_or_else(|| Extras {
+                lyric_size: 1,
+                ..Default::default()
+            });
         let discord_migrated = extra.migrate_discord_default();
         let search_history_migrated = !extra.search_history_v2;
         if search_history_migrated {

@@ -440,7 +440,6 @@ fn run_app() -> Result<(), String> {
             icon: Some(chrome::app_icon()),
             size: (1340., 844.),
             min_size: (760., 540.),
-            low_power: !session::saved_extras().high_performance_gpu,
             ..Default::default()
         },
         app,

@@ -87,7 +87,9 @@ impl Gpu {
             power_preference: if low_power {
                 wgpu::PowerPreference::LowPower
             } else {
-                wgpu::PowerPreference::HighPerformance
+                // Keeps the order of the system, which on Windows follows the
+                // main display and the graphics settings of the user.
+                wgpu::PowerPreference::None
             },
             compatible_surface: surface,
             force_fallback_adapter,

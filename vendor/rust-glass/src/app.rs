@@ -140,7 +140,10 @@ pub struct Options {
     pub min_size: (f32, f32),
     /// Wait for the display refresh before showing a frame.
     pub vsync: bool,
-    /// Prefer the integrated GPU on machines with two.
+    /// Prefer the integrated GPU on machines with two. With `false` the system
+    /// chooses. That is the default on Windows, where the first GPU is usually
+    /// the one driving the main display and Settings > Display > Graphics can
+    /// change it per app.
     pub low_power: bool,
     /// Show the window once the first frame is ready. With `false` the app
     /// starts hidden and shows it with [`Context::show_window`].
@@ -162,7 +165,7 @@ impl Default for Options {
             size: (1180.0, 780.0),
             min_size: (480.0, 360.0),
             vsync: true,
-            low_power: true,
+            low_power: !cfg!(windows),
             visible: true,
             icon: None,
             title_bar_follows_theme: true,

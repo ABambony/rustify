@@ -194,8 +194,6 @@ pub struct Extras {
     pub reduce: bool,
     pub compact: bool,
     pub eco: bool,
-    /// Prefer the discrete GPU. Read once at startup, before the window opens.
-    pub high_performance_gpu: bool,
     pub plain: bool,
     pub output: Option<String>,
     pub no_keys: bool,
