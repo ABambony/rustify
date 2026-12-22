@@ -321,11 +321,13 @@ impl App for Rustify {
         }
     }
     fn frame_limit(&self) -> Option<Duration> {
-        // Without Energy saver, vsync paces frames at the display's refresh rate.
-        self.desk
-            .as_ref()
-            .is_some_and(|d| d.extra.eco)
-            .then_some(Duration::from_micros(33333))
+        self.desk.as_ref().and_then(|d| {
+            if d.extra.eco {
+                Some(Duration::from_micros(33333))
+            } else {
+                d.extra.fps_limit.interval()
+            }
+        })
     }
     fn host_window(&mut self, w: Arc<Window>) {
         chrome::native_frame(&w, true);

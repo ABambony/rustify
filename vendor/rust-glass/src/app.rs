@@ -250,18 +250,21 @@ const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
 
 /// Minimum time between frames. A frame that never reached the GPU surface
 /// (software rendering, or a surface with nothing to present to) returns at
-/// once, so without a limit an animation would spin the event loop.
+/// once, so an uncapped frame rate would spin the event loop. Explicit limits
+/// (60/90 fps or Energy saver) are honored even when the surface is unpaced.
 fn frame_interval(limit: Option<Duration>, paced: bool) -> Option<Duration> {
-    if paced { limit } else { Some(limit.map_or(UNPACED_INTERVAL, |l| l.max(UNPACED_INTERVAL))) }
+    if paced { limit } else { limit.or(Some(UNPACED_INTERVAL)) }
 }
 
 #[test]
 fn frames_the_surface_does_not_pace_are_limited() {
     let eco = Duration::from_micros(33333);
+    let fps90 = Duration::from_micros(11111);
     assert_eq!(frame_interval(None, true), None);
     assert_eq!(frame_interval(Some(eco), true), Some(eco));
     assert_eq!(frame_interval(None, false), Some(UNPACED_INTERVAL));
     assert_eq!(frame_interval(Some(eco), false), Some(eco));
+    assert_eq!(frame_interval(Some(fps90), false), Some(fps90));
 }
 
 struct Host<A: App> {

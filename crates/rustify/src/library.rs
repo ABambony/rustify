@@ -700,6 +700,29 @@ impl Desk {
         if self.setting_switch(ui, "Blurred artwork", !self.extra.plain) {
             self.extra.plain ^= true
         }
+        let b = self.setting(ui, "Frame rate limit");
+        let mut limit = match self.extra.fps_limit {
+            FpsLimit::Fps60 => 0,
+            FpsLimit::Fps90 => 1,
+            FpsLimit::Monitor => 2,
+        };
+        if ui
+            .in_rect("fps-limit", b, |ui| {
+                ui.add(
+                    Segmented::new(&mut limit, &["60 fps", "90 fps", "Monitor"])
+                        .width(b.width()),
+                )
+            })
+            .changed()
+        {
+            self.extra.fps_limit = match limit {
+                0 => FpsLimit::Fps60,
+                1 => FpsLimit::Fps90,
+                _ => FpsLimit::Monitor,
+            };
+            self.save();
+        }
+        para(ui, "Monitor follows the display refresh rate. Energy saver caps it at 30 fps.");
         if self.setting_switch(ui, "Energy saver · 30 fps", self.extra.eco) {
             self.extra.eco ^= true
         }

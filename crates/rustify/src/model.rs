@@ -183,6 +183,22 @@ pub struct ArtistModal {
     pub opened: f64,
     pub closing_at: Option<f64>,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FpsLimit {
+    Fps60,
+    Fps90,
+    #[default]
+    Monitor,
+}
+impl FpsLimit {
+    pub fn interval(self) -> Option<std::time::Duration> {
+        match self {
+            Self::Fps60 => Some(std::time::Duration::from_micros(16_666)),
+            Self::Fps90 => Some(std::time::Duration::from_micros(11_111)),
+            Self::Monitor => None,
+        }
+    }
+}
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
@@ -194,6 +210,7 @@ pub struct Extras {
     pub reduce: bool,
     pub compact: bool,
     pub eco: bool,
+    pub fps_limit: FpsLimit,
     pub plain: bool,
     pub output: Option<String>,
     pub no_keys: bool,
@@ -539,6 +556,20 @@ mod tests {
             Route::link("spotify:user:a:folder:b"),
             Some(Route::Library("spotify:user:a:folder:b".into()))
         );
+    }
+    #[test]
+    fn frame_rate_limit_defaults_to_monitor() {
+        let extras: Extras = serde_json::from_str("{}").unwrap();
+        assert_eq!(extras.fps_limit, FpsLimit::Monitor);
+        assert_eq!(
+            FpsLimit::Fps60.interval(),
+            Some(std::time::Duration::from_micros(16_666))
+        );
+        assert_eq!(
+            FpsLimit::Fps90.interval(),
+            Some(std::time::Duration::from_micros(11_111))
+        );
+        assert_eq!(FpsLimit::Monitor.interval(), None);
     }
     #[test]
     fn history() {
