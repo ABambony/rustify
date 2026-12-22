@@ -619,7 +619,7 @@ impl Desk {
             self.v.query.clear();
             ctx.set_focus(None);
             if let Some(route) = Route::link(&item.uri) {
-                if !self.morph_open(route.clone(), item.art.clone(), round, fallback, from) {
+                if !self.morph_open_overlay(route.clone(), item.art.clone(), round, fallback, from) {
                     self.go(route);
                 }
             } else {

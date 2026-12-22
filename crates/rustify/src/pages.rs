@@ -1140,6 +1140,27 @@ impl Desk {
         fallback: Icon,
         from: Rect,
     ) -> bool {
+        self.morph_open_inner(route, art, round, fallback, from, true)
+    }
+    pub(crate) fn morph_open_overlay(
+        &mut self,
+        route: Route,
+        art: ImageSet,
+        round: bool,
+        fallback: Icon,
+        from: Rect,
+    ) -> bool {
+        self.morph_open_inner(route, art, round, fallback, from, false)
+    }
+    fn morph_open_inner(
+        &mut self,
+        route: Route,
+        art: ImageSet,
+        round: bool,
+        fallback: Icon,
+        from: Rect,
+        remember: bool,
+    ) -> bool {
         if !matches!(route, Route::Item(_, _) | Route::User(_)) || route == self.route {
             return false;
         }
@@ -1154,7 +1175,7 @@ impl Desk {
             at: -1.,
             reverse: false,
         });
-        self.v.morph_back = Some(MorphBack {
+        self.v.morph_back = remember.then(|| MorphBack {
             origin,
             dest: route.clone(),
             art,
