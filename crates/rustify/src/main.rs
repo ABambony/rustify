@@ -523,6 +523,7 @@ fn report_startup_error(error: &str) {
 }
 
 fn main() {
+    native::tune_allocator();
     let _ = i18n::init_for_launch();
     if let Err(error) = run_app() {
         report_startup_error(&error);
