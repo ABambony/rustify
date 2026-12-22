@@ -1216,6 +1216,10 @@ impl Desk {
         from: Rect,
         remember: bool,
     ) -> bool {
+        // DJ has no catalog page; its card opens the floating panel instead.
+        if route.uri() == rustify_core::dj::URI {
+            return false;
+        }
         if !matches!(route, Route::Item(_, _) | Route::User(_)) || route == self.route {
             return false;
         }
