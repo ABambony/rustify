@@ -381,6 +381,13 @@ pub fn scroll_offset(ui: &mut Ui, id: &'static str) -> Vec2 {
     vec2(s.axes[0].target, s.axes[1].target)
 }
 
+/// Current on-screen scroll offset of the area `id` inside `ui`.
+pub fn scroll_position(ui: &mut Ui, id: &'static str) -> Vec2 {
+    let id: Id = ui.make_id(id);
+    let s: State = ui.ctx.get(id);
+    vec2(s.axes[0].offset.value, s.axes[1].offset.value)
+}
+
 /// Jump the area `id` inside `ui` to `offset`. Call before the area is shown.
 pub fn set_scroll_offset(ui: &mut Ui, id: &'static str, offset: Vec2) {
     let id: Id = ui.make_id(id);

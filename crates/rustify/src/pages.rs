@@ -1229,7 +1229,13 @@ impl Desk {
         let c = a.center() + vec2(16. * (1. - e), 0.);
         Rect::from_center_size(c, vec2(a.width() * scale, a.height() * scale))
     }
-    pub(crate) fn draw_cover_morph(&mut self, ui: &mut Ui, body: Rect, page_ready: bool) {
+    pub(crate) fn draw_cover_morph(
+        &mut self,
+        ui: &mut Ui,
+        body: Rect,
+        page_ready: bool,
+        scroll_y: f32,
+    ) {
         if self.extra.reduce {
             self.v.cover_morph = None;
             return;
@@ -1245,7 +1251,11 @@ impl Desk {
             return;
         }
         let m = self.v.cover_morph.clone().unwrap();
-        let target = m.to;
+        let target = if m.reverse {
+            m.to
+        } else {
+            m.to.translate(vec2(0., -scroll_y))
+        };
         let x = ((ui.ctx.time - m.at).max(0.) / MORPH_DURATION).clamp(0., 1.) as f32;
         let late_page = self.v.page_in_at > 0.0;
         let fade_t = if page_ready {

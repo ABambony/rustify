@@ -348,6 +348,7 @@ impl Desk {
                 }
                 ui.opacity = (1. - t) * chrome * slide_a * page_in;
                 let route = self.route.clone();
+                let mut page_scroll = 0.;
                 ui.in_rect(
                     &route,
                     body.translate(vec2(new_dx, new_dy)),
@@ -360,11 +361,13 @@ impl Desk {
                             .show(ui, |ui| {
                                 ui.spacing = 10.;
                                 self.page(ui, &route, p.as_deref())
-                            })
+                            });
+                        page_scroll =
+                            rust_glass::widgets::scroll::scroll_position(ui, "page").y;
                     },
                 );
                 ui.opacity = 1.;
-                self.draw_cover_morph(ui, body, p.is_some());
+                self.draw_cover_morph(ui, body, p.is_some(), page_scroll);
             });
             let spinner_alpha = if let Some(done) = self.v.loading_done {
                 let v = ((ctx.time - done) / SPINNER_FADE).clamp(0., 1.) as f32;
