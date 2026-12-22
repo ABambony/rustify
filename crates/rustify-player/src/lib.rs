@@ -15,7 +15,12 @@ const MAX_AUTO_SKIPS: u8 = 8;
 fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
 }
-use std::collections::HashSet;
+
+fn clean_alternatives() -> &'static Mutex<HashMap<String, Track>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, Track>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1309,6 +1314,7 @@ impl Engine {
         // Load/decrypt/decode with command draining between blocking stages.
         let mut auto = self.pending_auto;
         self.pending_auto = false;
+        let mut clean_attempted = false;
         'load: loop {
             track = self.begin_track(track);
             if let Some(clip) = &track.narration {
@@ -1375,6 +1381,28 @@ impl Engine {
             let (format, decoded) = match fetched {
                 Ok(v) => v,
                 Err(e) => {
+                    if license_restricted(&e) && track.explicit && !clean_attempted {
+                        clean_attempted = true;
+                        let cached = clean_alternatives()
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.get(&track.uri).cloned());
+                        let clean = cached.or_else(|| {
+                            let pf = rustify_core::Pathfinder::new(self.sp.api().clone());
+                            let found =
+                                self.rt.block_on(catalog::find_clean_alternative(&pf, &track));
+                            if let Some(c) = &found {
+                                if let Ok(mut g) = clean_alternatives().lock() {
+                                    g.insert(track.uri.clone(), c.clone());
+                                }
+                            }
+                            found
+                        });
+                        if let Some(clean) = clean {
+                            track = clean;
+                            continue 'load;
+                        }
+                    }
                     // A license-restricted track must not halt auto-advance:
                     // skip it and try the following queue/autoplay entry.
                     if auto

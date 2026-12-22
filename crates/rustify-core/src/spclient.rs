@@ -180,6 +180,10 @@ impl SpClient {
         Self { api }
     }
 
+    pub fn api(&self) -> &ApiClient {
+        &self.api
+    }
+
     fn license_cooldown_remaining(&self) -> Option<Duration> {
         let guard = shared_license_cooldown().lock().ok()?;
         let until = (*guard)?;
@@ -670,90 +674,90 @@ impl SpClient {
                 candidates.insert(0, c);
             }
         }
-        let mut attempt = 0usize;
-        let mut selected: Option<(&AudioFileEntry, Vec<u8>, Option<Vec<u8>>)> = None;
-        if preferred == Some(candidates[0].format) {
-            let candidate = candidates[0];
-            let token = self.client_token_cached().await?;
-            let (license_res, download_res) = tokio::join!(
-                self.playplay_license(&candidate.file_id, &token),
-                self.download_audio_interactive(candidate.format, &candidate.file_id)
-            );
-            match license_res {
-                Ok(license) => match download_res {
-                    Ok(enc) => selected = Some((candidate, license, Some(enc))),
-                    Err(e) => return Err(e),
-                },
-                Err(e) => {
-                    let status = match &e { SpotifyError::Status { status, .. } => *status, _ => 0 };
-                    match status {
-                        429 => return Err(self.license_rate_limited()),
-                        401 => {
-                            self.invalidate_client_token();
-                            attempt = 1;
-                        }
-                        403 => {
-                            self.clear_format_hint();
-                            // Do not re-request this known-denied format in the loop.
-                            candidates.remove(0);
-                            if candidates.is_empty() {
-                                return Err(e);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        if selected.is_none() {
-            selected = Some(loop {
+        let mut retried_client_token = false;
+        let mut retried_auth = false;
+        let (chosen, license, predownloaded) = loop {
+            let mut order: Vec<&AudioFileEntry> = candidates.clone();
+            let mut picked = None;
+            let mut last_err = None;
+            let mut all_forbidden = true;
+            let mut retry_token = false;
+            while !order.is_empty() {
+                let candidate = order[0];
+                let fast = preferred == Some(candidate.format);
                 let client_token = self.client_token_cached().await?;
-                let mut picked = None;
-                let mut last_err = None;
-                for candidate in candidates.iter().copied() {
-                    match self
-                        .playplay_license(&candidate.file_id, &client_token)
-                        .await
-                    {
-                        Ok(license) => {
-                            picked = Some((candidate, license));
-                            break;
+                let (license_res, predownload) = if fast {
+                    let (license_res, download_res) = tokio::join!(
+                        self.playplay_license(&candidate.file_id, &client_token),
+                        self.download_audio_interactive(candidate.format, &candidate.file_id)
+                    );
+                    (license_res, Some(download_res))
+                } else {
+                    (
+                        self.playplay_license(&candidate.file_id, &client_token)
+                            .await,
+                        None,
+                    )
+                };
+                match license_res {
+                    Ok(license) => {
+                        let predownloaded = match predownload {
+                            Some(Ok(bytes)) => Some(bytes),
+                            Some(Err(e)) => return Err(e),
+                            None => None,
+                        };
+                        picked = Some((candidate, license, predownloaded));
+                        break;
+                    }
+                    Err(e) => {
+                        let status = match &e {
+                            SpotifyError::Status { status, .. } => *status,
+                            _ => 0,
+                        };
+                        if status == 429 {
+                            return Err(self.license_rate_limited());
                         }
-                        Err(e) => {
-                            let status = match &e { SpotifyError::Status { status, .. } => *status, _ => 0 };
-                            if status == 429 {
-                                return Err(self.license_rate_limited());
-                            }
+                        if status == 403 {
+                            self.clear_format_hint();
                             last_err = Some(e);
-                            // 403 = format not licensed for this account; try the
-                            // next lower format. Other errors (e.g. 401) stop the
-                            // scan so a bad Client-Token does not burn one request
-                            // per format.
-                            if status != 403 {
+                            order.remove(0);
+                            continue;
+                        }
+                        if status == 401 {
+                            self.invalidate_client_token();
+                            if !retried_client_token {
+                                retried_client_token = true;
+                                retry_token = true;
+                                last_err = Some(e);
                                 break;
                             }
                         }
+                        all_forbidden = false;
+                        last_err = Some(e);
+                        order.remove(0);
+                        break;
                     }
                 }
-                if let Some((candidate, license)) = picked {
-                    break (candidate, license, None);
-                }
-                let err = last_err.unwrap_or_else(|| SpotifyError::Status {
-                    status: 200,
-                    body: "no playable Ogg format".into(),
-                });
-                // An invalid/expired Client-Token yields 401 for every format;
-                // get a fresh one and retry the whole candidate list once.
-                let unauthorized = matches!(&err, SpotifyError::Status { status: 401, .. });
-                if unauthorized && attempt == 0 {
-                    attempt += 1;
-                    self.invalidate_client_token();
-                    continue;
-                }
-                return Err(err);
+            }
+            if let Some(selected) = picked {
+                break selected;
+            }
+            if retry_token {
+                continue;
+            }
+            // A token invalidated by another Spotify process can come back as
+            // 403 on every format. Refresh once and retry all formats before
+            // reporting the track as restricted.
+            if all_forbidden && !retried_auth && self.api.force_refresh().await {
+                retried_auth = true;
+                continue;
+            }
+            let err = last_err.unwrap_or_else(|| SpotifyError::Status {
+                status: 200,
+                body: "no playable Ogg format".into(),
             });
-        }
-        let (chosen, license, predownloaded) = selected.expect("audio candidate selected");
+            return Err(err);
+        };
         if let Ok(mut guard) = shared_format_hint().lock() {
             *guard = Some((chosen.format, Instant::now()));
         }

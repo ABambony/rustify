@@ -1995,6 +1995,71 @@ pub async fn load_search_with_shows(pf: &Pathfinder, query: &str) -> Result<(Sea
     Ok((data, spoken))
 }
 
+fn clean_alternative_matches(original: &Track, candidate: &Track) -> bool {
+    if candidate.explicit
+        || candidate.uri == original.uri
+        || candidate.uri.is_empty()
+        || candidate.title.trim().to_lowercase() != original.title.trim().to_lowercase()
+    {
+        return false;
+    }
+    if original.duration_ms > 0
+        && candidate.duration_ms > 0
+        && candidate.duration_ms.abs_diff(original.duration_ms) > 3000
+    {
+        return false;
+    }
+    if !original.artists.is_empty() && !candidate.artists.is_empty() {
+        original.artists.iter().any(|a| {
+            let name = a.name.trim().to_lowercase();
+            candidate
+                .artists
+                .iter()
+                .any(|b| b.name.trim().to_lowercase() == name)
+        })
+    } else {
+        candidate.artist_names.trim().to_lowercase()
+            == original.artist_names.trim().to_lowercase()
+    }
+}
+
+/// Finds a playable non-explicit release of an explicit track (same title,
+/// artist and duration) when Spotify refuses to license the explicit edition.
+pub async fn find_clean_alternative(pf: &Pathfinder, track: &Track) -> Option<Track> {
+    if !track.explicit || track.title.trim().is_empty() {
+        return None;
+    }
+    let query = if track.artist_names.trim().is_empty() {
+        track.title.clone()
+    } else {
+        format!("{} {}", track.title, track.artist_names)
+    };
+    let data = load_search(pf, &query).await.ok()?;
+    let mut candidates: Vec<&Track> = data
+        .tracks
+        .iter()
+        .filter(|c| clean_alternative_matches(track, c))
+        .collect();
+    if let Some(TopResult::Track(t)) = &data.top {
+        if clean_alternative_matches(track, t) && !candidates.iter().any(|c| c.uri == t.uri) {
+            candidates.push(t);
+        }
+    }
+    let album = track
+        .album
+        .as_ref()
+        .map(|a| a.name.trim().to_lowercase())
+        .unwrap_or_default();
+    candidates.sort_by_key(|c| {
+        let same_album = !album.is_empty()
+            && c.album
+                .as_ref()
+                .is_some_and(|a| a.name.trim().to_lowercase() == album);
+        (!same_album, c.duration_ms.abs_diff(track.duration_ms))
+    });
+    candidates.first().map(|c| (*c).clone())
+}
+
 pub async fn load_album(pf: &Pathfinder, uri: &str) -> Result<AlbumPage, SpotifyError> {
     let v = pf.get_album(uri).await?;
     Ok(parse_album(&v, uri))
@@ -3844,5 +3909,42 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].kind, EntityKind::Artist);
         assert!(cards[0].round);
+    }
+
+    #[test]
+    fn matches_clean_alternatives_by_title_artist_and_duration() {
+        let artist = ArtistRef {
+            uri: "spotify:artist:m4s".into(),
+            name: "M4S".into(),
+        };
+        let explicit = Track {
+            uri: "spotify:track:explicit".into(),
+            title: "A Ki$s From Your Gun".into(),
+            artists: vec![artist.clone()],
+            artist_names: "M4S".into(),
+            duration_ms: 175_351,
+            explicit: true,
+            ..Default::default()
+        };
+        let clean = Track {
+            uri: "spotify:track:clean".into(),
+            title: "a ki$s from your gun".into(),
+            artists: vec![artist.clone()],
+            artist_names: "M4S".into(),
+            duration_ms: 175_000,
+            explicit: false,
+            ..Default::default()
+        };
+        assert!(clean_alternative_matches(&explicit, &clean));
+        let mut other_artist = clean.clone();
+        other_artist.artists[0].name = "Other".into();
+        assert!(!clean_alternative_matches(&explicit, &other_artist));
+        let mut other_duration = clean.clone();
+        other_duration.duration_ms = 190_000;
+        assert!(!clean_alternative_matches(&explicit, &other_duration));
+        let mut other_explicit = clean.clone();
+        other_explicit.explicit = true;
+        assert!(!clean_alternative_matches(&explicit, &other_explicit));
+        assert!(!clean_alternative_matches(&explicit, &explicit));
     }
 }

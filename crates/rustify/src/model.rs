@@ -629,11 +629,14 @@ pub enum SleepTimer {
 }
 
 pub fn friendly(e: &str) -> &'static str {
-    if e.contains("429") {
+    if e.contains("http status 429") {
         tr("Spotify rate limit reached. Wait a minute and try again.")
-    } else if e.contains("403") {
+    } else if e.contains("http status 403") {
         tr("This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.")
-    } else if e.contains("401") {
+    } else if e.contains("http status 401")
+        || e.contains("token refresh failed")
+        || e.contains("no access token")
+    {
         tr("Session expired. Sign in again from Settings.")
     } else if e.contains("output") {
         tr("Check your audio output device and try again.")
@@ -879,5 +882,19 @@ mod tests {
             value,
             serde_json::json!({"key": "title", "desc": true})
         );
+    }
+    #[test]
+    fn friendly_checks_real_http_statuses_and_auth_errors() {
+        let restricted = tr("This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.");
+        let expired = tr("Session expired. Sign in again from Settings.");
+        let generic = tr("Couldn’t load this item. Check your connection and try again.");
+        assert_eq!(friendly("Playback error: http status 403: "), restricted);
+        assert_eq!(friendly("http status 403: forbidden"), restricted);
+        assert_eq!(
+            friendly("Playback error: http status 400: token refresh failed: invalid_grant"),
+            expired
+        );
+        assert_eq!(friendly("no access token: set SPOTIFY_ACCESS_TOKEN"), expired);
+        assert_eq!(friendly("decode failed on frame 4031"), generic);
     }
 }
