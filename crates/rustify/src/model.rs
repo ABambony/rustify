@@ -188,14 +188,15 @@ pub enum FpsLimit {
     Fps60,
     Fps90,
     #[default]
-    Monitor,
+    #[serde(alias = "Monitor")]
+    Adaptive,
 }
 impl FpsLimit {
     pub fn interval(self) -> Option<std::time::Duration> {
         match self {
             Self::Fps60 => Some(std::time::Duration::from_micros(16_666)),
             Self::Fps90 => Some(std::time::Duration::from_micros(11_111)),
-            Self::Monitor => None,
+            Self::Adaptive => None,
         }
     }
 }
@@ -565,9 +566,9 @@ mod tests {
         );
     }
     #[test]
-    fn frame_rate_limit_defaults_to_monitor() {
+    fn frame_rate_limit_defaults_to_adaptive() {
         let extras: Extras = serde_json::from_str("{}").unwrap();
-        assert_eq!(extras.fps_limit, FpsLimit::Monitor);
+        assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
         assert_eq!(extras.close_behavior, CloseBehavior::MinimizeToTray);
         assert_eq!(
             FpsLimit::Fps60.interval(),
@@ -577,7 +578,7 @@ mod tests {
             FpsLimit::Fps90.interval(),
             Some(std::time::Duration::from_micros(11_111))
         );
-        assert_eq!(FpsLimit::Monitor.interval(), None);
+        assert_eq!(FpsLimit::Adaptive.interval(), None);
     }
     #[test]
     fn history() {

@@ -704,12 +704,12 @@ impl Desk {
         let mut limit = match self.extra.fps_limit {
             FpsLimit::Fps60 => 0,
             FpsLimit::Fps90 => 1,
-            FpsLimit::Monitor => 2,
+            FpsLimit::Adaptive => 2,
         };
         if ui
             .in_rect("fps-limit", b, |ui| {
                 ui.add(
-                    Segmented::new(&mut limit, &["60 fps", "90 fps", "Monitor"])
+                    Segmented::new(&mut limit, &["60 fps", "90 fps", "Adaptive"])
                         .width(b.width()),
                 )
             })
@@ -718,11 +718,11 @@ impl Desk {
             self.extra.fps_limit = match limit {
                 0 => FpsLimit::Fps60,
                 1 => FpsLimit::Fps90,
-                _ => FpsLimit::Monitor,
+                _ => FpsLimit::Adaptive,
             };
             self.save();
         }
-        para(ui, "Monitor follows the display refresh rate. Energy saver caps it at 30 fps.");
+        para(ui, "Adaptive follows the display refresh rate.");
         if self.setting_switch(ui, "Energy saver · 30 fps", self.extra.eco) {
             self.extra.eco ^= true
         }
