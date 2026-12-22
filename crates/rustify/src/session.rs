@@ -80,7 +80,8 @@ fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Tra
         keys.iter()
             .find_map(|k| meta.get(*k).filter(|v| !v.is_empty()).cloned())
     };
-    let title = pick(&["title", "name", "track_name"]).unwrap_or_else(|| "Loading track…".into());
+    let title =
+        pick(&["title", "name", "track_name"]).unwrap_or_else(|| tr("Loading track…").into());
     let artist_names = pick(&["artist_name", "artist_names", "artist"]).unwrap_or_default();
     let album_title = pick(&["album_title", "album_name"]).unwrap_or_default();
     let album_uri = if rt.album_uri.is_empty() {
@@ -106,7 +107,8 @@ fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Tra
         Vec::new()
     };
     let mut art = ImageSet::default();
-    if let Some(url) = pick(&["image_url", "image_uri", "image"]).and_then(|u| remote_image_url(&u)) {
+    if let Some(url) = pick(&["image_url", "image_uri", "image"]).and_then(|u| remote_image_url(&u))
+    {
         art.sources.push(ImageSource {
             url,
             width: Some(640),
@@ -131,13 +133,13 @@ fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Tra
 
 fn connect_toast(message: &str) -> String {
     match message {
-        "Connect access denied" => "Spotify Connect access denied. Check your account.".into(),
-        "Rate limited" => "Spotify Connect is rate limited. Try again in a minute.".into(),
-        "Refreshing session" => "Refreshing Spotify session…".into(),
+        "Connect access denied" => tr("Spotify Connect access denied. Check your account.").into(),
+        "Rate limited" => tr("Spotify Connect is rate limited. Try again in a minute.").into(),
+        "Refreshing session" => tr("Refreshing Spotify session…").into(),
         "Connect request timed out" | "Connect unavailable" => {
-            "Couldn't reach Spotify Connect. Check your connection.".into()
+            tr("Couldn't reach Spotify Connect. Check your connection.").into()
         }
-        _ => "Spotify Connect request failed.".into(),
+        _ => tr("Spotify Connect request failed.").into(),
     }
 }
 
@@ -151,6 +153,11 @@ impl Desk {
                 lyric_size: 1,
                 ..Default::default()
             });
+        let language_first = extra.language.is_none();
+        if language_first {
+            extra.language = Some(crate::i18n::Language::detect());
+        }
+        crate::i18n::set(extra.language.unwrap_or_default());
         let discord_migrated = extra.migrate_discord_default();
         extra.validate_eq();
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
@@ -226,7 +233,7 @@ impl Desk {
             v: View::default(),
         };
         d.v.connect = d.connect.snapshot();
-        if discord_migrated || new_id {
+        if language_first || discord_migrated || new_id {
             d.save();
         }
         if !cfg!(test) {
@@ -457,11 +464,7 @@ impl Desk {
             self.v.home_pending = false;
             self.v.home_fade_only = false;
         }
-        let transition = self
-            .v
-            .next_transition
-            .take()
-            .unwrap_or(Transition::Reveal);
+        let transition = self.v.next_transition.take().unwrap_or(Transition::Reveal);
         self.v.transition = transition;
         self.v.transition_at = -1.;
         self.v.loading_since = None;
@@ -595,7 +598,9 @@ impl Desk {
             _ => -1.,
         };
         let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
-        let reverse = self.reverse_morph_for(&r, &self.route).filter(|_| !same_home);
+        let reverse = self
+            .reverse_morph_for(&r, &self.route)
+            .filter(|_| !same_home);
         self.v.next_transition = Some(if same_home {
             Transition::None
         } else if let Some(m) = reverse {
@@ -622,7 +627,9 @@ impl Desk {
             _ => 1.,
         };
         let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
-        let forward = self.forward_morph_for(&r, &self.route).filter(|_| !same_home);
+        let forward = self
+            .forward_morph_for(&r, &self.route)
+            .filter(|_| !same_home);
         self.v.next_transition = Some(if same_home {
             Transition::None
         } else if let Some(m) = forward {
@@ -639,7 +646,10 @@ impl Desk {
         } else if u == LOCAL {
             self.go(Route::Files)
         } else {
-            ctx.toast(Some(Icon::Info), "This link isn’t available in the catalog")
+            ctx.toast(
+                Some(Icon::Info),
+                tr("This link isn’t available in the catalog"),
+            )
         }
     }
     pub fn library(&self) -> &[LibraryItem] {
@@ -676,7 +686,7 @@ impl Desk {
                     .max(1);
                 Some(format!("{}:{:02}", secs / 60, secs % 60))
             }
-            SleepTimer::EndOfTrack { .. } => Some("End of track".into()),
+            SleepTimer::EndOfTrack { .. } => Some(tr("End of track").into()),
         }
     }
     pub fn set_sleep_minutes(&mut self, ctx: &mut Context, minutes: u64) {
@@ -694,17 +704,20 @@ impl Desk {
     }
     pub fn set_sleep_end_of_track(&mut self, ctx: &mut Context) {
         let Some(uri) = self.audio.now_playing.as_ref().map(|t| t.uri.clone()) else {
-            ctx.toast(Some(Icon::Info), "Nothing is playing.");
+            ctx.toast(Some(Icon::Info), tr("Nothing is playing."));
             return;
         };
         self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
-        ctx.toast(Some(Icon::Clock), "Sleep timer set for the end of this track");
+        ctx.toast(
+            Some(Icon::Clock),
+            tr("Sleep timer set for the end of this track"),
+        );
         ctx.request_repaint();
     }
     pub fn clear_sleep(&mut self, ctx: Option<&mut Context>) {
         self.v.sleep = None;
         if let Some(c) = ctx {
-            c.toast(Some(Icon::Clock), "Sleep timer turned off");
+            c.toast(Some(Icon::Clock), tr("Sleep timer turned off"));
             c.request_repaint();
         }
     }
@@ -789,7 +802,7 @@ impl Desk {
     }
     pub fn connect_transfer(&mut self, ctx: &mut Context, from: &str, to: &str, paused: bool) {
         if !self.v.connect.connected {
-            ctx.toast(Some(Icon::Warning), "Spotify Connect is offline.");
+            ctx.toast(Some(Icon::Warning), tr("Spotify Connect is offline."));
             return;
         }
         if from.is_empty() || to.is_empty() || from == to {
@@ -851,7 +864,11 @@ impl Desk {
             .or_else(|| remote.page_metadata.get("context_description"))
             .cloned()
             .or_else(|| {
-                match self.pages.get(&Route::item(&remote.context_uri)).map(AsRef::as_ref) {
+                match self
+                    .pages
+                    .get(&Route::item(&remote.context_uri))
+                    .map(AsRef::as_ref)
+                {
                     Some(Page::List(p)) => Some(p.title.clone()),
                     Some(Page::Album(a)) => Some(a.title.clone()),
                     Some(Page::Artist(a)) => Some(a.name.clone()),
@@ -863,13 +880,13 @@ impl Desk {
             .or_else(|| {
                 device.map(|d| {
                     if d.is_self {
-                        "This computer".into()
+                        tr("This computer").into()
                     } else {
-                        format!("Playing on {}", d.name)
+                        tf("Playing on {device}", &[("device", &d.name)])
                     }
                 })
             })
-            .unwrap_or_else(|| "Connect".into());
+            .unwrap_or_else(|| tr("Connect").into());
         let mut volume = device.map(|d| d.volume()).unwrap_or(local.volume);
         if let Some(rv) = &self.v.connect_volume {
             if Some(rv.target.as_str()) == device.map(|d| d.id.as_str()) {
@@ -1019,7 +1036,7 @@ impl Desk {
         }
         if ended {
             if let Some(c) = ctx {
-                c.toast(Some(Icon::Moon), "Sleep timer ended");
+                c.toast(Some(Icon::Moon), tr("Sleep timer ended"));
                 c.request_repaint();
             }
         }
@@ -1083,8 +1100,13 @@ impl Desk {
                 return;
             }
             self.v.last_presence = Some((t.uri.clone(), a.paused, stamp));
-            let duration = if a.duration_ms > 0 { a.duration_ms } else { t.duration_ms };
-            let activity = discord::DiscordActivity::for_track(t, a.position_ms, duration, a.paused);
+            let duration = if a.duration_ms > 0 {
+                a.duration_ms
+            } else {
+                t.duration_ms
+            };
+            let activity =
+                discord::DiscordActivity::for_track(t, a.position_ms, duration, a.paused);
             if a.paused {
                 p.set_paused(activity)
             } else {
@@ -1116,7 +1138,10 @@ impl Desk {
         let tracks: Vec<Track> = if self.extra.blocked_artists.is_empty() {
             ts.to_vec()
         } else {
-            ts.iter().filter(|t| !self.track_blocked(t)).cloned().collect()
+            ts.iter()
+                .filter(|t| !self.track_blocked(t))
+                .cloned()
+                .collect()
         };
         self.dj.cancel();
         self.v.started = true;
@@ -1232,7 +1257,7 @@ impl Desk {
                 self.errors
                     .get(&r)
                     .copied()
-                    .unwrap_or("No audio available for this item"),
+                    .unwrap_or(tr("No audio available for this item")),
             )
         }
     }
@@ -1315,7 +1340,10 @@ impl Desk {
                     self.loading.remove(&r);
                     match result {
                         Ok(p) => {
-                            if r == self.route && self.pages.contains_key(&r) && matches!(r, Route::Home(_)) {
+                            if r == self.route
+                                && self.pages.contains_key(&r)
+                                && matches!(r, Route::Home(_))
+                            {
                                 self.v.loading_since = None;
                                 continue;
                             }
@@ -1389,7 +1417,8 @@ impl Desk {
                             if r == self.route {
                                 if !self.pages.contains_key(&r) {
                                     let out = self.v.loading_since.map_or(0., |t| {
-                                        let v = ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
+                                        let v =
+                                            ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
                                         1. - (1. - v).powi(3)
                                     });
                                     self.v.entered = ctx.time;
@@ -1423,7 +1452,7 @@ impl Desk {
                             if self.pages.contains_key(&r) {
                                 ctx.toast(
                                     Some(Icon::Warning),
-                                    "Couldn’t refresh. Showing the previous result.",
+                                    tr("Couldn’t refresh. Showing the previous result."),
                                 )
                             }
                             if r == self.route {
@@ -1454,9 +1483,7 @@ impl Desk {
                     }
                 }
                 Event::Movie(u, token, frames) => {
-                    if self.movie.uri == u
-                        && self.movie.token == token
-                        && self.movie.task.is_some()
+                    if self.movie.uri == u && self.movie.token == token && self.movie.task.is_some()
                     {
                         self.movie.task = None;
                         if frames.is_empty() {
@@ -1485,18 +1512,18 @@ impl Desk {
                         self.scan()
                     } else if ok {
                         self.reload(Route::Files);
-                        ctx.toast(Some(Icon::Check), "Local files updated")
+                        ctx.toast(Some(Icon::Check), tr("Local files updated"))
                     } else {
                         ctx.toast(
                             Some(Icon::Warning),
-                            "Scan failed. Check your music folders.",
+                            tr("Scan failed. Check your music folders."),
                         )
                     }
                 }
                 Event::Cache(b) => {
                     self.v.cache_bytes = b;
                     if b.is_none() {
-                        ctx.toast(Some(Icon::Warning), "Couldn’t access the audio cache")
+                        ctx.toast(Some(Icon::Warning), tr("Couldn’t access the audio cache"))
                     }
                 }
                 Event::ArtistYear(uri, year) => {
@@ -1509,7 +1536,10 @@ impl Desk {
                             .filter(|t| !self.track_blocked(t))
                             .collect();
                         if tracks.is_empty() {
-                            ctx.toast(Some(Icon::Warning), "No playable tracks for this radio.");
+                            ctx.toast(
+                                Some(Icon::Warning),
+                                tr("No playable tracks for this radio."),
+                            );
                         } else {
                             self.start(&label, &context, &tracks, 0);
                         }
@@ -1519,10 +1549,7 @@ impl Desk {
                 Event::LibraryFolder(folder, request, result) => {
                     if let Some(menus::Submenu::Pick(pick)) = self.v.submenu.as_mut() {
                         if pick.request == request
-                            && pick
-                                .folder
-                                .as_ref()
-                                .is_some_and(|f| f.uri == folder)
+                            && pick.folder.as_ref().is_some_and(|f| f.uri == folder)
                         {
                             pick.loading = false;
                             match result {
@@ -1536,12 +1563,7 @@ impl Desk {
                     }
                 }
                 Event::Credits(uri, result) => {
-                    if let Some(m) = self
-                        .v
-                        .credits
-                        .as_mut()
-                        .filter(|m| m.track.uri == uri)
-                    {
+                    if let Some(m) = self.v.credits.as_mut().filter(|m| m.track.uri == uri) {
                         match result {
                             Ok(data) => m.data = Some(data),
                             Err(_) => m.error = true,
@@ -1625,7 +1647,8 @@ impl Desk {
         let can_canvas =
             cfg!(windows) && uri.starts_with("spotify:track:") && !ctx.software_renderer();
         let panel = (self.v.pane == Pane::Details || self.v.expanded)
-            && !ctx.software_renderer() && !uri.is_empty();
+            && !ctx.software_renderer()
+            && !uri.is_empty();
         // Look up Canvas metadata as soon as a track starts, so opening Now Playing does not
         // depend on the first request completing. Failures are retried instead of cached as
         // "unavailable", which used to last until the next track change.

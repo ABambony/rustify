@@ -279,7 +279,7 @@ pub struct Editor {
 }
 fn db(v: f32) -> String {
     if v.abs() < 0.05 {
-        "0 dB".into()
+        tr("0 dB").into()
     } else {
         format!("{v:+} dB")
     }
@@ -304,21 +304,21 @@ impl Desk {
         text(
             ui,
             sub(head, 1., 0., w - 230., 38.),
-            "Equalizer",
+            tr("Equalizer"),
             19.,
             Weight::Bold,
             WHITE,
         );
         if w > 535. {
             let device = match &self.extra.output {
-                None => "System default",
+                None => tr("System default"),
                 Some(id) => self
                     .v
                     .outputs
                     .as_ref()
                     .and_then(|list| list.iter().find(|(k, _)| k == id))
                     .map(|(_, v)| v.as_str())
-                    .unwrap_or("Selected output"),
+                    .unwrap_or(tr("Selected output")),
             };
             let b = sub(head, 115., 0., w - 359., 38.);
             ui.painter().icon(
@@ -337,13 +337,18 @@ impl Desk {
             );
             let r = ui.interact(ui.make_id("profile-hint"), b, Sense::Hover);
             if r.hovered {
-                tooltip(ui.ctx, r.id, b, "Settings are remembered for each output")
+                tooltip(
+                    ui.ctx,
+                    r.id,
+                    b,
+                    tr("Settings are remembered for each output"),
+                )
             }
         }
         let mut mode = self.extra.eq_pro as usize;
         if ui
             .in_rect("eq-mode", sub(head, w - 226., 1., 154., 36.), |ui| {
-                ui.add(Segmented::new(&mut mode, &["Basic", "Pro"]).width(154.))
+                ui.add(Segmented::new(&mut mode, &[tr("Basic"), tr("Pro")]).width(154.))
             })
             .changed()
         {
@@ -393,10 +398,10 @@ impl Desk {
                 short
             })
             .collect();
-        let mut options: Vec<_> = EQ_PRESETS.iter().map(|p| p.0).collect();
+        let mut options: Vec<_> = EQ_PRESETS.iter().map(|p| tr(p.0)).collect();
         options.extend(short_names.iter().map(String::as_str));
         if selected == options.len() {
-            options.push("Custom");
+            options.push(tr("Custom"));
         }
         let picked = ui.in_rect("eq-presets", sub(b, 0., 0., menu_w, 38.), |ui| {
             ComboBox::new(&mut selected, &options)
@@ -416,7 +421,7 @@ impl Desk {
                 ui,
                 "eq-add",
                 add,
-                "Save as preset",
+                tr("Save as preset"),
                 Some(Icon::Plus),
                 self.v.eq.naming,
             )
@@ -426,7 +431,7 @@ impl Desk {
                 "eq-add",
                 add,
                 Icon::Plus,
-                "Save as preset",
+                tr("Save as preset"),
                 self.v.eq.naming,
             )
         };
@@ -441,7 +446,7 @@ impl Desk {
                 "eq-delete",
                 sub(b, menu_w + add_w + 9., 0., 36., 36.),
                 Icon::Trash,
-                "Delete saved preset",
+                tr("Delete saved preset"),
                 false,
             ) {
                 self.v.eq.deleting = Some(name.clone());
@@ -455,7 +460,7 @@ impl Desk {
                 "eq-spectrum",
                 sub(b, w - 107., 0., 34., 34.),
                 Icon::Music,
-                "Live spectrum",
+                tr("Live spectrum"),
                 spectrum,
             )
         } else {
@@ -463,7 +468,7 @@ impl Desk {
                 ui,
                 "eq-spectrum",
                 sub(b, w - 242., 0., 106., 35.),
-                "Spectrum",
+                tr("Spectrum"),
                 None,
                 spectrum,
             )
@@ -492,7 +497,7 @@ impl Desk {
                 "eq-reset",
                 sub(b, w - 35., 0., 35., 35.),
                 Icon::Repeat,
-                "Reset to flat",
+                tr("Reset to flat"),
                 false,
             )
         } else {
@@ -500,7 +505,7 @@ impl Desk {
                 ui,
                 "eq-reset",
                 sub(b, w - 90., 0., 90., 35.),
-                "Reset",
+                tr("Reset"),
                 Some(Icon::Repeat),
                 false,
             )
@@ -541,7 +546,7 @@ impl Desk {
         text(
             ui,
             sub(foot, 52., 0., 128., 36.),
-            "Auto preamp",
+            tr("Auto preamp"),
             14.,
             Weight::Semibold,
             WHITE,
@@ -593,9 +598,9 @@ impl Desk {
             ui,
             limit.translate(vec2(5., 0.)),
             if self.extra.eq_enabled {
-                "Limiter on"
+                tr("Limiter on")
             } else {
-                "Bypassed"
+                tr("Bypassed")
             },
             13.,
             Weight::Semibold,
@@ -606,14 +611,14 @@ impl Desk {
         text(
             ui,
             sub(fx, 2., 0., 74., 36.),
-            "Effect",
+            tr("Effect"),
             14.,
             Weight::Semibold,
             WHITE,
         );
         let combo_w = (w * 0.32).clamp(170., 236.);
         let mut fx_idx = EqEffect::from_index(self.extra.eq_effect as usize).index();
-        let names: Vec<&str> = EqEffect::ALL.iter().map(|e| e.label()).collect();
+        let names: Vec<&str> = EqEffect::ALL.iter().map(|e| tr(e.label())).collect();
         let picked_fx = ui.in_rect("eq-effect", sub(fx, 76., 0., combo_w, 34.), |ui| {
             ComboBox::new(&mut fx_idx, &names)
                 .width(combo_w)
@@ -626,14 +631,14 @@ impl Desk {
         if w > 600. {
             let selected_fx = EqEffect::from_index(self.extra.eq_effect as usize);
             let hint = match selected_fx {
-                EqEffect::None => "Optional sound effect",
-                EqEffect::Underwater => "Steady muffled low-pass, deep underwater tone",
-                EqEffect::UnderwaterWave => "Muffled low-pass with slow underwater drift",
-                EqEffect::LoFi => "Band-limited, crunchy lo-fi texture",
-                EqEffect::Telephone => "Narrow band and saturation like a phone call",
-                EqEffect::Echo => "Slapback echo with soft feedback",
-                EqEffect::Chorus => "Shimmering modulated stereo delay",
-                EqEffect::Reverb => "Cavernous reverb tail",
+                EqEffect::None => tr("Optional sound effect"),
+                EqEffect::Underwater => tr("Steady muffled low-pass, deep underwater tone"),
+                EqEffect::UnderwaterWave => tr("Muffled low-pass with slow underwater drift"),
+                EqEffect::LoFi => tr("Band-limited, crunchy lo-fi texture"),
+                EqEffect::Telephone => tr("Narrow band and saturation like a phone call"),
+                EqEffect::Echo => tr("Slapback echo with soft feedback"),
+                EqEffect::Chorus => tr("Shimmering modulated stereo delay"),
+                EqEffect::Reverb => tr("Cavernous reverb tail"),
             };
             let hint_color = if selected_fx != EqEffect::None && self.extra.eq_enabled {
                 ACCENT
@@ -660,9 +665,9 @@ impl Desk {
             "eq-response",
             sub(card, width - 128., card.height() - 40., 111., 32.),
             if self.v.eq.response {
-                "Edit bands"
+                tr("Edit bands")
             } else {
-                "Response"
+                tr("Response")
             },
             None,
             self.v.eq.response,
@@ -672,22 +677,22 @@ impl Desk {
             ui.ctx.request_repaint();
         }
         let note = if self.v.eq.response {
-            "Frequency response   ·   Includes preamp gain"
+            tr("Frequency response   ·   Includes preamp gain")
         } else if narrow && auto {
-            "Automatic gain compensation"
+            tr("Automatic gain compensation")
         } else if narrow {
-            "Adjust gain in 0.5 dB steps"
+            tr("Adjust gain in 0.5 dB steps")
         } else if self.extra.eq_pro {
-            "12 bands   ·   Drag to adjust   ·   Double-click to reset   ·   Arrow keys for fine tuning"
+            tr("12 bands   ·   Drag to adjust   ·   Double-click to reset   ·   Arrow keys for fine tuning")
         } else {
-            "6 bands   ·   Drag to adjust   ·   Double-click to reset"
+            tr("6 bands   ·   Drag to adjust   ·   Double-click to reset")
         };
         let footer = sub(card, 18., card.height() - 35., w - 122., 23.);
         if !self.extra.eq_no_spectrum && self.remote_target().is_some() {
             let hint = if narrow {
-                "Spectrum: select Rustify in Connect"
+                tr("Spectrum: select Rustify in Connect")
             } else {
-                "To see the live spectrum, select Rustify in Connect"
+                tr("To see the live spectrum, select Rustify in Connect")
             };
             if link_text_ex(ui, "eq-connect", footer, hint, 12.5, Weight::Medium, ACCENT).0 {
                 self.connect.refresh();
@@ -719,7 +724,7 @@ impl Desk {
             "eq-cancel",
             sub(a, w - 36., 1., 36., 36.),
             Icon::Close,
-            "Cancel",
+            tr("Cancel"),
             false,
         );
         if close {
@@ -729,7 +734,7 @@ impl Desk {
             text(
                 ui,
                 sub(a, 0., 0., w - 144., 38.),
-                &format!("Delete “{n}”?"),
+                &tf("Delete “{name}”?", &[("name", &n)]),
                 14.,
                 Weight::Medium,
                 WHITE,
@@ -738,7 +743,7 @@ impl Desk {
                 ui,
                 "confirm-delete",
                 sub(a, w - 138., 1., 94., 36.),
-                "Delete",
+                tr("Delete"),
                 None,
                 false,
             ) {
@@ -753,7 +758,7 @@ impl Desk {
             let r = ui.in_rect("eq-name", sub(a, 0., 0., w - 156., 40.), |ui| {
                 ui.add(
                     TextEdit::new(&mut self.v.eq.name)
-                        .hint("Preset name")
+                        .hint(tr("Preset name"))
                         .width(w - 156.),
                 )
             });
@@ -768,7 +773,11 @@ impl Desk {
                 ui,
                 "eq-save",
                 sub(a, w - 148., 1., 104., 36.),
-                if exists.is_some() { "Replace" } else { "Save" },
+                if exists.is_some() {
+                    tr("Replace")
+                } else {
+                    tr("Save")
+                },
                 Some(Icon::Check),
                 true,
             );
@@ -778,12 +787,12 @@ impl Desk {
                     || name.chars().any(char::is_control)
                 {
                     ui.ctx
-                        .toast(Some(Icon::Warning), "Enter a name of 1–24 characters");
+                        .toast(Some(Icon::Warning), tr("Enter a name of 1–24 characters"));
                 } else if EQ_PRESETS.iter().any(|(s, _)| s.eq_ignore_ascii_case(name))
                     || name.eq_ignore_ascii_case("custom")
                 {
                     ui.ctx
-                        .toast(Some(Icon::Warning), "Choose a different preset name");
+                        .toast(Some(Icon::Warning), tr("Choose a different preset name"));
                 } else {
                     let entry = (name.to_owned(), self.extra.profile().curve);
                     if let Some(i) = exists {
@@ -794,7 +803,7 @@ impl Desk {
                     self.extra.eq_name = Some(name.to_owned());
                     self.extra.eq_preset = EQ_CUSTOM;
                     self.v.eq.naming = false;
-                    ui.ctx.toast(Some(Icon::Check), "Preset saved");
+                    ui.ctx.toast(Some(Icon::Check), tr("Preset saved"));
                     return true;
                 }
             }
@@ -927,7 +936,7 @@ impl Desk {
         center(
             ui,
             sub(a, 1., 204., 35., 21.),
-            "Hz",
+            tr("Hz"),
             11.,
             Weight::Medium,
             FAINT,
@@ -971,12 +980,11 @@ impl Desk {
                 changed = true;
             }
             if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Slider, hit) {
-                n.label(format!("{} Hz equalizer", PRO_FREQ[i])).numeric(
-                    v as f64,
-                    -6.,
-                    6.,
-                    Some(0.5),
-                );
+                n.label(tf(
+                    "{rate} Hz equalizer",
+                    &[("rate", &PRO_FREQ[i].to_string())],
+                ))
+                .numeric(v as f64, -6., 6., Some(0.5));
             }
             *held |= r.held;
             if r.hovered || r.held {
@@ -1038,7 +1046,7 @@ impl Desk {
     }
 }
 fn undo_button(ui: &mut Ui, a: Rect, redo: bool) -> bool {
-    let label = if redo { "Redo" } else { "Undo" };
+    let label = if redo { tr("Redo") } else { tr("Undo") };
     let (r, hot) = hit(ui, "eq-undo", a, label);
     let scale = (1. - 0.1 * press(ui, &r)) * if redo { -1. } else { 1. };
     let point = |x: f32, y: f32| a.center() + vec2(x * scale, y);
@@ -1148,7 +1156,7 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32) {
         center(
             ui,
             rect(g.left(), g.top() - 36., g.width(), 24.),
-            "Hover to inspect gain",
+            tr("Hover to inspect gain"),
             13.,
             Weight::Medium,
             MUTED,

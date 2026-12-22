@@ -35,13 +35,7 @@ fn device_icon(kind: connect::DeviceKind) -> Icon {
         _ => Icon::Devices,
     }
 }
-fn draw_connect_active(
-    ui: &mut Ui,
-    card: Rect,
-    dev: &connect::DeviceView,
-    alpha: f32,
-    dy: f32,
-) {
+fn draw_connect_active(ui: &mut Ui, card: Rect, dev: &connect::DeviceView, alpha: f32, dy: f32) {
     if alpha <= 0.002 {
         return;
     }
@@ -265,7 +259,7 @@ impl Desk {
             "down",
             sub(top, 0., 0., 40., 40.),
             Icon::ChevronDown,
-            "Back to library",
+            tr("Back to library"),
             false,
         ) {
             self.v.expanded = false;
@@ -276,8 +270,8 @@ impl Desk {
             empty(
                 ui,
                 Icon::Music,
-                "Choose a song",
-                "Press Space for Liked Songs.",
+                tr("Choose a song"),
+                tr("Press Space for Liked Songs."),
             );
             return;
         };
@@ -293,31 +287,36 @@ impl Desk {
             Weight::Semibold,
             WHITE,
         );
-        if hit(ui, "ctx", label, "Open context").0.clicked() && !audio.context_uri.is_empty() {
+        if hit(ui, "ctx", label, tr("Open context")).0.clicked() && !audio.context_uri.is_empty() {
             self.open(ui.ctx, &audio.context_uri)
         }
         for (n, (i, s, on, enabled)) in [
             (
                 Icon::Music,
-                "Artwork",
+                tr("Artwork"),
                 self.v.stage.mode == 0 && (!self.extra.canvas || !canvas_ready) && !scrolled,
                 true,
             ),
             (
                 Icon::Photo,
-                "Canvas",
+                tr("Canvas"),
                 self.extra.canvas && self.v.stage.mode == 0 && canvas_ready && !scrolled,
                 canvas_ready,
             ),
             (
                 Icon::User,
-                "Artist & credits",
+                tr("Artist & credits"),
                 self.v.stage.mode == 0 && scrolled,
                 true,
             ),
-            (Icon::Mic, "Lyrics", self.v.stage.mode == 1, true),
-            (Icon::Ellipsis, "Track options", false, true),
-            (Icon::Expand, "Full screen  ·  F11", self.v.fullscreen, true),
+            (Icon::Mic, tr("Lyrics"), self.v.stage.mode == 1, true),
+            (Icon::Ellipsis, tr("Track options"), false, true),
+            (
+                Icon::Expand,
+                tr("Full screen  ·  F11"),
+                self.v.fullscreen,
+                true,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -533,7 +532,7 @@ impl Desk {
             self.v
                 .right_targets
                 .push((active, Menu::track(song.clone(), None)));
-            let (r, _) = hit(ui, "toggle", active, "Play or pause");
+            let (r, _) = hit(ui, "toggle", active, tr("Play or pause"));
             if r.clicked() {
                 self.toggle()
             }
@@ -645,7 +644,12 @@ impl Desk {
             Some(Page::Artist(p)) => Some(p),
             _ => None,
         };
-        let (open_r, hover) = hit(ui, ("about-open", &song.uri), card, "Open artist details");
+        let (open_r, hover) = hit(
+            ui,
+            ("about-open", &song.uri),
+            card,
+            tr("Open artist details"),
+        );
         if hover > 0.01 {
             ui.painter().fill(card, 24., Color::white(0.035 * hover));
         }
@@ -683,7 +687,7 @@ impl Desk {
                     ui,
                     ("about-follow", &p.uri),
                     sub(b, b.width() - 104., 2., 104., 36.),
-                    if on { "Following" } else { "Follow" },
+                    if on { tr("Following") } else { tr("Follow") },
                     None,
                     on,
                 ) {
@@ -705,7 +709,10 @@ impl Desk {
                 text(
                     ui,
                     l,
-                    &format!("{} monthly listeners", format_count(p.monthly_listeners)),
+                    &tf(
+                        "{count} monthly listeners",
+                        &[("count", &format_count(p.monthly_listeners))],
+                    ),
                     13.5,
                     Weight::Medium,
                     MUTED,
@@ -719,7 +726,7 @@ impl Desk {
                 if !preview.is_empty() {
                     ui.styled_text(&preview, TextStyle::new(14.).wrap(w), MUTED);
                     let rb = row(ui, 20.);
-                    text(ui, rb, "Read more", 13.5, Weight::Semibold, ACCENT);
+                    text(ui, rb, tr("Read more"), 13.5, Weight::Semibold, ACCENT);
                 }
             } else {
                 open_uri = artist
@@ -732,7 +739,7 @@ impl Desk {
                 text(
                     ui,
                     b,
-                    artist.map(|a| a.name.as_str()).unwrap_or("Artist"),
+                    artist.map(|a| a.name.as_str()).unwrap_or(tr("Artist")),
                     22.,
                     Weight::Bold,
                     WHITE,
@@ -742,9 +749,9 @@ impl Desk {
                     ui,
                     l,
                     if artist.is_some() {
-                        "Loading artist details…"
+                        tr("Loading artist details…")
                     } else {
-                        "No artist details available"
+                        tr("No artist details available")
                     },
                     13.5,
                     Weight::Medium,
@@ -763,13 +770,13 @@ impl Desk {
         ui.in_rect(("credits", &song.uri), card.shrink(18.), |ui| {
             ui.spacing = 4.;
             let h = row(ui, 34.);
-            text(ui, h, "Credits", 20., Weight::Bold, WHITE);
+            text(ui, h, tr("Credits"), 20., Weight::Bold, WHITE);
             if song.artists.is_empty() {
                 let b = row(ui, 54.);
                 text(
                     ui,
                     sub(b, 0., 10., b.width(), 24.),
-                    "No credits available",
+                    tr("No credits available"),
                     14.,
                     Weight::Regular,
                     MUTED,
@@ -781,9 +788,9 @@ impl Desk {
                 let tw = (b.width() - 106.).max(80.);
                 let name_a = sub(b, 0., 4., tw, 22.);
                 let role = if n == 0 {
-                    "Main artist"
+                    tr("Main artist")
                 } else {
-                    "Featured artist"
+                    tr("Featured artist")
                 };
                 if !ar.uri.is_empty() {
                     let link_w = ui
@@ -827,7 +834,7 @@ impl Desk {
                         ui,
                         ("credit-follow", n),
                         sub(b, b.width() - 100., 7., 100., 34.),
-                        if on { "Following" } else { "Follow" },
+                        if on { tr("Following") } else { tr("Follow") },
                         None,
                         on,
                     ) {
@@ -857,17 +864,17 @@ impl Desk {
             text(
                 ui,
                 sub(h, 0., 0., (h.width() - 64.).max(80.), 34.),
-                "Next in queue",
+                tr("Next in queue"),
                 20.,
                 Weight::Bold,
                 WHITE,
             );
             let more = sub(h, h.width() - 58., 3., 58., 28.);
-            let (r, hover) = hit(ui, "queue-open", more, "Queue");
+            let (r, hover) = hit(ui, "queue-open", more, tr("Queue"));
             center(
                 ui,
                 more,
-                "Queue",
+                tr("Queue"),
                 13.5,
                 Weight::Semibold,
                 MUTED.lerp(WHITE, hover),
@@ -878,9 +885,7 @@ impl Desk {
             if let Some(item) = next {
                 let b = row(ui, 58.);
                 let t = &item.track;
-                self.v
-                    .right_targets
-                    .push((b, Menu::track(t.clone(), None)));
+                self.v.right_targets.push((b, Menu::track(t.clone(), None)));
                 let (resp, hover) = hit(ui, "next-track", b, &t.title);
                 ui.painter().fill(b, 14., Color::white(hover * 0.08));
                 self.cover(ui, sub(b, 0., 3., 52., 52.), &t.art, false, Icon::Music);
@@ -930,7 +935,7 @@ impl Desk {
                 }
             } else {
                 let b = row(ui, 58.);
-                text(ui, b, "Queue is empty", 14., Weight::Regular, MUTED);
+                text(ui, b, tr("Queue is empty"), 14., Weight::Regular, MUTED);
             }
         });
     }
@@ -992,7 +997,7 @@ impl Desk {
                 })
             }
         } else if self.errors.contains_key(&key) {
-            if action(ui, "Retry", Icon::Repeat, false) {
+            if action(ui, tr("Retry"), Icon::Repeat, false) {
                 self.reload(key)
             }
         } else {
@@ -1013,7 +1018,7 @@ impl Desk {
         text(
             ui,
             sub(a, 47., 0., a.width() - 96., 54.),
-            "This computer",
+            tr("This computer"),
             16.,
             Weight::Bold,
             WHITE,
@@ -1023,7 +1028,7 @@ impl Desk {
             "refresh-outputs",
             sub(a, a.width() - 45., 8., 38., 38.),
             Icon::Repeat,
-            "Refresh outputs",
+            tr("Refresh outputs"),
             false,
         ) {
             self.v.outputs = None;
@@ -1039,14 +1044,14 @@ impl Desk {
             .as_ref()
             .is_some_and(|id| !devices.iter().any(|(d, _)| d == id))
         {
-            para(ui, "Output unavailable. Choose a connected device.")
+            para(ui, tr("Output unavailable. Choose a connected device."))
         }
         let mut change = None;
         ScrollArea::new()
             .id("outputs")
             .fade(6., 20.)
             .show(ui, |ui| {
-                for (id, name) in std::iter::once((None, "System default"))
+                for (id, name) in std::iter::once((None, tr("System default")))
                     .chain(devices.iter().map(|(d, name)| (Some(d), name.as_str())))
                 {
                     let b = row(ui, 54.);
@@ -1091,12 +1096,16 @@ impl Desk {
         let snap = self.v.connect.clone();
         if self.extra.no_connect || !snap.enabled {
             let a = row(ui, 156.);
-            ui.painter()
-                .icon(vec2(a.center().x, a.top() + 38.), 34., Icon::Devices, ACCENT);
+            ui.painter().icon(
+                vec2(a.center().x, a.top() + 38.),
+                34.,
+                Icon::Devices,
+                ACCENT,
+            );
             center(
                 ui,
                 sub(a, 0., 74., a.width(), 28.),
-                "Connect is off",
+                tr("Connect is off"),
                 19.,
                 Weight::Semibold,
                 WHITE,
@@ -1104,7 +1113,7 @@ impl Desk {
             center(
                 ui,
                 sub(a, 8., 104., a.width() - 16., 22.),
-                "Turn it on to control playback from another device.",
+                tr("Turn it on to control playback from another device."),
                 13.,
                 Weight::Regular,
                 MUTED,
@@ -1114,7 +1123,7 @@ impl Desk {
                 ui,
                 "connect-enable",
                 Rect::from_center_size(b.center(), vec2(166., 38.)),
-                "Turn on Connect",
+                tr("Turn on Connect"),
                 Some(Icon::Devices),
                 true,
             ) {
@@ -1131,7 +1140,7 @@ impl Desk {
                 ui,
                 sub(a, 0., 96., a.width(), 24.),
                 if snap.status.is_empty() {
-                    "Connecting…"
+                    tr("Connecting…")
                 } else {
                     &snap.status
                 },
@@ -1145,7 +1154,7 @@ impl Desk {
                     ui,
                     "connect-retry",
                     Rect::from_center_size(b.center(), vec2(126., 36.)),
-                    "Try again",
+                    tr("Try again"),
                     Some(Icon::Repeat),
                     false,
                 )
@@ -1163,7 +1172,7 @@ impl Desk {
             .or_else(|| {
                 Some(connect::DeviceView {
                     id: local_id.clone(),
-                    name: "Rustify".into(),
+                    name: tr("Rustify").into(),
                     kind: connect::DeviceKind::Computer,
                     is_self: true,
                     can_play: true,
@@ -1171,13 +1180,7 @@ impl Desk {
                 })
             });
         let active_id = active.as_ref().map(|d| d.id.as_str()).unwrap_or_default();
-        if self
-            .v
-            .connect_active
-            .as_ref()
-            .map(|d| d.id.as_str())
-            != Some(active_id)
-        {
+        if self.v.connect_active.as_ref().map(|d| d.id.as_str()) != Some(active_id) {
             self.v.connect_prev_active = self.v.connect_active.take();
             if self.v.connect_prev_active.is_some() {
                 self.v.connect_switch_at = ui.ctx.time;
@@ -1218,7 +1221,7 @@ impl Desk {
                             ui,
                             sub(b, 40., 0., b.width() - 48., 30.),
                             if snap.status.is_empty() {
-                                "Reconnecting to Connect…"
+                                tr("Reconnecting to Connect…")
                             } else {
                                 &snap.status
                             },
@@ -1251,7 +1254,7 @@ impl Desk {
                         text(
                             ui,
                             sub(h, 4., 0., h.width() - 8., 24.),
-                            "DEVICES",
+                            tr("DEVICES"),
                             11.5,
                             Weight::Bold,
                             FAINT,
@@ -1268,18 +1271,13 @@ impl Desk {
                             let anim_id = ui.make_id(("connect-row", &dev.id));
                             let sel = ui
                                 .ctx
-                                .animate_bool(
-                                    anim_id.with("sel"),
-                                    pending,
-                                    Tuning::new(0.34, 0.88),
-                                )
+                                .animate_bool(anim_id.with("sel"), pending, Tuning::new(0.34, 0.88))
                                 .clamp(0., 1.);
                             let spin = ui
                                 .ctx
                                 .animate_bool(anim_id.with("spin"), pending, Tuning::SMOOTH)
                                 .clamp(0., 1.);
-                            let (r, h) =
-                                hit(ui, ("connect-device", &dev.id), b, &dev.name);
+                            let (r, h) = hit(ui, ("connect-device", &dev.id), b, &dev.name);
                             let hv = if available { h } else { h * 0.35 };
                             ui.painter().fill(
                                 b,
@@ -1331,7 +1329,7 @@ impl Desk {
                                     center(
                                         ui,
                                         sub(b, b.width() - 86., 0., 74., 58.),
-                                        "Offline",
+                                        tr("Offline"),
                                         12.,
                                         Weight::Medium,
                                         FAINT,
@@ -1348,16 +1346,19 @@ impl Desk {
                             }
                             if r.clicked() && !pending {
                                 if !connected {
-                                    ui.ctx.toast(Some(Icon::Warning), "Spotify Connect is offline.");
+                                    ui.ctx.toast(
+                                        Some(Icon::Warning),
+                                        tr("Spotify Connect is offline."),
+                                    );
                                 } else if dev.is_offline || !available {
                                     ui.ctx.toast(
                                         Some(Icon::Info),
-                                        "This device can't receive playback.",
+                                        tr("This device can't receive playback."),
                                     );
                                 } else if cluster.active_device_id.is_empty() {
                                     ui.ctx.toast(
                                         Some(Icon::Info),
-                                        "There is no active playback to transfer.",
+                                        tr("There is no active playback to transfer."),
                                     );
                                 } else {
                                     let paused = if cluster.active_device_id == local_id {
@@ -1383,22 +1384,18 @@ impl Desk {
             body.width(),
             footer_h,
         );
-        let (r, h) = hit(ui, "connect-help", f, "Don't see your device?");
+        let (r, h) = hit(ui, "connect-help", f, tr("Don't see your device?"));
         let c = MUTED.lerp(WHITE, h);
         text(
             ui,
             sub(f, 4., 0., f.width() - 34., footer_h),
-            "Don't see your device?",
+            tr("Don't see your device?"),
             13.,
             Weight::Medium,
             c,
         );
-        ui.painter().icon(
-            vec2(f.right() - 13., f.center().y),
-            16.,
-            Icon::Link,
-            c,
-        );
+        ui.painter()
+            .icon(vec2(f.right() - 13., f.center().y), 16., Icon::Link, c);
         if r.clicked() {
             open_help = true;
         }
@@ -1419,8 +1416,8 @@ impl Desk {
             empty(
                 ui,
                 Icon::Music,
-                "Nothing playing",
-                "Choose a song to begin.",
+                tr("Nothing playing"),
+                tr("Choose a song to begin."),
             );
             return;
         };
@@ -1446,7 +1443,7 @@ impl Desk {
             } else {
                 self.cover(ui, a, &song.art, false, Icon::Music)
             }
-            if hit(ui, "show", a, "Expand artwork").0.clicked() {
+            if hit(ui, "show", a, tr("Expand artwork")).0.clicked() {
                 self.v.expanded = true;
                 self.v.stage.reset = true;
                 self.v.stage.jump = false;
@@ -1539,17 +1536,17 @@ impl Desk {
                 }
             }
             let b = row(ui, 40.);
-            if pill(ui, "text", b, "Lyrics", Some(Icon::Mic), false) {
+            if pill(ui, "text", b, tr("Lyrics"), Some(Icon::Mic), false) {
                 self.v.pane = Pane::Lyrics
             }
             if let Some(ar) = ar {
                 if let Some(page) = self.pages.get(&Route::item(&ar.uri)).cloned() {
                     if let Page::Artist(p) = page.as_ref() {
-                        heading(ui, "About the artist");
+                        heading(ui, tr("About the artist"));
                         let b = row(ui, 64.);
                         let pic = sub(b, 0., 0., 60., 60.);
                         self.cover(ui, pic, &p.art, true, Icon::User);
-                        if hit(ui, "about-artist-img", pic, "Open artist details")
+                        if hit(ui, "about-artist-img", pic, tr("Open artist details"))
                             .0
                             .clicked()
                         {
@@ -1563,7 +1560,12 @@ impl Desk {
                             .min(name_rect.width());
                         let link_w = name_w.min(name_rect.width());
                         self.v.right_targets.push((
-                            rect(name_rect.left(), name_rect.top(), link_w, name_rect.height()),
+                            rect(
+                                name_rect.left(),
+                                name_rect.top(),
+                                link_w,
+                                name_rect.height(),
+                            ),
                             Menu::artist(ArtistRef {
                                 uri: p.uri.clone(),
                                 name: p.name.clone(),
@@ -1601,7 +1603,10 @@ impl Desk {
                         text(
                             ui,
                             sub(b, 72., 30., w - 76., 26.),
-                            &format!("{} monthly listeners", format_count(p.monthly_listeners)),
+                            &tf(
+                                "{count} monthly listeners",
+                                &[("count", &format_count(p.monthly_listeners))],
+                            ),
                             13.,
                             Weight::Medium,
                             MUTED,
@@ -1615,10 +1620,10 @@ impl Desk {
                             };
                             para(ui, &preview);
                         }
-                        if action(ui, "Read more", Icon::Info, false) {
+                        if action(ui, tr("Read more"), Icon::Info, false) {
                             self.open_artist_modal(&p.uri, ui.ctx.time);
                         }
-                        if action(ui, "Artist & credits", Icon::User, false) {
+                        if action(ui, tr("Artist & credits"), Icon::User, false) {
                             self.v.expanded = true;
                             self.show_mode(0, ui.ctx.time);
                             self.v.stage.jump = true;
@@ -1628,7 +1633,7 @@ impl Desk {
                 }
             }
             if let Some(item) = audio.upcoming.first() {
-                heading(ui, "Up next");
+                heading(ui, tr("Up next"));
                 let b = row(ui, 55.);
                 self.cover(
                     ui,

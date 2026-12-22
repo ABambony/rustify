@@ -6,12 +6,15 @@ mod credits;
 mod css;
 mod dj;
 mod equalizer;
+mod i18n;
 mod instance;
 mod media;
 mod model;
 mod stage;
 mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
+#[cfg(any(not(windows), test))]
+mod canvas_codec;
 mod changes;
 mod library;
 mod menus;
@@ -19,8 +22,6 @@ mod native;
 mod pages;
 mod playback;
 mod session;
-#[cfg(any(not(windows), test))]
-mod canvas_codec;
 #[cfg(windows)]
 mod setup;
 mod shell;
@@ -31,6 +32,7 @@ mod ui_kit;
 mod updater;
 mod worker;
 
+use i18n::{tf, tr};
 use model::*;
 use rust_glass::{input::Key, prelude::*};
 use rustify_core::{
@@ -161,7 +163,7 @@ impl Rustify {
             let event = if !device {
                 match AuthSession::from_default().await {
                     Ok(s) => Auth::Ready(s),
-                    Err(_) => Auth::Start("Connect your Spotify account to get started."),
+                    Err(_) => Auth::Start(tr("Connect your Spotify account to get started.")),
                 }
             } else {
                 Self::pair(&tx).await
@@ -171,7 +173,7 @@ impl Rustify {
     }
     async fn pair(tx: &mpsc::Sender<Auth>) -> Auth {
         let Ok(d) = login::start_device_login(login::DEFAULT_SCOPES).await else {
-            return Auth::Start("Couldn’t request a code. Try again.");
+            return Auth::Start(tr("Couldn’t request a code. Try again."));
         };
         let end = Instant::now() + Duration::from_secs(d.expires_in.min(3600));
         let _ = tx.send(Auth::Waiting {
@@ -192,17 +194,19 @@ impl Rustify {
             match login::poll_device_token(&d.device_code).await {
                 Ok(login::DevicePoll::Pending) => (),
                 Ok(login::DevicePoll::Denied) => {
-                    return Auth::Start("Request declined. You can try again.")
+                    return Auth::Start(tr("Request declined. You can try again."))
                 }
                 Ok(login::DevicePoll::Expired) => break,
                 Ok(login::DevicePoll::Approved(mut session)) => {
                     session.username = login::fetch_current_username(&session.access_token).await;
                     return Auth::Approved(session);
                 }
-                Err(_) => return Auth::Start("Couldn’t verify this code. Check your connection."),
+                Err(_) => {
+                    return Auth::Start(tr("Couldn’t verify this code. Check your connection."))
+                }
             }
         }
-        Auth::Start("Your code expired. Request a new one.")
+        Auth::Start(tr("Your code expired. Request a new one."))
     }
     fn login_screen(&mut self, ctx: &mut Context) {
         use updater::{update_primary, update_secondary};
@@ -228,8 +232,8 @@ impl Rustify {
                 } => {
                     welcome_header(
                         ui,
-                        "Connect Spotify",
-                        "Enter this code on the Spotify pairing page.",
+                        tr("Connect Spotify"),
+                        tr("Enter this code on the Spotify pairing page."),
                         t,
                         false,
                     );
@@ -244,7 +248,7 @@ impl Rustify {
                         Weight::Medium,
                         WHITE,
                     );
-                    if update_primary(ui, primary, "Open in browser", false, 0., false)
+                    if update_primary(ui, primary, tr("Open in browser"), false, 0., false)
                         && url.starts_with("https://")
                     {
                         ui.ctx
@@ -255,29 +259,32 @@ impl Rustify {
                     center(
                         ui,
                         sub(a, 0., 249., w, 28.),
-                        &format!("Waiting for approval  ·  {}:{:02}", secs / 60, secs % 60),
+                        &tf(
+                            "Waiting for approval  ·  {time}",
+                            &[("time", &format!("{}:{:02}", secs / 60, secs % 60))],
+                        ),
                         14.,
                         Weight::Medium,
                         MUTED,
                     );
                     ui.ctx.request_repaint_after(Duration::from_millis(250));
-                    if update_secondary(ui, secondary, "Cancel")
+                    if update_secondary(ui, secondary, tr("Cancel"))
                         || ui.ctx.input.take_key(Key::Escape)
                     {
                         if let Some(task) = self.task.take() {
                             task.abort()
                         }
                         self.rx = mpsc::channel().1;
-                        self.auth = Auth::Start("Sign in when you’re ready.");
+                        self.auth = Auth::Start(tr("Sign in when you’re ready."));
                     }
                 }
                 Auth::Start(msg) => {
-                    welcome_header(ui, "Welcome to Rustify", msg, t, false);
+                    welcome_header(ui, tr("Welcome to Rustify"), msg, t, false);
                     let retry = !signed_out().exists();
                     center(
                         ui,
                         sub(a, 0., 178., w, 32.),
-                        "Sign in through your browser",
+                        tr("Sign in through your browser"),
                         18.,
                         Weight::Semibold,
                         WHITE,
@@ -285,7 +292,7 @@ impl Rustify {
                     center(
                         ui,
                         sub(a, 0., 213., w, 28.),
-                        "Use a one-time code to link this device to Spotify.",
+                        tr("Use a one-time code to link this device to Spotify."),
                         14.,
                         Weight::Regular,
                         MUTED,
@@ -295,14 +302,14 @@ impl Rustify {
                     } else {
                         sub(a, 0., 306., w, 58.)
                     };
-                    if update_primary(ui, slot, "Sign in with Spotify", false, 0., false) {
+                    if update_primary(ui, slot, tr("Sign in with Spotify"), false, 0., false) {
                         self.connect(true)
-                    } else if retry && update_secondary(ui, secondary, "Retry") {
+                    } else if retry && update_secondary(ui, secondary, tr("Retry")) {
                         self.connect(false)
                     }
                 }
                 _ => {
-                    welcome_header(ui, "Rustify", "Connecting to Spotify…", t, true);
+                    welcome_header(ui, tr("Rustify"), tr("Connecting to Spotify…"), t, true);
                     ui.in_rect("busy", sub(a, w * 0.5 - 14., 210., 28., 28.), |ui| {
                         ui.spinner();
                     });
@@ -386,7 +393,8 @@ impl App for Rustify {
                         let _ = std::fs::remove_file(signed_out());
                         self.connect(false);
                     } else {
-                        self.auth = Auth::Start("Can’t save the session. Check disk permissions.")
+                        self.auth =
+                            Auth::Start(tr("Can’t save the session. Check disk permissions."))
                     }
                 }
                 e => self.auth = e,
@@ -404,11 +412,11 @@ impl App for Rustify {
                 if std::fs::write(signed_out(), b"").is_ok() && login::logout().is_ok() {
                     d.shutdown(ctx);
                     self.desk = None;
-                    self.auth = Auth::Start("Sign in to listen on this device.");
+                    self.auth = Auth::Start(tr("Sign in to listen on this device."));
                 } else {
                     d.v.logout = false;
                     let _ = std::fs::remove_file(signed_out());
-                    ctx.toast(Some(Icon::Warning), "Couldn’t sign out. Try again.")
+                    ctx.toast(Some(Icon::Warning), tr("Couldn’t sign out. Try again."))
                 }
             }
         } else {
@@ -461,7 +469,7 @@ fn run_app() -> Result<(), String> {
     let _enter = rt.enter();
     let app = Rustify {
         window: None,
-        auth: Auth::Start("Sign in to listen on this device."),
+        auth: Auth::Start(tr("Sign in to listen on this device.")),
         rx: mpsc::channel().1,
         task: None,
         desk: None,
@@ -471,7 +479,7 @@ fn run_app() -> Result<(), String> {
     };
     let result = run(
         Options {
-            title: "Rustify".into(),
+            title: tr("Rustify").into(),
             icon: Some(chrome::app_icon()),
             size: (1340., 844.),
             min_size: (760., 540.),
@@ -495,7 +503,7 @@ fn report_startup_error(error: &str) {
             .encode_utf16()
             .chain(Some(0))
             .collect();
-        let title: Vec<u16> = "Rustify".encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = tr("Rustify").encode_utf16().chain(Some(0)).collect();
         unsafe {
             MessageBoxW(
                 None,
@@ -510,6 +518,7 @@ fn report_startup_error(error: &str) {
 }
 
 fn main() {
+    let _ = i18n::init_for_launch();
     if let Err(error) = run_app() {
         report_startup_error(&error);
     }

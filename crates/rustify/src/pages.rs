@@ -21,7 +21,7 @@ impl Desk {
         let mut line = Vec::new();
         let mut used = 0.;
         for (i, label) in SEARCH_FILTERS.iter().enumerate() {
-            let w = ui.ctx.measure(label, 13.5, Weight::Semibold).x + 26.;
+            let w = ui.ctx.measure(tr(label), 13.5, Weight::Semibold).x + 26.;
             if !line.is_empty() && used + w > full {
                 lines.push(std::mem::take(&mut line));
                 used = 0.;
@@ -41,7 +41,7 @@ impl Desk {
                     ui,
                     ("search-filter", i),
                     b,
-                    SEARCH_FILTERS[i],
+                    tr(SEARCH_FILTERS[i]),
                     None,
                     self.v.search_filter == i,
                 ) {
@@ -87,7 +87,10 @@ impl Desk {
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
                 if y > 0.5 {
-                    let list = self.v.search_list.map(|(k, top)| (k, top - view_top + position));
+                    let list = self
+                        .v
+                        .search_list
+                        .map(|(k, top)| (k, top - view_top + position));
                     let place = self.v.search_scroll.entry(key.clone()).or_default();
                     place.scrolled(y);
                     if place.laid_out(list, area.width()) {
@@ -109,8 +112,8 @@ impl Desk {
         }
         let Some(p) = p else {
             if let Some(err) = self.errors.get(route) {
-                empty(ui, Icon::Wifi, "Couldn’t open this page", err);
-                if action(ui, "Try again", Icon::Repeat, true) {
+                empty(ui, Icon::Wifi, tr("Couldn’t open this page"), err);
+                if action(ui, tr("Try again"), Icon::Repeat, true) {
                     self.reload(route.clone())
                 }
             } else if matches!(route, Route::Home(_)) {
@@ -123,8 +126,8 @@ impl Desk {
         match p {
             Page::Home(h) => self.home(ui, h),
             Page::Browse(cards) => {
-                title(ui, "Search");
-                heading(ui, "Browse all");
+                title(ui, tr("Search"));
+                heading(ui, tr("Browse all"));
                 let cols = (ui.available_width() / 220.).floor().max(2.) as usize;
                 for chunk in cards.chunks(cols) {
                     let a = row(ui, 104.);
@@ -171,7 +174,7 @@ impl Desk {
                     0 => {
                         if let Some(top) = &s.top {
                             any = true;
-                            heading(ui, "Top result");
+                            heading(ui, tr("Top result"));
                             let a = row(ui, 94.);
                             match top {
                                 TopResult::Card(c) => self.quick(ui, a, c),
@@ -180,18 +183,18 @@ impl Desk {
                         }
                         if !s.tracks.is_empty() {
                             any = true;
-                            heading(ui, "Songs");
-                            self.tracks(ui, "Search", "", &s.tracks, None, Some(5))
+                            heading(ui, tr("Songs"));
+                            self.tracks(ui, tr("Search"), "", &s.tracks, None, Some(5))
                         }
                         for (n, (label, cards)) in [
-                            ("Podcasts & shows", &s.podcasts),
-                            ("Episodes", &s.episodes),
-                            ("Audiobooks", &s.audiobooks),
-                            ("Artists", &s.artists),
-                            ("Albums", &s.albums),
-                            ("Playlists", &s.playlists),
-                            ("Profiles", &s.profiles),
-                            ("Authors", &s.authors),
+                            (tr("Podcasts & shows"), &s.podcasts),
+                            (tr("Episodes"), &s.episodes),
+                            (tr("Audiobooks"), &s.audiobooks),
+                            (tr("Artists"), &s.artists),
+                            (tr("Albums"), &s.albums),
+                            (tr("Playlists"), &s.playlists),
+                            (tr("Profiles"), &s.profiles),
+                            (tr("Authors"), &s.authors),
                         ]
                         .into_iter()
                         .enumerate()
@@ -202,9 +205,9 @@ impl Desk {
                             }
                         }
                         if s.tracks.len() > 5 {
-                            heading(ui, "All songs");
+                            heading(ui, tr("All songs"));
                             self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
-                            self.tracks(ui, "Search", "", &s.tracks, None, None);
+                            self.tracks(ui, tr("Search"), "", &s.tracks, None, None);
                             self.search_more(ui, route, s, SearchGroup::Tracks)
                         }
                     }
@@ -213,42 +216,42 @@ impl Desk {
                             empty(
                                 ui,
                                 Icon::Search,
-                                "No tracks found",
-                                "Try another filter or query.",
+                                tr("No tracks found"),
+                                tr("Try another filter or query."),
                             )
                         } else {
                             any = true;
-                            heading(ui, "Tracks");
+                            heading(ui, tr("Tracks"));
                             self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
-                            self.tracks(ui, "Search", "", &s.tracks, None, None);
+                            self.tracks(ui, tr("Search"), "", &s.tracks, None, None);
                             self.search_more(ui, route, s, SearchGroup::Tracks)
                         }
                     }
                     6 => {
                         any = !s.podcasts.is_empty() || !s.episodes.is_empty();
                         if s.episodes.is_empty() {
-                            self.grid(ui, "Podcasts & shows", &s.podcasts);
+                            self.grid(ui, tr("Podcasts & shows"), &s.podcasts);
                             self.search_more(ui, route, s, SearchGroup::Podcasts)
                         } else {
                             // Only one list can be endless, so shows stay on a shelf.
-                            self.shelf(ui, "Podcasts & shows", &s.podcasts, 5);
+                            self.shelf(ui, tr("Podcasts & shows"), &s.podcasts, 5);
                             let id = ui.make_id(("shelf", 5usize));
                             let at = self.v.shelves.get(&id).copied().unwrap_or(0);
                             if at > 0 && at + 20 >= s.podcasts.len() {
                                 self.load_more(route, s, SearchGroup::Podcasts)
                             }
-                            self.grid(ui, "Episodes", &s.episodes);
+                            self.grid(ui, tr("Episodes"), &s.episodes);
                             self.search_more(ui, route, s, SearchGroup::Episodes)
                         }
                     }
                     _ => {
                         let (label, cards, group) = match filter {
-                            2 => ("Albums", &s.albums, SearchGroup::Albums),
-                            3 => ("Playlists", &s.playlists, SearchGroup::Playlists),
-                            4 => ("Profiles", &s.profiles, SearchGroup::Profiles),
-                            5 => ("Artists", &s.artists, SearchGroup::Artists),
-                            7 => ("Audiobooks", &s.audiobooks, SearchGroup::Audiobooks),
-                            _ => ("Authors", &s.authors, SearchGroup::Authors),
+                            2 => (tr("Albums"), &s.albums, SearchGroup::Albums),
+                            3 => (tr("Playlists"), &s.playlists, SearchGroup::Playlists),
+                            4 => (tr("Profiles"), &s.profiles, SearchGroup::Profiles),
+                            5 => (tr("Artists"), &s.artists, SearchGroup::Artists),
+                            7 => (tr("Audiobooks"), &s.audiobooks, SearchGroup::Audiobooks),
+                            _ => (tr("Authors"), &s.authors, SearchGroup::Authors),
                         };
                         any = !cards.is_empty();
                         self.grid(ui, label, cards);
@@ -264,12 +267,12 @@ impl Desk {
                         || filter == 7
                         || filter == 8
                     {
-                        let label = SEARCH_FILTERS[filter];
+                        let label = tr(SEARCH_FILTERS[filter]);
                         empty(
                             ui,
                             Icon::Search,
-                            &format!("No results in {label}"),
-                            "Try another filter or query.",
+                            &tf("No results in {label}", &[("label", label)]),
+                            tr("Try another filter or query."),
                         )
                     }
                 }
@@ -289,8 +292,8 @@ impl Desk {
                     empty(
                         ui,
                         Icon::Search,
-                        "No results",
-                        "Try another title or paste a Spotify link.",
+                        tr("No results"),
+                        tr("Try another title or paste a Spotify link."),
                     )
                 }
             }
@@ -305,7 +308,11 @@ impl Desk {
                 );
                 self.hero(
                     ui,
-                    if liked { "Collection" } else { "Playlist" },
+                    if liked {
+                        tr("Collection")
+                    } else {
+                        tr("Playlist")
+                    },
                     &l.title,
                     &meta,
                     &l.art,
@@ -333,7 +340,9 @@ impl Desk {
                     && l.owner != "You"
                     && !l.owner.is_empty()
                     && l.owner != "Unknown"
-                    && ui.link(&format!("View owner  ·  {}", l.owner)).clicked()
+                    && ui
+                        .link(&tf("View owner  ·  {owner}", &[("owner", &l.owner)]))
+                        .clicked()
                 {
                     self.go(Route::User(format!("spotify:user:{}", l.owner)))
                 }
@@ -349,7 +358,7 @@ impl Desk {
             Page::Album(a) => {
                 self.hero(
                     ui,
-                    "Album",
+                    tr("Album"),
                     &a.title,
                     &format!(
                         "{}   ·   {}   ·   {} songs   ·   {}",
@@ -387,9 +396,7 @@ impl Desk {
                         &mut targets,
                     );
                     for (rect, artist) in targets {
-                        self.v
-                            .right_targets
-                            .push((rect, Menu::artist(artist)));
+                        self.v.right_targets.push((rect, Menu::artist(artist)));
                     }
                     if let Some(hit) = hit {
                         if hit.secondary {
@@ -405,7 +412,7 @@ impl Desk {
             Page::Artist(a) => {
                 self.hero(
                     ui,
-                    "Artist",
+                    tr("Artist"),
                     &a.name,
                     &format!(
                         "{} monthly listeners   ·   {} followers",
@@ -426,19 +433,19 @@ impl Desk {
                     &a.art,
                     false,
                 );
-                heading(ui, "Popular");
+                heading(ui, tr("Popular"));
                 self.tracks(ui, &a.name, &a.uri, &a.top_tracks, None, None);
-                self.shelf(ui, "Albums", &a.albums, 0);
-                self.shelf(ui, "Singles & EPs", &a.singles, 1);
+                self.shelf(ui, tr("Albums"), &a.albums, 0);
+                self.shelf(ui, tr("Singles & EPs"), &a.singles, 1);
                 if !a.bio.is_empty() {
-                    heading(ui, "About");
+                    heading(ui, tr("About"));
                     para(ui, &strip_html(&a.bio))
                 }
             }
             Page::Track(t) => {
                 self.hero(
                     ui,
-                    "Song",
+                    tr("Song"),
                     &t.title,
                     &t.artist_names,
                     &t.art,
@@ -462,7 +469,7 @@ impl Desk {
                 let book = a.is_audiobook;
                 self.hero(
                     ui,
-                    if book { "Audiobook" } else { "Podcast" },
+                    if book { tr("Audiobook") } else { tr("Podcast") },
                     &a.name,
                     &a.publisher,
                     &a.art,
@@ -491,7 +498,7 @@ impl Desk {
                     ui,
                     &format!(
                         "{}  ·  {}",
-                        if book { "Chapters" } else { "Episodes" },
+                        if book { tr("Chapters") } else { tr("Episodes") },
                         s.total_episodes
                     ),
                 );
@@ -523,7 +530,7 @@ impl Desk {
                             "{}   ·   {}   {}",
                             e.release_date.split('T').next().unwrap_or(""),
                             format_duration_long(e.duration_ms),
-                            if e.is_video { "Audio + video" } else { "" }
+                            if e.is_video { tr("Audio + video") } else { "" }
                         ),
                         13.,
                         Weight::Regular,
@@ -552,7 +559,7 @@ impl Desk {
             Page::Episode(e) => {
                 self.hero(
                     ui,
-                    "Episode / Chapter",
+                    tr("Episode / Chapter"),
                     &e.name,
                     &format!(
                         "{}   ·   {}",
@@ -574,9 +581,9 @@ impl Desk {
                         if action(
                             ui,
                             if self.playing(&e.uri) {
-                                "Pause"
+                                tr("Pause")
                             } else {
-                                "Play audio"
+                                tr("Play audio")
                             },
                             if self.playing(&e.uri) {
                                 Icon::Pause
@@ -591,9 +598,9 @@ impl Desk {
                                 self.single(&t)
                             }
                         }
-                        if action(ui, "Add to queue", Icon::Queue, false) {
+                        if action(ui, tr("Add to queue"), Icon::Queue, false) {
                             self.queue_track_active(&t, false);
-                            ui.ctx.toast(Some(Icon::Check), "Added to queue")
+                            ui.ctx.toast(Some(Icon::Check), tr("Added to queue"))
                         }
                     });
                     if self.current(&e.uri) {
@@ -603,14 +610,14 @@ impl Desk {
                     if !e.playable {
                         para(
                             ui,
-                            "Access to this title may require a separate purchase or subscription.",
+                            tr("Access to this title may require a separate purchase or subscription."),
                         )
                     }
                 }
                 para(ui, &strip_html(&e.description))
             }
             Page::Recent(s) => {
-                title(ui, "Recents");
+                title(ui, tr("Recents"));
                 for (n, item) in s.items.iter().enumerate() {
                     let a = row(ui, 63.);
                     if !a.intersects(&ui.clip) {
@@ -706,7 +713,7 @@ impl Desk {
             text(
                 ui,
                 rect(x, pic.top(), iw, 22.),
-                "PROFILE",
+                tr("PROFILE"),
                 12.,
                 Weight::Bold,
                 ACCENT,
@@ -766,7 +773,7 @@ impl Desk {
                     ui,
                     ("user-follow", &p.uri),
                     rect(x, pic.top() + 136., 126., 38.),
-                    if on { "Following" } else { "Follow" },
+                    if on { tr("Following") } else { tr("Follow") },
                     Some(if on { Icon::Check } else { Icon::Plus }),
                     on,
                 ) {
@@ -789,8 +796,8 @@ impl Desk {
             ui.space(4.);
         }
         if p.public_playlists.is_empty() {
-            heading(ui, "Public playlists");
-            para(ui, "No public playlists to show.");
+            heading(ui, tr("Public playlists"));
+            para(ui, tr("No public playlists to show."));
         } else {
             self.shelf(
                 ui,
@@ -804,13 +811,13 @@ impl Desk {
             );
         }
         if !p.followers_list.is_empty() {
-            self.shelf(ui, "Followers", &p.followers_list, 1);
+            self.shelf(ui, tr("Followers"), &p.followers_list, 1);
         }
         if !p.following_list.is_empty() {
-            self.shelf(ui, "Following", &p.following_list, 2);
+            self.shelf(ui, tr("Following"), &p.following_list, 2);
         }
         if !p.recent_artists.is_empty() {
-            self.shelf(ui, "Recently played", &p.recent_artists, 3);
+            self.shelf(ui, tr("Recently played"), &p.recent_artists, 3);
         }
     }
     fn paging(&mut self, ui: &mut Ui, next: Option<u64>, size: u64) {
@@ -827,24 +834,24 @@ impl Desk {
             }
         };
         ui.horizontal(|ui| {
-            if n > 0 && action(ui, "Previous", Icon::ChevronLeft, false) {
+            if n > 0 && action(ui, tr("Previous"), Icon::ChevronLeft, false) {
                 self.go(route(n.saturating_sub(size)))
             }
             if let Some(k) = next.filter(|k| *k > n) {
-                if action(ui, "Next page", Icon::ChevronRight, true) {
+                if action(ui, tr("Next page"), Icon::ChevronRight, true) {
                     self.go(route(k))
                 }
             }
         });
     }
     fn media_mode(&mut self, ui: &mut Ui) {
-        ui.add(Segmented::new(&mut self.v.video, &["Audio", "Video"]).width(216.));
+        ui.add(Segmented::new(&mut self.v.video, &[tr("Audio"), tr("Video")]).width(216.));
         if self.v.video == 1 {
             empty(
                 ui,
                 Icon::Camera,
-                "Video stream unavailable",
-                "Widevine video isn’t supported. Choose Audio to listen.",
+                tr("Video stream unavailable"),
+                tr("Widevine video isn’t supported. Choose Audio to listen."),
             )
         }
     }
@@ -859,7 +866,11 @@ impl Desk {
         para(ui, &if open { desc } else { ellipsize(&desc, 174) });
         if long
             && ui
-                .link(if open { "Show less" } else { "Read more" })
+                .link(if open {
+                    tr("Show less")
+                } else {
+                    tr("Read more")
+                })
                 .clicked()
         {
             if open {
@@ -980,7 +991,7 @@ impl Desk {
                 "random",
                 sub(a, 62., 7., 44., 44.),
                 Icon::Shuffle,
-                "Shuffle",
+                tr("Shuffle"),
                 self.audio.shuffle,
             ) {
                 if on {
@@ -996,10 +1007,10 @@ impl Desk {
                 let saved = self.saved(u);
                 let follow = matches!(k, LibraryKind::Artist | LibraryKind::Show);
                 let label = match (follow, saved) {
-                    (true, true) => "Following",
-                    (true, false) => "Follow",
-                    (false, true) => "Saved",
-                    (false, false) => "Save",
+                    (true, true) => tr("Following"),
+                    (true, false) => tr("Follow"),
+                    (false, true) => tr("Saved"),
+                    (false, false) => tr("Save"),
                 };
                 if pill(
                     ui,
@@ -1030,7 +1041,7 @@ impl Desk {
             "more",
             sub(a, a.width() - 46., 7., 44., 44.),
             Icon::Ellipsis,
-            "More options",
+            tr("More options"),
             false,
         ) {
             self.popup(ui.ctx, Menu::Details(u.into(), name.into(), own))
@@ -1054,20 +1065,22 @@ impl Desk {
             .collect();
         if !chips
             .iter()
-            .any(|(id, label)| id.is_empty() || label.eq_ignore_ascii_case("All"))
+            .any(|(id, label)| id.is_empty() || label.eq_ignore_ascii_case(tr("All")))
         {
-            chips.insert(0, ("", "All"))
+            chips.insert(0, ("", tr("All")))
         }
-        let old_idx = chips
-            .iter()
-            .position(|(id, label)| *id == active || (active.is_empty() && *label == "All"));
+        let all_label = tr("All");
+        let old_idx = chips.iter().position(|(id, label)| {
+            *id == active || (active.is_empty() && (*label == all_label || *label == "All"))
+        });
         let mut pick: Option<(String, f32)> = None;
         for (idx, (id, label)) in chips.iter().enumerate().rev() {
             let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 32.;
             if right - w < b.left() + if compact { 0. } else { titlew + 15. } {
                 break;
             }
-            let on = active == *id || (active.is_empty() && *label == "All");
+            let on =
+                active == *id || (active.is_empty() && (*label == all_label || *label == "All"));
             if pill(
                 ui,
                 ("chip", *id),
@@ -1247,13 +1260,7 @@ impl Desk {
         self.go(route);
         true
     }
-    fn morph_card(
-        &mut self,
-        _ctx: &mut Context,
-        c: &Card,
-        cover: Rect,
-        fallback: Icon,
-    ) -> bool {
+    fn morph_card(&mut self, _ctx: &mut Context, c: &Card, cover: Rect, fallback: Icon) -> bool {
         if c.track.is_some() {
             return false;
         }
@@ -1335,8 +1342,14 @@ impl Desk {
         let e = 1. - (1. - x).powi(3);
         let lerp = |a: f32, b: f32| a + (b - a) * e;
         let a = Rect {
-            min: vec2(lerp(m.from.min.x, target.min.x), lerp(m.from.min.y, target.min.y)),
-            max: vec2(lerp(m.from.max.x, target.max.x), lerp(m.from.max.y, target.max.y)),
+            min: vec2(
+                lerp(m.from.min.x, target.min.x),
+                lerp(m.from.min.y, target.min.y),
+            ),
+            max: vec2(
+                lerp(m.from.max.x, target.max.x),
+                lerp(m.from.max.y, target.max.y),
+            ),
         };
         let _ = fade_t;
         self.morph_cover(ui, a, &m.art, m.round, m.fallback, 1.);
@@ -1356,8 +1369,8 @@ impl Desk {
             empty(
                 ui,
                 Icon::Music,
-                "Nothing here yet",
-                "Explore Search or refresh Home.",
+                tr("Nothing here yet"),
+                tr("Explore Search or refresh Home."),
             );
             return;
         }
@@ -1424,7 +1437,7 @@ impl Desk {
             if self.current(&t.uri) {
                 self.toggle()
             } else if self.track_blocked(t) {
-                ctx.toast(Some(Icon::Warning), "This artist is blocked.");
+                ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
             } else {
                 let page = self.pages.get(&self.route).cloned();
                 let context =
@@ -1553,9 +1566,7 @@ impl Desk {
             self.choose(ui.ctx, c, true)
         }
         ui.opacity = opacity;
-        if r.clicked()
-            && !self.morph_card(ui.ctx, c, sub(b, 5., 5., z, z), fallback)
-        {
+        if r.clicked() && !self.morph_card(ui.ctx, c, sub(b, 5., 5., z, z), fallback) {
             self.choose(ui.ctx, c, false)
         }
         if r.secondary_clicked {
@@ -1602,7 +1613,7 @@ impl Desk {
                     (id, i),
                     b,
                     ic,
-                    if i == 0 { "Previous" } else { "Next" },
+                    if i == 0 { tr("Previous") } else { tr("Next") },
                     false,
                 ) {
                     *index = if i == 0 {
@@ -1649,8 +1660,12 @@ impl Desk {
         let area = row(ui, rows as f32 * stride - gap);
         self.v.search_list = Some((ListKind::Cards, area.top()));
         // Covers cast a shadow past their row.
-        let first = ((ui.clip.top() - 30. - area.top()) / stride).floor().max(0.) as usize;
-        let last = ((ui.clip.bottom() + 30. - area.top()) / stride).ceil().max(0.) as usize;
+        let first = ((ui.clip.top() - 30. - area.top()) / stride)
+            .floor()
+            .max(0.) as usize;
+        let last = ((ui.clip.bottom() + 30. - area.top()) / stride)
+            .ceil()
+            .max(0.) as usize;
         for n in first..last.min(rows) {
             for (i, c) in cards.iter().enumerate().skip(n * count).take(count) {
                 let x = (i - n * count) as f32 * (w + gap);
@@ -1668,9 +1683,23 @@ impl Desk {
         let a = row(ui, 64.);
         let key = (route.clone(), group);
         if let Some(e) = self.v.search_errors.get(&key).copied() {
-            text(ui, sub(a, 0., 12., a.width() - 140., 40.), e, 14., Weight::Medium, MUTED);
+            text(
+                ui,
+                sub(a, 0., 12., a.width() - 140., 40.),
+                e,
+                14.,
+                Weight::Medium,
+                MUTED,
+            );
             let b = sub(a, a.width() - 122., 13., 122., 38.);
-            if pill(ui, ("search-retry", group), b, "Try again", Some(Icon::Repeat), false) {
+            if pill(
+                ui,
+                ("search-retry", group),
+                b,
+                tr("Try again"),
+                Some(Icon::Repeat),
+                false,
+            ) {
                 self.v.search_errors.remove(&key);
                 self.load_more(route, s, group)
             }
@@ -1694,7 +1723,8 @@ impl Desk {
         {
             return;
         }
-        self.jobs.search_more(route.clone(), q.clone(), group, offset)
+        self.jobs
+            .search_more(route.clone(), q.clone(), group, offset)
     }
     fn tile(&mut self, ui: &mut Ui, id: Id, b: Rect, w: f32, c: &Card) {
         let menu = self.card_target(c);
@@ -1736,9 +1766,7 @@ impl Desk {
             self.choose(ui.ctx, c, true)
         }
         ui.opacity = opacity;
-        if r.clicked()
-            && !self.morph_card(ui.ctx, c, cover, fallback)
-        {
+        if r.clicked() && !self.morph_card(ui.ctx, c, cover, fallback) {
             self.choose(ui.ctx, c, false)
         }
         if r.secondary_clicked {
@@ -1776,7 +1804,7 @@ fn play_target_survives_hover_and_press() {
         ctx.begin_frame(vec2(400., 200.), 1., n as f64 / 60., &events);
         let a = rect(20., 20., 180., 60.);
         region(&mut ctx, "page", a, |ui| {
-            let (r, _) = hit(ui, "song", a, "Song");
+            let (r, _) = hit(ui, "song", a, tr("Song"));
             let h = card_hover(ui, &r);
             assert!(!r.clicked());
             if n > 22 {

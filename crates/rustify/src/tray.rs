@@ -44,6 +44,10 @@ pub fn init(window: std::sync::Arc<rust_glass::winit::window::Window>) {
     imp::init(window);
 }
 
+pub fn refresh_language() {
+    imp::refresh_language();
+}
+
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod imp {
     use super::Command;
@@ -61,11 +65,13 @@ mod imp {
         true
     }
     pub fn shutdown() {}
+    pub fn refresh_language() {}
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
     use super::Command;
+    use crate::i18n::tr;
     use std::collections::{HashMap, VecDeque};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Mutex, OnceLock};
@@ -220,21 +226,21 @@ mod imp {
             let label = match id {
                 1 => {
                     if VISIBLE.load(Ordering::Relaxed) {
-                        "Hide Rustify"
+                        tr("Hide Rustify")
                     } else {
-                        "Show Rustify"
+                        tr("Show Rustify")
                     }
                 }
                 2 => {
                     if PLAYING.load(Ordering::Relaxed) {
-                        "Pause"
+                        tr("Pause")
                     } else {
-                        "Play"
+                        tr("Play")
                     }
                 }
-                3 => "Next track",
-                4 => "Previous track",
-                5 => "Quit Rustify",
+                3 => tr("Next track"),
+                4 => tr("Previous track"),
+                5 => tr("Quit Rustify"),
                 _ => "",
             };
             p.insert("label".into(), sval(label));
@@ -412,11 +418,16 @@ mod imp {
     pub fn shutdown() {
         ACTIVE.store(false, Ordering::Relaxed);
     }
+
+    pub fn refresh_language() {
+        refresh_menu();
+    }
 }
 
 #[cfg(target_os = "macos")]
 mod imp {
     use super::Command;
+    use crate::i18n::tr;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Sel};
     use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
@@ -492,6 +503,9 @@ mod imp {
         _menu: Retained<NSMenu>,
         visibility: Retained<NSMenuItem>,
         play: Retained<NSMenuItem>,
+        next: Retained<NSMenuItem>,
+        previous: Retained<NSMenuItem>,
+        quit: Retained<NSMenuItem>,
     }
 
     thread_local! {
@@ -530,16 +544,44 @@ mod imp {
         let menu = NSMenu::new(mtm);
         menu.setAutoenablesItems(false);
         let delegate = TrayDelegate::new(mtm);
-        let target: &AnyObject =
-            unsafe { &*(Retained::as_ptr(&delegate) as *const AnyObject) };
-        let visibility =
-            menu_item(&menu, mtm, "Hide Rustify", sel!(toggleVisibility:), target);
+        let target: &AnyObject = unsafe { &*(Retained::as_ptr(&delegate) as *const AnyObject) };
+        let visibility = menu_item(
+            &menu,
+            mtm,
+            crate::i18n::tr("Hide Rustify"),
+            sel!(toggleVisibility:),
+            target,
+        );
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let play = menu_item(&menu, mtm, "Play", sel!(togglePlay:), target);
-        menu_item(&menu, mtm, "Next track", sel!(nextTrack:), target);
-        menu_item(&menu, mtm, "Previous track", sel!(previousTrack:), target);
+        let play = menu_item(
+            &menu,
+            mtm,
+            crate::i18n::tr("Play"),
+            sel!(togglePlay:),
+            target,
+        );
+        let next = menu_item(
+            &menu,
+            mtm,
+            crate::i18n::tr("Next track"),
+            sel!(nextTrack:),
+            target,
+        );
+        let previous = menu_item(
+            &menu,
+            mtm,
+            crate::i18n::tr("Previous track"),
+            sel!(previousTrack:),
+            target,
+        );
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu_item(&menu, mtm, "Quit Rustify", sel!(quitRustify:), target);
+        let quit = menu_item(
+            &menu,
+            mtm,
+            crate::i18n::tr("Quit Rustify"),
+            sel!(quitRustify:),
+            target,
+        );
         item.setMenu(Some(&menu));
         TRAY.with(|cell| {
             *cell.borrow_mut() = Some(MacTray {
@@ -548,6 +590,9 @@ mod imp {
                 _menu: menu,
                 visibility,
                 play,
+                next,
+                previous,
+                quit,
             })
         });
         ACTIVE.store(true, Ordering::Relaxed);
@@ -559,15 +604,39 @@ mod imp {
 
     fn sync_visibility(tray: &MacTray) {
         let label = if VISIBLE.load(Ordering::Relaxed) {
-            "Hide Rustify"
+            crate::i18n::tr("Hide Rustify")
         } else {
-            "Show Rustify"
+            crate::i18n::tr("Show Rustify")
         };
         tray.visibility.setTitle(&NSString::from_str(label));
     }
 
+    pub fn refresh_language() {
+        TRAY.with(|cell| {
+            if let Some(tray) = &*cell.borrow() {
+                sync_visibility(tray);
+                let play = if PLAYING.load(Ordering::Relaxed) {
+                    crate::i18n::tr("Pause")
+                } else {
+                    crate::i18n::tr("Play")
+                };
+                tray.play.setTitle(&NSString::from_str(play));
+                tray.next
+                    .setTitle(&NSString::from_str(crate::i18n::tr("Next track")));
+                tray.previous
+                    .setTitle(&NSString::from_str(crate::i18n::tr("Previous track")));
+                tray.quit
+                    .setTitle(&NSString::from_str(crate::i18n::tr("Quit Rustify")));
+            }
+        });
+    }
+
     pub fn status(tip: &str, playing: bool) {
-        let label = if playing { "Pause" } else { "Play" };
+        let label = if playing {
+            crate::i18n::tr("Pause")
+        } else {
+            crate::i18n::tr("Play")
+        };
         TRAY.with(|cell| {
             if let Some(tray) = &*cell.borrow() {
                 if let Some(mtm) = MainThreadMarker::new() {
@@ -610,6 +679,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::Command;
+    use crate::i18n::tr;
     use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use rust_glass::winit::window::Window;
     use std::cell::RefCell;
@@ -627,10 +697,9 @@ mod imp {
                     NOTIFYICONDATAW,
                 },
                 WindowsAndMessaging::{
-                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos,
-                    LoadIconW, PostMessageW, RegisterWindowMessageW,
-                    SendMessageW, SetForegroundWindow, TrackPopupMenu, HICON,
-                    ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
+                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW,
+                    PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
+                    TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
                     TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_GETICON,
                     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
                 },
@@ -672,7 +741,11 @@ mod imp {
         data.uCallbackMessage = CALLBACK;
         data.hIcon = HICON(HICON_RAW.load(Ordering::Relaxed) as *mut _);
         let tip = TIP.lock().map(|s| s.clone()).unwrap_or_default();
-        let tip = if tip.is_empty() { "Rustify".to_owned() } else { tip };
+        let tip = if tip.is_empty() {
+            "Rustify".to_owned()
+        } else {
+            tip
+        };
         let mut units: Vec<u16> = tip.encode_utf16().take(127).collect();
         units.resize(128, 0);
         data.szTip.copy_from_slice(&units);
@@ -689,9 +762,9 @@ mod imp {
 
     fn shown() -> bool {
         WINDOW.with(|slot| {
-            slot.borrow().as_ref().is_some_and(|w| {
-                w.is_visible() != Some(false) && w.is_minimized() != Some(true)
-            })
+            slot.borrow()
+                .as_ref()
+                .is_some_and(|w| w.is_visible() != Some(false) && w.is_minimized() != Some(true))
         })
     }
 
@@ -718,11 +791,7 @@ mod imp {
         let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
     }
 
-    fn menu_item(
-        menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
-        id: usize,
-        label: &str,
-    ) {
+    fn menu_item(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: usize, label: &str) {
         let text = wide(label);
         let _ = unsafe { AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr())) };
     }
@@ -737,9 +806,9 @@ mod imp {
             menu,
             1,
             if visible {
-                "Hide Rustify"
+                tr("Hide Rustify")
             } else {
-                "Show Rustify"
+                tr("Show Rustify")
             },
         );
         menu_separator(menu);
@@ -747,15 +816,15 @@ mod imp {
             menu,
             2,
             if PLAYING.load(Ordering::Relaxed) {
-                "Pause"
+                tr("Pause")
             } else {
-                "Play"
+                tr("Play")
             },
         );
-        menu_item(menu, 3, "Next track");
-        menu_item(menu, 4, "Previous track");
+        menu_item(menu, 3, tr("Next track"));
+        menu_item(menu, 4, tr("Previous track"));
         menu_separator(menu);
-        menu_item(menu, 5, "Quit Rustify");
+        menu_item(menu, 5, tr("Quit Rustify"));
         let mut point = POINT::default();
         let _ = unsafe { GetCursorPos(&mut point) };
         unsafe {
@@ -918,8 +987,14 @@ mod imp {
             let data = icon_data();
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &data);
-                let _ = RemoveWindowSubclass(hwnd(HWND_RAW.load(Ordering::Relaxed)), Some(tray_proc), SUBCLASS_ID);
+                let _ = RemoveWindowSubclass(
+                    hwnd(HWND_RAW.load(Ordering::Relaxed)),
+                    Some(tray_proc),
+                    SUBCLASS_ID,
+                );
             }
         }
     }
+
+    pub fn refresh_language() {}
 }

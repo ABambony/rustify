@@ -77,7 +77,7 @@ impl Default for PanelState {
             prompt: String::new(),
             old_prompt: None,
             prompt_at: -1.,
-            feed: Feed::Line("DJ X here. What can I play for you?".into()),
+            feed: Feed::Line(tr("DJ X here. What can I play for you?").into()),
             old_feed: None,
             feed_at: -1.,
             last_clip: String::new(),
@@ -95,7 +95,7 @@ impl PanelState {
     }
     pub fn cancel(&mut self) {
         if self.feed == Feed::Thinking {
-            self.feed = Feed::Line("Request canceled.".into());
+            self.feed = Feed::Line(tr("Request canceled.").into());
             self.old_feed = None;
             self.feed_at = -1.;
         }
@@ -174,12 +174,12 @@ impl Desk {
             {
                 self.dj.show_feed(
                     ctx.time,
-                    Feed::Line("Enter a request of up to 500 characters.".into()),
+                    Feed::Line(tr("Enter a request of up to 500 characters.").into()),
                 );
                 return;
             }
             self.dj
-                .show_prompt(ctx.time, prompt.as_deref().unwrap_or(PICK));
+                .show_prompt(ctx.time, prompt.as_deref().unwrap_or(tr(PICK)));
             if prompt.is_some() {
                 self.dj.draft.clear();
             }
@@ -203,7 +203,7 @@ impl Desk {
                 }
             })
             .await
-            .unwrap_or(Err("Spotify DJ timed out. Try again."));
+            .unwrap_or(Err(tr("Spotify DJ timed out. Try again.")));
             let _ = tx.send(result);
         });
         let revision = self
@@ -235,9 +235,9 @@ impl Desk {
                 } else if self.dj.waiting() {
                     self.dj.advance_from = current;
                 }
-                ctx.toast(Some(Icon::Info), "Loading more music from DJ…");
+                ctx.toast(Some(Icon::Info), tr("Loading more music from DJ…"));
             } else if self.remote_target().is_none() {
-                ctx.toast(Some(Icon::Info), "No more tracks in the queue.");
+                ctx.toast(Some(Icon::Info), tr("No more tracks in the queue."));
             }
         }
         // A fade can leave the previous queue visible for several UI frames.
@@ -262,7 +262,7 @@ impl Desk {
                         .is_some_and(|t| t.uri == uri)
                 {
                     if self.audio.upcoming.is_empty() {
-                        ctx.toast(Some(Icon::Info), "DJ found no playable tracks.");
+                        ctx.toast(Some(Icon::Info), tr("DJ found no playable tracks."));
                     } else {
                         self.player.next();
                     }
@@ -282,7 +282,7 @@ impl Desk {
             let result = match job.rx.try_recv() {
                 Ok(r) => r,
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(_) => Err("DJ stopped responding. Try again."),
+                Err(_) => Err(tr("DJ stopped responding. Try again.")),
             };
             let append = job.append;
             let revision = job.revision;
@@ -295,7 +295,7 @@ impl Desk {
                     if page.missed_voice && !self.extra.skip_dj_speech {
                         ctx.toast(
                             Some(Icon::Info),
-                            "Some DJ speech is unavailable. Music will continue.",
+                            tr("Some DJ speech is unavailable. Music will continue."),
                         )
                     }
                     if append {
@@ -313,10 +313,14 @@ impl Desk {
                         }
                         if page.tracks.first().is_some_and(|t| t.narration.is_none()) {
                             self.dj
-                                .show_feed(ctx.time, Feed::Line("Your set is ready.".into()));
+                                .show_feed(ctx.time, Feed::Line(tr("Your set is ready.").into()));
                         }
-                        self.player
-                            .play_context("Spotify DJ".into(), URI.into(), page.tracks, 0);
+                        self.player.play_context(
+                            tr("Spotify DJ").into(),
+                            URI.into(),
+                            page.tracks,
+                            0,
+                        );
                     }
                 }
                 Err(e) => {
@@ -448,13 +452,13 @@ impl Desk {
                     .upcoming
                     .get(index)
                     .is_some_and(|u| u.track.narration.is_some());
-                self.dj.show_prompt(ctx.time, PICK);
+                self.dj.show_prompt(ctx.time, tr(PICK));
                 self.dj.show_feed(
                     ctx.time,
                     if voice {
                         Feed::Thinking
                     } else {
-                        Feed::Line("Your set is ready.".into())
+                        Feed::Line(tr("Your set is ready.").into())
                     },
                 );
                 self.player.play_upcoming(index);
@@ -589,12 +593,12 @@ impl Desk {
             text(
                 &mut ui,
                 sub(head, 44., 0., 86., 36.),
-                "DJ X",
+                tr("DJ X"),
                 17.,
                 Weight::Bold,
                 WHITE,
             );
-            let label = "Auto-skip voice";
+            let label = tr("Auto-skip voice");
             let row = sub(head, head.width() - 226., 0., 172., 36.);
             let caption = sub(row, 0., 0., 121., 36.);
             text(&mut ui, caption, label, 15., Weight::Medium, WHITE);
@@ -623,7 +627,7 @@ impl Desk {
                 "fold",
                 sub(head, head.width() - 36., 0., 36., 36.),
                 Icon::ChevronDown,
-                "Collapse DJ",
+                tr("Collapse DJ"),
                 false,
             ) {
                 self.dj_escape(ui.ctx)
@@ -647,7 +651,7 @@ impl Desk {
         ui.clip = Rect::EVERYTHING;
         ui.mask = 0;
         ui.opacity = 1.;
-        let (r, hov) = hit(&mut ui, "dj", home, "Spotify DJ");
+        let (r, hov) = hit(&mut ui, "dj", home, tr("Spotify DJ"));
         let down = press(&mut ui, &r);
         let visual = home.shrink(down * 2.);
         ui.painter().gradient(
@@ -669,7 +673,7 @@ impl Desk {
             level,
         );
         if r.hovered && !self.dj.open {
-            tooltip(ui.ctx, r.id, home, "Spotify DJ");
+            tooltip(ui.ctx, r.id, home, tr("Spotify DJ"));
         }
         if r.clicked() {
             if self.dj.open {
@@ -757,7 +761,7 @@ impl Desk {
     fn dj_actions(&mut self, ui: &mut Ui, a: Rect, speaking: bool) {
         let first = sub(a, 0., 0., 121., a.height());
         let skip = speaking && !self.extra.skip_dj_speech;
-        let label = if skip { "Skip speech" } else { PICK };
+        let label = if skip { tr("Skip speech") } else { tr(PICK) };
         let (r, hover) = hit(ui, "pick", first, label);
         let d = press(ui, &r);
         ui.painter().fill(
@@ -787,13 +791,14 @@ impl Desk {
             "suggestions",
             next,
             Icon::ChevronRight,
-            "More requests",
+            tr("More requests"),
             false,
         ) {
             self.dj.suggestion = (self.dj.suggestion + 1) % SUGGESTIONS.len();
         }
         let card = sub(a, 131., 0., a.width() - 170., a.height());
-        let query = SUGGESTIONS[self.dj.suggestion];
+        let raw = SUGGESTIONS[self.dj.suggestion];
+        let query = tr(raw);
         let (r, h) = hit(ui, ("suggestion", self.dj.suggestion), card, query);
         let ease = ui.ctx.animate_bool(
             ui.make_id(("suggest", self.dj.suggestion)),
@@ -818,7 +823,7 @@ impl Desk {
             ICE,
         );
         if r.clicked() && !self.dj.waiting() {
-            self.dj_load(ui.ctx, false, Some(query.into()))
+            self.dj_load(ui.ctx, false, Some(raw.into()))
         }
     }
     fn dj_input(&mut self, ui: &mut Ui, a: Rect, button: Rect) {
@@ -836,7 +841,7 @@ impl Desk {
         let r = ui.in_rect("prompt", field, |ui| {
             ui.add(
                 TextEdit::new(&mut self.dj.draft)
-                    .hint("Ask DJ for music…")
+                    .hint(tr("Ask DJ for music…"))
                     .width(field.width()),
             )
         });
@@ -848,9 +853,9 @@ impl Desk {
             .animate_bool(ui.make_id("to-send"), ready, Tuning::new(0.18, 0.87))
             .clamp(0., 1.);
         let label = if busy {
-            "DJ is choosing music"
+            tr("DJ is choosing music")
         } else {
-            "Send request"
+            tr("Send request")
         };
         let (r, h) = hit(ui, "action", button, label);
         let d = press(ui, &r);
@@ -1100,7 +1105,7 @@ fn draw_thinking(ui: &mut Ui, a: Rect, now: f64, reduce: bool) {
         }
     }
     let label = Rect::from_center_size(c + vec2(0., height + 16.), vec2(width, 22.));
-    center(ui, label, "Thinking…", 15., Weight::Semibold, ICE);
+    center(ui, label, tr("Thinking…"), 15., Weight::Semibold, ICE);
 }
 
 fn jellyfish(ui: &mut Ui, c: Vec2, size: f32, time: f32, level: f32) {

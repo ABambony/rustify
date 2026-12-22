@@ -7,13 +7,13 @@ fn canvas_retry_delay(failures: u32) -> f64 {
 }
 pub fn stream_badge(format_label: &str) -> Option<&'static str> {
     if format_label.starts_with("FLAC ") {
-        Some("Lossless")
+        Some(tr("Lossless"))
     } else if format_label.starts_with("Ogg Vorbis 320") {
-        Some("320 kbps")
+        Some(tr("320 kbps"))
     } else if format_label.starts_with("Ogg Vorbis 160") {
-        Some("160 kbps")
+        Some(tr("160 kbps"))
     } else if format_label.starts_with("Ogg Vorbis 96") {
-        Some("96 kbps")
+        Some(tr("96 kbps"))
     } else {
         None
     }
@@ -194,9 +194,9 @@ fn volume_after_wheel(v: f32, dy: f32) -> f32 {
     (v + dy / 56. * 0.05).clamp(0., 1.)
 }
 fn volume_icon(v: f32) -> (Icon, &'static str) {
-    if v == 0. { (Icon::VolumeX, "Unmute  ·  M") }
-    else if v < 0.5 { (Icon::VolumeLow, "Mute  ·  M") }
-    else { (Icon::Volume, "Mute  ·  M") }
+    if v == 0. { (Icon::VolumeX, tr("Unmute  ·  M")) }
+    else if v < 0.5 { (Icon::VolumeLow, tr("Mute  ·  M")) }
+    else { (Icon::Volume, tr("Mute  ·  M")) }
 }
 fn volume_popup_rect(screen: Rect, anchor: Rect) -> Rect {
     let w = 240.0_f32.min((screen.width() - 16.).max(0.));
@@ -212,7 +212,7 @@ fn volume_slider(ui: &mut Ui, b: Rect, v: &mut f32, locked: bool) -> bool {
             ui.add(Slider::new(v, 0.0..=1.0).scale(0.59).width(b.width())
                 .tint(WHITE).track_color(Color::white(0.18)))
         }).changed();
-        ui.ctx.access_label_since(from, "Volume");
+        ui.ctx.access_label_since(from, tr("Volume"));
         if !locked {
             let wheel = ui.scroll_wheel(ui.make_id("volume-wheel"), b, false, true);
             let next = volume_after_wheel(*v, wheel.y);
@@ -359,7 +359,11 @@ impl Desk {
         let (speaker, mute_label) = volume_icon(v);
         let compact = compact_volume(a.width());
         let anchor = sub(a, 0., 0., 34., 34.);
-        let label = if compact { "Volume controls  ·  scroll to adjust  ·  M to mute" } else { mute_label };
+        let label = if compact {
+            tr("Volume controls  ·  scroll to adjust  ·  M to mute")
+        } else {
+            mute_label
+        };
         let clicked = ui.add_enabled(!locked, |ui| {
             icon(ui, "mute", anchor, speaker, label, self.v.volume_popup_anchor.is_some())
         });
@@ -408,8 +412,9 @@ impl Desk {
         Panel::new("volume-popup", b).corner(18.).padding(12.).order(Order::Popover)
             .show(ctx, |ui| {
                 let a = ui.available();
+                let percent = ((v * 100.).round() as i32).to_string();
                 text(ui, sub(a, 0., 0., a.width(), 24.),
-                    &format!("Volume  {}%", (v * 100.).round() as i32),
+                    &tf("Volume {percent}%", &[("percent", &percent)]),
                     15., Weight::Semibold, WHITE);
                 let (speaker, label) = volume_icon(v);
                 if icon(ui, "popup-mute", sub(a, 0., 28., 34., 34.), speaker, label, false) {
@@ -501,7 +506,7 @@ impl Desk {
             } else {
                 self.cover(ui, cover, &t.art, false, Icon::Music);
             }
-            if hit(ui, "full", cover, "Now Playing").0.clicked() {
+            if hit(ui, "full", cover, tr("Now Playing")).0.clicked() {
                 self.expand_player(ui.ctx.time)
             }
             let lossless = audio.format_label.starts_with("FLAC ");
@@ -586,10 +591,9 @@ impl Desk {
                 if r.clicked() {
                     self.expand_player(ui.ctx.time)
                 }
-                self.v.right_targets.push((
-                    cover.union(title).union(ar),
-                    Menu::track(t.clone(), None),
-                ));
+                self.v
+                    .right_targets
+                    .push((cover.union(title).union(ar), Menu::track(t.clone(), None)));
                 let mut artist_targets = Vec::new();
                 let artist_hit = artist_links(
                     ui,
@@ -645,7 +649,7 @@ impl Desk {
                     "fav",
                     rect(edge - 44., a.top() + 28., 38., 38.),
                     Icon::Heart,
-                    "Like",
+                    tr("Like"),
                     self.saved(&t.uri),
                 )
             {
@@ -660,7 +664,7 @@ impl Desk {
             text(
                 ui,
                 sub(a, 92., 17., tw, 28.),
-                "Liked Songs",
+                tr("Liked Songs"),
                 16.,
                 Weight::Semibold,
                 WHITE,
@@ -668,12 +672,12 @@ impl Desk {
             text(
                 ui,
                 sub(a, 92., 45., tw, 26.),
-                "Ready to play",
+                tr("Ready to play"),
                 14.,
                 Weight::Regular,
                 MUTED,
             );
-            if hit(ui, "liked", cover, "Liked Songs").0.clicked() {
+            if hit(ui, "liked", cover, tr("Liked Songs")).0.clicked() {
                 self.go(Route::item(LIKED))
             }
         }
@@ -688,9 +692,9 @@ impl Desk {
             self.toggle()
         }
         for (dx, i, s, on) in [
-            (-110., Icon::Shuffle, "Shuffle", audio.shuffle),
-            (-57., Icon::Backward, "Previous", false),
-            (57., Icon::Forward, "Next", false),
+            (-110., Icon::Shuffle, tr("Shuffle"), audio.shuffle),
+            (-57., Icon::Backward, tr("Previous"), false),
+            (57., Icon::Forward, tr("Next"), false),
             (
                 110.,
                 if audio.repeat == RepeatMode::Track {
@@ -698,7 +702,7 @@ impl Desk {
                 } else {
                     Icon::Repeat
                 },
-                "Repeat",
+                tr("Repeat"),
                 audio.repeat != RepeatMode::Off,
             ),
         ] {
@@ -715,7 +719,7 @@ impl Desk {
                         "skip-dj",
                         rect(x + dx - 19., y + 3., 38., 38.),
                         Icon::Music,
-                        "Skip speech",
+                        tr("Skip speech"),
                         false,
                     )
                 {
@@ -744,23 +748,23 @@ impl Desk {
         for (i, s, on) in [
             (
                 Icon::TrackDetails,
-                "Track details",
+                tr("Track details"),
                 self.v.pane == Pane::Details,
             ),
             (
                 Icon::Lyrics,
-                "Lyrics",
+                tr("Lyrics"),
                 self.v.pane == Pane::Lyrics || self.v.expanded && self.v.stage.mode == 1,
             ),
-            (Icon::MusicQueue, "Queue", self.v.pane == Pane::Queue),
-            (Icon::Connect, "Connect", self.v.pane == Pane::Connect),
+            (Icon::MusicQueue, tr("Queue"), self.v.pane == Pane::Queue),
+            (Icon::Connect, tr("Connect"), self.v.pane == Pane::Connect),
             (
                 if self.v.expanded {
                     Icon::ArrowsIn
                 } else {
                     Icon::ArrowsOut
                 },
-                "Now Playing",
+                tr("Now Playing"),
                 self.v.expanded,
             ),
         ] {
@@ -807,15 +811,15 @@ impl Desk {
                     let tabs = sub(b, 0., 1., b.width() - 45., 36.);
                     ui.in_rect("queue-tabs", tabs, |ui| {
                         ui.add(
-                            Segmented::new(&mut self.v.history_tab, &["Queue", "Recents"])
+                            Segmented::new(&mut self.v.history_tab, &[tr("Queue"), tr("Recents")])
                                 .width(tabs.width()),
                         )
                     });
                 } else if matches!(pane, Pane::Connect | Pane::AudioOutput | Pane::Details) {
                     let title = match pane {
-                        Pane::Connect => "Connect",
-                        Pane::AudioOutput => "Audio output",
-                        _ => "Now Playing",
+                        Pane::Connect => tr("Connect"),
+                        Pane::AudioOutput => tr("Audio output"),
+                        _ => tr("Now Playing"),
                     };
                     text(
                         ui,
@@ -826,13 +830,13 @@ impl Desk {
                         WHITE,
                     );
                 } else {
-                    text(ui, b, "Lyrics", 23., Weight::Bold, WHITE);
+                    text(ui, b, tr("Lyrics"), 23., Weight::Bold, WHITE);
                     if icon(
                         ui,
                         "expand",
                         sub(b, b.width() - 80., 2., 36., 36.),
                         Icon::Expand,
-                        "Expand lyrics",
+                        tr("Expand lyrics"),
                         false,
                     ) {
                         self.v.pane = Pane::None;
@@ -845,7 +849,7 @@ impl Desk {
                     "close",
                     sub(b, b.width() - 36., 2., 36., 36.),
                     Icon::Close,
-                    "Close",
+                    tr("Close"),
                     false,
                 ) {
                     self.v.pane = Pane::None
@@ -870,15 +874,13 @@ impl Desk {
                     }
                     if let Some(t) = &audio.now_playing {
                         let b = row(ui, 68.);
-                        self.v
-                            .right_targets
-                            .push((b, Menu::track(t.clone(), None)));
+                        self.v.right_targets.push((b, Menu::track(t.clone(), None)));
                         surface(ui, b, 17., 0.3);
                         self.cover(ui, sub(b, 7., 7., 54., 54.), &t.art, false, Icon::Music);
                         text(
                             ui,
                             sub(b, 73., 10., b.width() - 80., 23.),
-                            "NOW PLAYING",
+                            tr("NOW PLAYING"),
                             11.,
                             Weight::Bold,
                             ACCENT,
@@ -901,11 +903,11 @@ impl Desk {
                     }
                     if audio.upcoming.is_empty() {
                         let a = row(ui, 144.);
-                        center(ui, a, "Queue is empty", 19., Weight::Semibold, WHITE);
+                        center(ui, a, tr("Queue is empty"), 19., Weight::Semibold, WHITE);
                         center(
                             ui,
                             a.translate(vec2(0., 30.)),
-                            "Add a track from its menu.",
+                            tr("Add a track from its menu."),
                             14.,
                             Weight::Regular,
                             MUTED,
@@ -925,8 +927,8 @@ impl Desk {
                                 prev = Some(kind);
                                 let b = row(ui, 30.);
                                 let label = match kind {
-                                    1 => "Next in queue",
-                                    2 => "Autoplay",
+                                    1 => tr("Next in queue"),
+                                    2 => tr("Autoplay"),
                                     _ => audio.context_label.as_str(),
                                 };
                                 text(ui, b, label, 14., Weight::Semibold, ACCENT);
@@ -936,7 +938,7 @@ impl Desk {
                                         ui,
                                         "clear",
                                         sub(b, b.width() - 75., 0., 75., 30.),
-                                        "Clear",
+                                        tr("Clear"),
                                         None,
                                         false,
                                     )
@@ -949,9 +951,7 @@ impl Desk {
                                 continue;
                             }
                             let t = &item.track;
-                            self.v
-                                .right_targets
-                                .push((b, Menu::track(t.clone(), None)));
+                            self.v.right_targets.push((b, Menu::track(t.clone(), None)));
                             let (r, h) = hit(ui, n, b, &t.title);
                             ui.painter().fill(b, 14., Color::white(h * 0.09));
                             self.cover(ui, sub(b, 4., 6., 46., 46.), &t.art, false, Icon::Music);
@@ -977,9 +977,7 @@ impl Desk {
                                 &mut artist_targets,
                             );
                             for (rect, artist) in artist_targets {
-                                self.v
-                                    .right_targets
-                                    .push((rect, Menu::artist(artist)));
+                                self.v.right_targets.push((rect, Menu::artist(artist)));
                             }
                             let mut artist_menu = false;
                             if let Some(hit) = artist_hit {
@@ -994,7 +992,7 @@ impl Desk {
                                 if self.remote_target().is_some() {
                                     ui.ctx.toast(
                                         Some(Icon::Info),
-                                        "Queue is controlled on the active device.",
+                                        tr("Queue is controlled on the active device."),
                                     );
                                 } else {
                                     self.player.play_upcoming(n)
@@ -1009,7 +1007,12 @@ impl Desk {
                     if let Some(song) = &audio.now_playing {
                         self.verse(ui, ui.available(), song, audio.position_ms, false, false)
                     } else {
-                        empty(ui, Icon::Mic, "Lyrics", "Select a song from Spotify.")
+                        empty(
+                            ui,
+                            Icon::Mic,
+                            tr("Lyrics"),
+                            tr("Select a song from Spotify."),
+                        )
                     }
                 }
             });
