@@ -464,10 +464,14 @@ async fn the_library_resizes() {
     w.save("64-library-edge");
     w.pull(60.).await;
     assert_eq!(w.desk().extra.library_width, usual + 60., "it follows the pointer");
-    w.pull(900.).await;
-    assert_eq!(w.desk().extra.library_width, 420., "and stops long before the right side");
+    w.pull(110.).await;
+    assert_eq!(w.desk().extra.library_width, 420., "and stops where names have enough room");
     w.save("65-library-widest");
-    w.pull(-600.).await;
+    w.pull(900.).await;
+    assert!(w.desk().extra.library_grid, "further out it opens to a grid");
+    assert_eq!(w.desk().v.floating[0].width(), 420., "and stops long before the right side");
+    w.save("67-library-grid-widest");
+    w.pull(-1000.).await;
     assert!(w.desk().extra.compact && w.desk().v.rail, "far to the left it folds to covers");
     w.pull(60.).await;
     assert!(w.desk().extra.compact, "a nudge is not enough to open it");
@@ -492,6 +496,62 @@ async fn the_library_resizes() {
     // Where only a rail fits, there is nothing to drag.
     let w = Walk::playing(SMALL).await;
     assert!(w.find("Library width").is_none());
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn the_library_opens_to_a_grid() {
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(list("m_rain")).await;
+    w.click("Open as a grid");
+    w.wait().await;
+    assert_eq!(w.uri(), "spotify:playlist:m_rain", "the page stays next to it");
+    w.at(Vec2::ZERO);
+    w.save("68-library-grid");
+    // A filter stays while its matches are opened one after the other.
+    w.click("Search");
+    w.text("vera");
+    w.wait().await;
+    let tile = |w: &Walk, name: &str| w.host.ctx.access_nodes().iter().find(|n| n.label == name && n.rect.left() < 600. && n.rect.height() > 150.).unwrap_or_else(|| panic!("no cover of {name:?}")).rect.center();
+    let p = tile(&w, "Long Way Down to Water");
+    w.press(p);
+    w.frames(4);
+    w.save("69-grid-opens-page");
+    w.wait().await;
+    assert_eq!(w.uri(), "spotify:album:water");
+    let p = tile(&w, "Vera Lund");
+    w.press(p);
+    w.wait().await;
+    assert_eq!((w.uri().as_str(), w.desk().v.query.as_str()), ("spotify:artist:vera", "vera"));
+    w.save("69-grid-filtered");
+    w.click("Search");
+    w.tap(Key::Escape);
+    w.wait().await;
+    // A side panel takes the room for the grid, and gives it back.
+    w.tap(Key::Char('q'));
+    w.wait().await;
+    assert!(w.find("Open as a grid").is_some());
+    w.save("69-grid-and-queue");
+    w.tap(Key::Char('q'));
+    w.wait().await;
+    // From the grid to covers and back.
+    w.click("Show covers only");
+    w.wait().await;
+    w.click("Show names");
+    w.wait().await;
+    assert!(w.desk().extra.library_grid);
+    w.click("Show names");
+    w.wait().await;
+    assert!(!w.desk().extra.library_grid && w.find("Open as a grid").is_some());
+    // The page with the same grid makes way for it.
+    w.go(Route::library()).await;
+    w.click("Open as a grid");
+    w.wait().await;
+    assert_eq!(w.uri(), "spotify:artist:vera");
+    // Without room next to the page the grid is the page.
+    let mut w = Walk::playing((1000, 700)).await;
+    w.click("Open as a grid");
+    w.wait().await;
+    assert_eq!(w.desk().route, Route::library());
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]

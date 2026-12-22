@@ -219,8 +219,11 @@ pub struct Extras {
     pub reduce: bool,
     /// The library shows covers only.
     pub compact: bool,
-    /// Width the listener gave the library. 0 is the usual one.
+    /// The library shows a grid, as long as the window has room for it.
+    pub library_grid: bool,
+    /// Widths the listener gave the library with names and as a grid. 0 is the usual one.
     pub library_width: f32,
+    pub library_grid_width: f32,
     pub eco: bool,
     pub fps_limit: FpsLimit,
     pub close_behavior: CloseBehavior,
@@ -352,6 +355,8 @@ pub struct View {
     pub found: [Option<library::Found>; 2],
     /// The library shows covers only.
     pub rail: bool,
+    /// There is room for the library as a grid next to the page.
+    pub grid_fits: bool,
     /// Where the edge of the library was drawn, and how far it is dragged, past limits too.
     pub library_edge: Rect,
     pub library_pull: f32,

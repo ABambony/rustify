@@ -137,8 +137,8 @@ impl Desk {
         self.extra.compact = compact;
         self.save()
     }
-    /// The library column: search, places, and everything saved.
-    pub fn shelf(&mut self, ui: &mut Ui) {
+    /// The library column: search, places, and everything saved, by name or as a grid of covers.
+    pub fn shelf(&mut self, ui: &mut Ui, grid: bool) {
         let a = ui.available();
         let w = a.width() - 32.;
         self.history_buttons(ui, sub(a, 8., 12., 68., 36.));
@@ -165,14 +165,25 @@ impl Desk {
         if icon(ui, "fold", sub(b, name + 4., 0., 28., 28.), Icon::ChevronLeft, "Show covers only", false) {
             self.fold_library(true)
         }
-        if icon(ui, "grid", sub(b, w - 64., 0., 28., 28.), Icon::Grid, "Open as a grid", self.route == Route::library()) {
-            self.visit(Route::library())
+        let page = self.route == Route::library();
+        if icon(ui, "grid", sub(b, w - 64., 0., 28., 28.), Icon::Grid, if grid { "Show names" } else { "Open as a grid" }, grid || page) {
+            if !self.v.grid_fits {
+                // The grid takes the place of the page then.
+                self.visit(Route::library())
+            } else {
+                self.extra.library_grid = !grid;
+                self.save();
+                // One grid is enough.
+                if page && !grid {
+                    self.history_back()
+                }
+            }
         }
         if icon(ui, "create", sub(b, w - 28., 0., 28., 28.), Icon::Plus, "Create playlist or folder", false) {
             self.popup(ui.ctx, Menu::Create)
         }
         let kinds = self.kinds(ui, sub(a, 16., 208., w, 28.));
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 216. + kinds), max: a.max }, false)
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 216. + kinds), max: a.max }, false, grid)
     }
     /// Filters for the kinds the library has, in as many lines as they need. Returns their height.
     fn kinds(&mut self, ui: &mut Ui, a: Rect) -> f32 {
@@ -193,7 +204,7 @@ impl Desk {
         }
         28. + 32. * at.last().map_or(0, |p| p.1) as f32
     }
-    fn items(&mut self, ui: &mut Ui, a: Rect, rail: bool) {
+    fn items(&mut self, ui: &mut Ui, a: Rect, rail: bool, grid: bool) {
         let route = Route::library();
         let line = sub(a, 16., 4., a.width() - 32., 36.);
         let Some(items) = self.found(rail) else {
@@ -225,7 +236,14 @@ impl Desk {
             let now = if rail { Id::new("all") } else { Id::new((self.v.kind, &self.v.query)) };
             if ui.ctx.try_get::<Id>(key) != Some(now) {
                 ui.ctx.set(key, now);
-                set_scroll_offset(ui, "items", Vec2::ZERO);
+                set_scroll_offset(ui, if grid { "covers" } else { "items" }, Vec2::ZERO);
+            }
+            if grid {
+                // The filter stays, so several matches can be opened in a row.
+                let q = self.v.query.clone();
+                ScrollArea::new().id("covers").content_width(a.width() - 32.).fade(8., 24.).insets(6., 16.).show(ui, |ui| self.covers(ui, &items));
+                self.v.query = q;
+                return;
             }
             ScrollArea::new().id("items").fade(8., 24.).insets(0., 12.).show_rows(ui, h, items.len(), |ui, range| {
                 for n in range {
@@ -356,7 +374,7 @@ impl Desk {
                 beside(ui, id, b, "Show names")
             }
         }
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 236.), max: vec2(a.right(), a.top() + low - 4.) }, true)
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 236.), max: vec2(a.right(), a.top() + low - 4.) }, true, false)
     }
     /// The library as covers, for people who search by eye. It follows the filters of the column.
     pub fn library_page(&mut self, ui: &mut Ui, route: &Route, l: &LibraryV3) {
@@ -381,6 +399,9 @@ impl Desk {
             state(ui, if root { Icon::Library } else { Icon::Folder }, title, hint, None);
             return;
         }
+        self.covers(ui, items)
+    }
+    fn covers(&mut self, ui: &mut Ui, items: &[LibraryItem]) {
         let w = ui.available_width();
         let cols = ((w + 18.) / (self.look.card + 18.)).round().max(2.) as usize;
         let z = (w + 18.) / cols as f32 - 18.;
