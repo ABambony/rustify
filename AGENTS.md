@@ -35,7 +35,7 @@ A new page needs a `Route` and a `Page` variant (`model.rs`), a load in `worker.
 
 ### Checking UI changes
 
-- `scripts/ui-lab.sh walk` drives the app without a window on made-up data and saves a PNG of every step to `target/ui-lab/shots`. All walks take about 5 minutes, `scripts/ui-lab.sh walk every_page` about 1. Several at once are not faster. Look at the PNGs: the asserts cover behavior, not looks.
+- `scripts/ui-lab.sh walk` drives the app without a window on made-up data and saves a PNG of every step to `target/ui-lab/shots`. All walks take about 9 minutes, `scripts/ui-lab.sh walk every_page` about 1. Several at once are not faster. Look at the PNGs: the asserts cover behavior, not looks.
 - `scripts/ui-lab.sh run` opens a window on the same data. Paste `spotify:album:offline`, `spotify:album:endless`, `spotify:playlist:empty`, `spotify:album:broken` or `spotify:playlist:huge` into the search to see a failing, endless, empty, malformed or very long page.
 - Ctrl+Shift+T opens the tuner in both. "Copy values" gives JSON that `RUSTIFY_TUNE` takes back; final numbers belong in `Look::default`.
 - Walks find widgets by accessible name, so renaming a control can break one. Extend a walk when you add a control that has more than one state.
