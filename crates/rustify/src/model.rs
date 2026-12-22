@@ -1,4 +1,5 @@
 use super::*;
+pub use rustify_core::spclient::AudioQuality;
 
 pub const LIKED: &str = COLLECTION_TRACKS_URI;
 pub const LOCAL: &str = "rustify:files";
@@ -221,6 +222,7 @@ pub struct Extras {
     pub close_behavior: CloseBehavior,
     pub plain: bool,
     pub output: Option<String>,
+    pub audio_quality: AudioQuality,
     pub no_keys: bool,
     pub no_connect: bool,
     pub skip_dj_speech: bool,
@@ -570,6 +572,7 @@ mod tests {
         let extras: Extras = serde_json::from_str("{}").unwrap();
         assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
         assert_eq!(extras.close_behavior, CloseBehavior::MinimizeToTray);
+        assert_eq!(extras.audio_quality, AudioQuality::Auto);
         assert_eq!(
             FpsLimit::Fps60.interval(),
             Some(std::time::Duration::from_micros(16_666))

@@ -45,9 +45,11 @@ impl AudioCache {
 
     fn key(uri: &str) -> String {
         let raw = uri.strip_prefix("spotify:track:").unwrap_or(uri);
-        raw.chars()
+        let clean: String = raw
+            .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect()
+            .collect();
+        format!("{clean}.{}", crate::spclient::audio_quality().cache_tag())
     }
 
     fn data_path(&self, uri: &str) -> PathBuf {

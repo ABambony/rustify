@@ -132,6 +132,7 @@ impl Desk {
             extra.search_history_v2 = true;
         }
         extra.validate_eq();
+        rustify_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
         let account = s.username().unwrap_or_default();
         let (tx, rx) = mpsc::channel();

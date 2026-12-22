@@ -639,6 +639,21 @@ impl Desk {
             self.v.pane = Pane::AudioOutput;
             self.jobs.outputs()
         }
+        let b = self.setting(ui, "Streaming quality");
+        let mut quality = self.extra.audio_quality.index();
+        let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| q.label()).collect();
+        let picked = ui.in_rect("streaming-quality", b, |ui| {
+            ComboBox::new(&mut quality, &labels)
+                .width(b.width())
+                .max_height(220.)
+                .show(ui)
+        });
+        if picked {
+            self.extra.audio_quality = AudioQuality::from_index(quality);
+            rustify_core::spclient::set_audio_quality(self.extra.audio_quality);
+            self.save();
+        }
+        para(ui, "Auto picks the best quality available. Lossless requires Spotify Premium.");
         self.equalizer(ui);
         let enabled = ui.enabled;
         if self.audio.context_uri == rustify_core::dj::URI {

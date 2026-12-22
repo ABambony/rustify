@@ -9,12 +9,106 @@ use serde_json::Value;
 use rustify_proto::endpoints::*;
 use rustify_proto::{DESKTOP_VERSION, USER_AGENT as DESKTOP_USER_AGENT};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const PLAYPLAY_APP_VERSION: &str = "130800620";
 const PLAYPLAY_USER_AGENT: &str = "Spotify/130800620 Linux/0 (PC desktop)";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[repr(u8)]
+pub enum AudioQuality {
+    #[default]
+    Auto = 0,
+    Lossless = 1,
+    High = 2,
+    Normal = 3,
+    Low = 4,
+}
+
+impl AudioQuality {
+    pub const ALL: [Self; 5] = [Self::Auto, Self::Lossless, Self::High, Self::Normal, Self::Low];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn from_index(i: usize) -> Self {
+        Self::ALL.get(i).copied().unwrap_or(Self::Auto)
+    }
+
+    pub fn cache_tag(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Lossless => "lossless",
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::Low => "low",
+        }
+    }
+
+    /// Audio file format ranks: 22 = FLAC 24-bit, 16 = FLAC, 2 = Ogg 320,
+    /// 1 = Ogg 160, 0 = Ogg 96.
+    pub fn rank(self, format: u32) -> Option<u8> {
+        match self {
+            Self::Auto => match format {
+                22 => Some(0),
+                16 => Some(1),
+                2 => Some(2),
+                1 => Some(3),
+                0 => Some(4),
+                _ => None,
+            },
+            Self::Lossless => match format {
+                22 => Some(0),
+                16 => Some(1),
+                _ => None,
+            },
+            Self::High => match format {
+                2 => Some(0),
+                1 => Some(1),
+                0 => Some(2),
+                _ => None,
+            },
+            Self::Normal => match format {
+                1 => Some(0),
+                0 => Some(1),
+                _ => None,
+            },
+            Self::Low => (format == 0).then_some(0),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Lossless => "Lossless",
+            Self::High => "High ? 320 kbps",
+            Self::Normal => "Normal ? 160 kbps",
+            Self::Low => "Low ? 96 kbps",
+        }
+    }
+}
+
+static AUDIO_QUALITY: AtomicU8 = AtomicU8::new(AudioQuality::Auto as u8);
+
+pub fn audio_quality() -> AudioQuality {
+    AudioQuality::from_index(AUDIO_QUALITY.load(Ordering::Relaxed) as usize)
+}
+
+pub fn set_audio_quality(quality: AudioQuality) {
+    let previous = AUDIO_QUALITY.swap(quality as u8, Ordering::Relaxed);
+    if previous != quality as u8 {
+        if let Ok(mut hint) = shared_format_hint().lock() {
+            *hint = None;
+        }
+        if let Ok(mut cache) = shared_memory_cache().lock() {
+            cache.clear();
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AudioFileEntry {
@@ -76,6 +170,19 @@ fn shared_memory_cache() -> &'static Mutex<VecDeque<MemoryAudio>> {
 fn shared_playplay() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn map_quality_error(quality: AudioQuality, err: SpotifyError) -> SpotifyError {
+    if quality == AudioQuality::Lossless
+        && matches!(&err, SpotifyError::Status { status: 403, .. })
+    {
+        SpotifyError::Status {
+            status: 200,
+            body: "Lossless isn't available for this account or track. Choose Auto or another streaming quality.".into(),
+        }
+    } else {
+        err
+    }
 }
 
 impl SpClient {
@@ -546,22 +653,21 @@ impl SpClient {
         }
         crate::playplay::preload();
         let files = self.audio_files_for_track(track_uri).await?;
+        let quality = audio_quality();
         let mut candidates: Vec<&AudioFileEntry> = files
             .iter()
-            .filter(|f| matches!(f.format, 0 | 1 | 2 | 16 | 22))
+            .filter(|f| quality.rank(f.format).is_some())
             .collect();
-        candidates.sort_by_key(|f| match f.format {
-            22 => 0, // FLAC 24-bit
-            16 => 1, // FLAC
-            2 => 2,  // Ogg 320
-            1 => 3,  // Ogg 160
-            0 => 4,  // Ogg 96
-            _ => 99,
-        });
+        candidates.sort_by_key(|f| quality.rank(f.format).unwrap_or(99));
         if candidates.is_empty() {
+            let body = if quality == AudioQuality::Lossless {
+                "Lossless isn't available for this track. Choose Auto or another streaming quality."
+            } else {
+                "no supported audio format for the selected streaming quality"
+            };
             return Err(SpotifyError::Status {
                 status: 200,
-                body: "no supported Ogg audio format".into(),
+                body: body.into(),
             });
         }
         // Remember the last playable format (free accounts only license 160/96).
@@ -606,7 +712,7 @@ impl SpClient {
                             // Do not re-request this known-denied format in the loop.
                             candidates.remove(0);
                             if candidates.is_empty() {
-                                return Err(e);
+                                return Err(map_quality_error(quality, e));
                             }
                         }
                         _ => {}
@@ -659,7 +765,7 @@ impl SpClient {
                     self.invalidate_client_token();
                     continue;
                 }
-                return Err(err);
+                return Err(map_quality_error(quality, err));
             });
         }
         let (chosen, license, predownloaded) = selected.expect("audio candidate selected");
@@ -803,5 +909,20 @@ mod tests {
     fn rejects_empty_autoplay_context() {
         let raw = br#"{"uri": "spotify:station:track:x", "pages": [{"tracks": []}]}"#;
         assert!(parse_autoplay_context(raw).is_err());
+    }
+
+    #[test]
+    fn quality_format_ranks() {
+        assert_eq!(AudioQuality::Auto.rank(22), Some(0));
+        assert_eq!(AudioQuality::Auto.rank(0), Some(4));
+        assert_eq!(AudioQuality::Lossless.rank(16), Some(1));
+        assert_eq!(AudioQuality::Lossless.rank(2), None);
+        assert_eq!(AudioQuality::High.rank(2), Some(0));
+        assert_eq!(AudioQuality::High.rank(16), None);
+        assert_eq!(AudioQuality::Normal.rank(0), Some(1));
+        assert_eq!(AudioQuality::Low.rank(0), Some(0));
+        assert_eq!(AudioQuality::Low.rank(1), None);
+        assert_eq!(AudioQuality::from_index(2), AudioQuality::High);
+        assert_eq!(AudioQuality::High.cache_tag(), "high");
     }
 }
