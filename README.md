@@ -62,7 +62,7 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
       <img src="docs/downloads/windows.svg" width="60" alt=""><br>
       <strong>Windows</strong><br>
       <sub>x64 · Setup</sub><br><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/Rustify-0.1.6-windows-x86_64-Setup.exe"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for Windows"></a>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/Rustify-0.1.7-windows-x86_64-Setup.exe"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for Windows"></a>
       <br><br>
       <a href="#windows-installation">How to install</a>
     </td>
@@ -71,7 +71,7 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
       <img src="docs/downloads/macos.svg" width="60" alt=""><br>
       <strong>macOS</strong><br>
       <sub>Apple silicon &amp; Intel · 12+</sub><br><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/Rustify-0.1.6-macos-universal.dmg"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for macOS (DMG)"></a>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/Rustify-0.1.7-macos-universal.dmg"><img src="docs/downloads/download.svg" width="154" alt="Download Rustify for macOS (DMG)"></a>
       <br><br>
       <a href="MACOS.md#running-on-a-mac">First launch</a>
     </td>
@@ -80,20 +80,20 @@ Rustify is not affiliated with Spotify AB. Playback, login, catalog, caching, an
       <img src="docs/downloads/linux.svg" width="60" alt=""><br>
       <strong>Linux</strong><br>
       <sub>x86_64 · glibc 2.39+</sub><br><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/rustify_0.1.6_amd64.deb"><b>Ubuntu / Debian</b> · DEB</a><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/rustify-0.1.6-1.x86_64.rpm"><b>Fedora</b> · RPM</a><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/rustify-0.1.6-1-x86_64.pkg.tar.zst"><b>Arch / Manjaro</b> · PKG</a><br>
-      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/Rustify-0.1.6-x86_64.AppImage"><b>Other distros</b> · AppImage</a>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/rustify_0.1.7_amd64.deb"><b>Ubuntu / Debian</b> · DEB</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/rustify-0.1.7-1.x86_64.rpm"><b>Fedora</b> · RPM</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/rustify-0.1.7-1-x86_64.pkg.tar.zst"><b>Arch / Manjaro</b> · PKG</a><br>
+      <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/Rustify-0.1.7-x86_64.AppImage"><b>Other distros</b> · AppImage</a>
     </td>
   </tr>
 </table>
 
 <p align="center">
-  <a href="https://github.com/Davidonchik/rustify/releases/tag/v0.1.6">Rustify 0.1.6</a>
-  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/Rustify-0.1.6-windows-x86_64.exe">Windows portable</a>
-  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/Rustify-0.1.6-macos-universal.zip">macOS ZIP</a>
-  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/rustify-0.1.6-linux-x86_64.tar.gz">Linux tar.gz</a>
-  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.6/SHA256SUMS.txt">SHA-256 checksums</a>
+  <a href="https://github.com/Davidonchik/rustify/releases/tag/v0.1.7">Rustify 0.1.7</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/Rustify-0.1.7-windows-x86_64.exe">Windows portable</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/Rustify-0.1.7-macos-universal.zip">macOS ZIP</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/rustify-0.1.7-linux-x86_64.tar.gz">Linux tar.gz</a>
+  &nbsp;·&nbsp; <a href="https://github.com/Davidonchik/rustify/releases/download/v0.1.7/SHA256SUMS.txt">SHA-256 checksums</a>
 </p>
 
 <details>
@@ -104,28 +104,28 @@ Choose one block. The packages add Rustify to your application menu. AppImage ru
 **Ubuntu 24.04+ / Debian 13+**
 
 ```sh
-curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.6/rustify_0.1.6_amd64.deb &&
-sudo apt install ./rustify_0.1.6_amd64.deb
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.7/rustify_0.1.7_amd64.deb &&
+sudo apt install ./rustify_0.1.7_amd64.deb
 ```
 
 **Fedora**
 
 ```sh
-curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.6/rustify-0.1.6-1.x86_64.rpm &&
-sudo dnf install ./rustify-0.1.6-1.x86_64.rpm
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.7/rustify-0.1.7-1.x86_64.rpm &&
+sudo dnf install ./rustify-0.1.7-1.x86_64.rpm
 ```
 
 **Arch Linux / Manjaro**
 
 ```sh
-curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.6/rustify-0.1.6-1-x86_64.pkg.tar.zst &&
-sudo pacman -U ./rustify-0.1.6-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/Davidonchik/rustify/releases/download/v0.1.7/rustify-0.1.7-1-x86_64.pkg.tar.zst &&
+sudo pacman -U ./rustify-0.1.7-1-x86_64.pkg.tar.zst
 ```
 
 **AppImage** · No root access required
 
 ```sh
-curl -fLo Rustify.AppImage https://github.com/Davidonchik/rustify/releases/download/v0.1.6/Rustify-0.1.6-x86_64.AppImage &&
+curl -fLo Rustify.AppImage https://github.com/Davidonchik/rustify/releases/download/v0.1.7/Rustify-0.1.7-x86_64.AppImage &&
 chmod +x Rustify.AppImage &&
 ./Rustify.AppImage
 ```
