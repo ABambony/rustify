@@ -1226,6 +1226,9 @@ fn named_color(name: &str) -> Option<Color> {
 mod tests {
     use super::*;
 
+    /// Serializes tests that read or write the process-wide active theme.
+    static ACTIVE_THEME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn approx(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.02
     }
@@ -1307,6 +1310,9 @@ mod tests {
 
     #[test]
     fn missing_file_is_lazy_until_opened() {
+        let _active = ACTIVE_THEME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "rustify-css-lazy-{}",
             std::time::SystemTime::now()
@@ -1332,6 +1338,9 @@ mod tests {
 
     #[test]
     fn hot_reloads_on_file_change() {
+        let _active = ACTIVE_THEME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "rustify-css-test-{}",
             std::time::SystemTime::now()
