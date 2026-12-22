@@ -1087,10 +1087,7 @@ impl Desk {
         if let Some(k) = kind {
             if !own {
                 let saved = self.saved(u);
-                let follow = matches!(
-                    k,
-                    LibraryKind::Artist | LibraryKind::Show | LibraryKind::Playlist
-                );
+                let follow = matches!(k, LibraryKind::Artist | LibraryKind::Show);
                 let label = match (follow, saved) {
                     (true, true) => tr("Following"),
                     (true, false) => tr("Follow"),
