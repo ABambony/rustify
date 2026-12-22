@@ -32,12 +32,12 @@ pub fn shutdown() {
 }
 
 #[cfg(windows)]
-pub fn init(window: &rust_glass::winit::window::Window) {
+pub fn init(window: std::sync::Arc<rust_glass::winit::window::Window>) {
     imp::init(window);
 }
 
 #[cfg(not(windows))]
-pub fn init(_window: &rust_glass::winit::window::Window) {
+pub fn init(_window: std::sync::Arc<rust_glass::winit::window::Window>) {
     imp::init();
 }
 
@@ -65,9 +65,10 @@ mod imp {
     use super::Command;
     use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use rust_glass::winit::window::Window;
+    use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
     use windows::{
         core::PCWSTR,
         Win32::{
@@ -79,10 +80,10 @@ mod imp {
                     NOTIFYICONDATAW,
                 },
                 WindowsAndMessaging::{
-                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IsIconic,
+                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos,
                     LoadIconW, PostMessageW, RegisterWindowMessageW,
-                    SendMessageW, SetForegroundWindow, ShowWindow, TrackPopupMenu, HICON,
-                    ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, SW_RESTORE, SW_SHOW,
+                    SendMessageW, SetForegroundWindow, TrackPopupMenu, HICON,
+                    ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
                     TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_GETICON,
                     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
                 },
@@ -103,6 +104,9 @@ mod imp {
     static PLAYING: AtomicBool = AtomicBool::new(false);
     static TIP: Mutex<String> = Mutex::new(String::new());
     static QUEUE: Mutex<VecDeque<Command>> = Mutex::new(VecDeque::new());
+    thread_local! {
+        static WINDOW: RefCell<Option<Arc<Window>>> = const { RefCell::new(None) };
+    }
 
     fn hwnd(raw: isize) -> HWND {
         HWND(raw as *mut std::ffi::c_void)
@@ -136,15 +140,13 @@ mod imp {
         unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() }
     }
 
-    fn show_window(raw: isize) {
-        let w = hwnd(raw);
-        unsafe {
-            if IsIconic(w).as_bool() {
-                let _ = ShowWindow(w, SW_RESTORE);
-            } else {
-                let _ = ShowWindow(w, SW_SHOW);
-            }
-            let _ = SetForegroundWindow(w);
+    fn show_window(_raw: isize) {
+        let window = WINDOW.with(|slot| slot.borrow().clone());
+        if let Some(window) = window {
+            window.set_visible(true);
+            window.set_minimized(false);
+            window.focus_window();
+            window.request_redraw();
         }
     }
 
@@ -254,7 +256,7 @@ mod imp {
         DefSubclassProc(window, msg, wp, lp)
     }
 
-    pub fn init(window: &Window) {
+    pub fn init(window: Arc<Window>) {
         if ACTIVE.load(Ordering::Relaxed) {
             return;
         }
@@ -264,11 +266,11 @@ mod imp {
         let RawWindowHandle::Win32(raw) = handle.as_raw() else {
             return;
         };
-        let window = HWND(raw.hwnd.get() as _);
+        let hwnd = HWND(raw.hwnd.get() as _);
         let mut icon = HICON(
             unsafe {
                 SendMessageW(
-                    window,
+                    hwnd,
                     WM_GETICON,
                     Some(WPARAM(ICON_SMALL as usize)),
                     Some(LPARAM(0)),
@@ -279,13 +281,14 @@ mod imp {
         if icon.0.is_null() {
             icon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or(HICON::default()) };
         }
-        HWND_RAW.store(window.0 as isize, Ordering::Relaxed);
+        HWND_RAW.store(hwnd.0 as isize, Ordering::Relaxed);
         HICON_RAW.store(icon.0 as isize, Ordering::Relaxed);
         let created = wide("TaskbarCreated");
         let message = unsafe { RegisterWindowMessageW(PCWSTR(created.as_ptr())) };
         TASKBAR_CREATED.store(message, Ordering::Relaxed);
         if add_icon() {
-            let _ = unsafe { SetWindowSubclass(window, Some(tray_proc), SUBCLASS_ID, 0) };
+            let _ = unsafe { SetWindowSubclass(hwnd, Some(tray_proc), SUBCLASS_ID, 0) };
+            WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
             ACTIVE.store(true, Ordering::Relaxed);
         }
     }

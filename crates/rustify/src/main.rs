@@ -293,7 +293,7 @@ impl App for Rustify {
     }
     fn host_window(&mut self, w: Arc<Window>) {
         chrome::native_frame(&w, true);
-        tray::init(&w);
+        tray::init(w.clone());
         self.window = Some(w)
     }
 
