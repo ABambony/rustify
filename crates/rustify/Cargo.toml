@@ -9,6 +9,10 @@ build = "build.rs"
 name = "Rustify"
 path = "src/main.rs"
 
+[features]
+# Dev only, never in a release: offline fixtures, scripted walks and the runtime tuner.
+lab = []
+
 [dependencies]
 rust-glass = { path = "../../vendor/rust-glass" }
 rustify-core = { path = "../rustify-core" }
