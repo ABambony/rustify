@@ -841,7 +841,7 @@ impl Desk {
             let opacity = ui.opacity;
             ui.opacity *= pill;
             surface(ui, b, 16., 0.8);
-            ui.painter().fill(b, 16., ACCENT.fade(0.11));
+            ui.painter().fill(b, 16., accent_color().fade(0.11));
             ui.opacity = opacity;
         }
         for (i, (ic, label, route, on)) in links.into_iter().enumerate() {
@@ -867,7 +867,7 @@ impl Desk {
             let opacity = ui.opacity;
             ui.opacity *= settings_pill;
             surface(ui, b, 16., 0.8);
-            ui.painter().fill(b, 16., ACCENT.fade(0.11));
+            ui.painter().fill(b, 16., accent_color().fade(0.11));
             ui.opacity = opacity;
         }
         if nav(ui, b, "Settings", Icon::Gear, settings_on, narrow) {
@@ -886,7 +886,7 @@ impl Desk {
                 "SAVED",
                 11.5,
                 Weight::Bold,
-                FAINT,
+                faint_color(),
             )
         }
         if icon(
@@ -931,7 +931,7 @@ impl Desk {
                             );
                             let cover = sub(b, 6., 6., 34., 34.);
                             if item.kind == LibraryKind::Folder {
-                                ui.painter().icon(cover.center(), 24., Icon::Folder, ACCENT)
+                                ui.painter().icon(cover.center(), 24., Icon::Folder, accent_color())
                             } else {
                                 self.cover(
                                     ui,
@@ -948,7 +948,7 @@ impl Desk {
                                     &item.name,
                                     14.,
                                     Weight::Medium,
-                                    MUTED.lerp(WHITE, on),
+                                    muted_color().lerp(text_color(), on),
                                 )
                             }
                             if r.clicked() {
@@ -983,10 +983,17 @@ fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bo
         .animate_bool(r.id.with("on"), on, Tuning::SMOOTH)
         .clamp(0., 1.);
     let d = press(ui, &r);
-    let base = MUTED.lerp(WHITE, h);
-    let c = base.lerp(WHITE, on);
+    let txt = text_color();
+    let mut_c = muted_color();
+    let acc = accent_color();
+    let base = mut_c.lerp(txt, h);
+    let c = base.lerp(txt, on);
+    let hov_bg = css::active()
+        .button_hover_bg
+        .map(|bg| bg.fade(h * 0.6))
+        .unwrap_or_else(|| Color::white(h * 0.08));
     let mut p = ui.painter();
-    p.fill(b.shrink(d * 2.), 15., Color::white(h * 0.08));
+    p.fill(b.shrink(d * 2.), 15., hov_bg);
     p.icon(
         vec2(b.left() + 23., b.center().y),
         21. - d * 2.,
@@ -994,7 +1001,7 @@ fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bo
         if i == Icon::Heart {
             PINK
         } else {
-            base.lerp(ACCENT, on)
+            base.lerp(acc, on)
         },
     );
     if narrow {

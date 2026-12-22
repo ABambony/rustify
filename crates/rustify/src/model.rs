@@ -225,6 +225,7 @@ pub struct Extras {
     pub audio_quality: AudioQuality,
     pub no_keys: bool,
     pub no_connect: bool,
+    pub no_css: bool,
     pub skip_dj_speech: bool,
     #[serde(default)]
     pub dj_access: Option<bool>,
@@ -573,6 +574,7 @@ mod tests {
         assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
         assert_eq!(extras.close_behavior, CloseBehavior::MinimizeToTray);
         assert_eq!(extras.audio_quality, AudioQuality::Auto);
+        assert!(!extras.no_css);
         assert_eq!(
             FpsLimit::Fps60.interval(),
             Some(std::time::Duration::from_micros(16_666))

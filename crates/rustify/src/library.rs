@@ -757,6 +757,19 @@ impl Desk {
         if self.setting_switch(ui, "Compact sidebar", self.extra.compact) {
             self.extra.compact ^= true
         }
+        if self.setting_switch(ui, "Custom CSS (hot-reload)", !self.extra.no_css) {
+            self.extra.no_css ^= true;
+            self.save();
+        }
+        if !self.extra.no_css {
+            let css_path = css::default_css_path();
+            para(ui, &format!("CSS file: {}", css_path.display()));
+            ui.horizontal(|ui| {
+                if action(ui, "Open custom.css", Icon::Folder, false) {
+                    css::open_file(&css_path);
+                }
+            });
+        }
         heading(ui, "Lyrics");
         let b = self.setting(ui, "Text size");
         ui.in_rect("text-size", b, |ui| {
@@ -898,14 +911,20 @@ impl Desk {
         let a = row(ui, 48.);
         let w = a.width();
         let size = (w * 0.47).min(266.);
-        ui.painter().fill(a, 13., Color::white(0.044));
+        let theme = css::active();
+        let op = theme.surface_opacity.unwrap_or(1.0);
+        let fill = theme
+            .surface_bg
+            .map(|c| c.fade(0.45 * op))
+            .unwrap_or_else(|| Color::white(0.044 * op));
+        ui.painter().fill(a, 13., fill);
         text(
             ui,
             sub(a, 15., 0., w - size - 35., 48.),
             label,
             15.,
             Weight::Medium,
-            WHITE,
+            text_color(),
         );
         sub(a, w - size - 14., 7., size, 34.)
     }

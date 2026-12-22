@@ -3,6 +3,7 @@ mod artist_modal;
 mod chrome;
 mod connect;
 mod credits;
+mod css;
 mod dj;
 mod equalizer;
 mod instance;
@@ -70,6 +71,7 @@ struct Rustify {
     desk: Option<Desk>,
     glow: Option<ImageId>,
     login_since: Option<f64>,
+    css: css::CssWatcher,
 }
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
@@ -348,6 +350,7 @@ impl App for Rustify {
         chrome::native_frame(&w, true);
         tray::init(w.clone());
         tray::set_visible(true);
+        self.css.set_window(w.clone());
         self.window = Some(w)
     }
 
@@ -360,6 +363,8 @@ impl App for Rustify {
         ctx.theme.thick.blur = 32.;
         ctx.theme.regular.blur = 24.;
         ctx.quality = Quality::Reduced;
+        self.css.poll();
+        css::apply_to_context(ctx, ACCENT);
         self.glow = Some(glow(ctx));
         if !signed_out().exists() {
             self.connect(false)
@@ -387,6 +392,10 @@ impl App for Rustify {
                 e => self.auth = e,
             }
         }
+        self.css
+            .set_enabled(self.desk.as_ref().is_none_or(|d| !d.extra.no_css));
+        self.css.poll();
+        css::apply_to_context(ctx, ACCENT);
         if let Some(d) = self.desk.as_mut() {
             d.tick(ctx);
             d.shell(ctx, self.glow.unwrap());
@@ -458,6 +467,7 @@ fn run_app() -> Result<(), String> {
         desk: None,
         glow: None,
         login_since: None,
+        css: css::CssWatcher::new(css::default_css_path()),
     };
     let result = run(
         Options {
