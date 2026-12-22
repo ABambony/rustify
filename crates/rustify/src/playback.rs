@@ -739,11 +739,15 @@ impl Desk {
                         }
                     }
                     if audio.upcoming.is_empty() {
-                        empty(
+                        let a = row(ui, 144.);
+                        center(ui, a, "Queue is empty", 19., Weight::Semibold, WHITE);
+                        center(
                             ui,
-                            Icon::Queue,
-                            "Queue is empty",
+                            a.translate(vec2(0., 30.)),
                             "Add a track from its menu.",
+                            14.,
+                            Weight::Regular,
+                            MUTED,
                         );
                         return;
                     }

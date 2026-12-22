@@ -311,6 +311,7 @@ pub struct View {
     pub scanning: bool,
     pub rescan: bool,
     pub error_serial: u64,
+    pub empty_next_serial: u64,
     pub finished: u64,
     pub saved_at: f64,
     pub snapshot_ready: bool,

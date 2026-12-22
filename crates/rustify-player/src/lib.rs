@@ -61,6 +61,8 @@ pub struct PlayerState {
     pub duration_ms: u64,
     pub volume: f32,
     pub finished_serial: u64,
+    /// Manual Next reached the end without a playable continuation.
+    pub empty_next_serial: u64,
     pub error_serial: u64,
     pub error: Option<String>,
     pub format_label: String,
@@ -87,6 +89,7 @@ impl Default for PlayerState {
             duration_ms: 0,
             volume: 0.8,
             finished_serial: 0,
+            empty_next_serial: 0,
             error_serial: 0,
             error: None,
             format_label: String::new(),
@@ -987,9 +990,15 @@ impl Engine {
         }
     }
 
+    fn empty_next(&mut self) {
+        self.state.empty_next_serial = self.state.empty_next_serial.wrapping_add(1);
+        self.publish();
+    }
+
     /// Manual Next at the end of a context: fetch/attach autoplay and start it.
     fn next_from_autoplay(&mut self) -> bool {
         if !self.can_autoplay() || self.autoplay_seed().is_none() {
+            self.empty_next();
             return false;
         }
         self.state.playing = false;
@@ -1020,7 +1029,7 @@ impl Engine {
         }
         self.state.audio_loading = false;
         self.state.format_label.clear();
-        self.publish();
+        self.empty_next();
         true
     }
 
@@ -1423,6 +1432,8 @@ impl Engine {
                         self.auto_skips = 0;
                         self.pending_auto = false;
                         interrupted = true;
+                    } else {
+                        self.empty_next();
                     }
                 }
                 PlayerCommand::Previous => {

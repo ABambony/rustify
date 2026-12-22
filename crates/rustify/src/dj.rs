@@ -44,6 +44,8 @@ pub struct PanelState {
     job: Option<Job>,
     applying: Option<(u64, Option<usize>)>,
     next: Option<dj::Cursor>,
+    refill_for: Option<(u64, String)>,
+    advance_from: Option<(String, usize)>,
     skip_pending: bool,
     segment: Option<usize>,
     prompt: String,
@@ -67,6 +69,8 @@ impl Default for PanelState {
             job: None,
             applying: None,
             next: None,
+            refill_for: None,
+            advance_from: None,
             skip_pending: false,
             segment: None,
             prompt: String::new(),
@@ -97,6 +101,8 @@ impl PanelState {
         self.job = None;
         self.applying = None;
         self.next = None;
+        self.refill_for = None;
+        self.advance_from = None;
         self.skip_pending = false;
         self.segment = None;
     }
@@ -147,9 +153,6 @@ mod tests {
 impl Desk {
     fn dj_load(&mut self, ctx: &mut Context, more: bool, prompt: Option<String>) {
         let cursor = if more { self.dj.next.clone() } else { None };
-        if more && cursor.is_none() {
-            return;
-        }
         if !more {
             if prompt
                 .as_ref()
@@ -170,6 +173,7 @@ impl Desk {
             self.v.pending_play = None;
             self.v.restore = None;
             self.dj.skip_pending = false;
+            self.dj.advance_from = None;
         }
         let api = self.jobs.api.clone();
         let market = self.v.market.clone();
@@ -201,7 +205,27 @@ impl Desk {
     }
 
     pub fn dj_tick(&mut self, ctx: &mut Context) {
-        let active = self.audio.context_uri == URI;
+        let active = self.remote_target().is_none() && self.audio.context_uri == URI;
+        if self.local.empty_next_serial != self.v.empty_next_serial {
+            self.v.empty_next_serial = self.local.empty_next_serial;
+            if active {
+                let current = self
+                    .audio
+                    .now_playing
+                    .as_ref()
+                    .map(|t| (t.uri.clone(), self.audio.context_index));
+                if !self.dj.waiting() && current.is_some() {
+                    self.dj.advance_from = current.clone();
+                    self.dj.refill_for = current.map(|(uri, _)| (self.audio.context_revision, uri));
+                    self.dj_load(ctx, true, None);
+                } else if self.dj.waiting() {
+                    self.dj.advance_from = current;
+                }
+                ctx.toast(Some(Icon::Info), "Loading more music from DJ…");
+            } else if self.remote_target().is_none() {
+                ctx.toast(Some(Icon::Info), "No more tracks in the queue.");
+            }
+        }
         // A fade can leave the previous queue visible for several UI frames.
         if let Some((revision, added)) = self.dj.applying {
             if revision == self.audio.context_revision {
@@ -213,6 +237,23 @@ impl Desk {
                 return;
             }
             self.dj.segment = added.map(|n| self.audio.context_len.saturating_sub(n));
+            if let Some((uri, index)) = self.dj.advance_from.take() {
+                // A track that ended while the page loaded is already advancing
+                // inside the player; only skip here if the current track is still playing.
+                if self.audio.context_index == index
+                    && self
+                        .audio
+                        .now_playing
+                        .as_ref()
+                        .is_some_and(|t| t.uri == uri)
+                {
+                    if self.audio.upcoming.is_empty() {
+                        ctx.toast(Some(Icon::Info), "DJ found no playable tracks.");
+                    } else {
+                        self.player.next();
+                    }
+                }
+            }
         }
         if active && !self.dj.waiting() {
             if let Some(t) = self.audio.now_playing.as_ref() {
@@ -220,7 +261,7 @@ impl Desk {
             }
         }
         if let Some(job) = &self.dj.job {
-            if job.revision != self.audio.context_revision {
+            if job.revision != self.audio.context_revision || (job.append && !active) {
                 self.dj.cancel();
                 return;
             }
@@ -236,6 +277,7 @@ impl Desk {
                 Ok(page) => {
                     self.dj.applying = Some((revision, append.then_some(page.tracks.len())));
                     self.dj.next = page.next;
+                    self.dj.refill_for = None;
                     if page.missed_voice && !self.extra.skip_dj_speech {
                         ctx.toast(
                             Some(Icon::Info),
@@ -272,6 +314,7 @@ impl Desk {
                     }
                     self.dj.show_feed(ctx.time, Feed::Line(e.to_owned()));
                     self.dj.skip_pending = false;
+                    self.dj.advance_from = None;
                     if !self.dj.open {
                         ctx.toast(Some(Icon::Warning), e)
                     }
@@ -300,15 +343,37 @@ impl Desk {
                 self.dj_skip_speech(ctx)
             }
         }
-        if self.dj.next.is_some()
-            && self.audio.playing
-            && self
-                .audio
-                .context_len
-                .saturating_sub(self.audio.context_index)
-                <= 7
+        // A transferred DJ queue has no local page cursor. Start one continuation
+        // when it runs out, keeping the current track and any transferred songs.
+        let current = self
+            .audio
+            .now_playing
+            .as_ref()
+            .map(|t| t.uri.clone())
+            .unwrap_or_default();
+        if self.dj.refill_for.as_ref().is_some_and(|(revision, uri)| {
+            *revision != self.audio.context_revision || *uri != current
+        }) {
+            self.dj.refill_for = None;
+        }
+        let low = self
+            .audio
+            .context_len
+            .saturating_sub(self.audio.context_index)
+            <= 7;
+        if self.dj.next.is_some() && self.audio.playing && low {
+            self.dj_load(ctx, true, None);
+        } else if self.dj.next.is_none()
+            && self.dj.advance_from.is_none()
+            && !self.dj.waiting()
+            && !self.audio.paused
+            && !self.audio.audio_loading
+            && self.audio.now_playing.is_some()
+            && self.audio.upcoming.is_empty()
+            && self.dj.refill_for.is_none()
         {
-            self.dj_load(ctx, true, None)
+            self.dj.refill_for = Some((self.audio.context_revision, current));
+            self.dj_load(ctx, true, None);
         }
     }
     pub fn set_dj_access(&mut self, allowed: bool) {

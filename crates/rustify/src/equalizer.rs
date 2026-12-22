@@ -682,14 +682,20 @@ impl Desk {
         } else {
             "6 bands   ·   Drag to adjust   ·   Double-click to reset"
         };
-        text(
-            ui,
-            sub(card, 18., card.height() - 35., w - 122., 23.),
-            note,
-            12.5,
-            Weight::Regular,
-            MUTED,
-        );
+        let footer = sub(card, 18., card.height() - 35., w - 122., 23.);
+        if !self.extra.eq_no_spectrum && self.remote_target().is_some() {
+            let hint = if narrow {
+                "Spectrum: select Rustify in Connect"
+            } else {
+                "To see the live spectrum, select Rustify in Connect"
+            };
+            if link_text_ex(ui, "eq-connect", footer, hint, 12.5, Weight::Medium, ACCENT).0 {
+                self.connect.refresh();
+                self.v.pane = Pane::Connect;
+            }
+        } else {
+            text(ui, footer, note, 12.5, Weight::Regular, MUTED);
+        }
         if before != self.extra.profile() {
             if !self.v.eq.dragging {
                 self.v.eq.undo = Some(before);
@@ -822,8 +828,11 @@ impl Desk {
             vec2(0., 1.),
         );
         p.stroke(a, 17., 1., Color::white(0.076));
-        let live =
-            !self.extra.eq_no_spectrum && self.audio.is_playing() && graph.intersects(&ui.clip);
+        // Connect reports remote playback progress but supplies no audio samples.
+        let live = !self.extra.eq_no_spectrum
+            && self.remote_target().is_none()
+            && self.audio.is_playing()
+            && graph.intersects(&ui.clip);
         if live {
             let period = if self.extra.eco || self.extra.reduce {
                 0.085
