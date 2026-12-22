@@ -7,8 +7,11 @@ use crate::error::SpotifyError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[cfg(windows)]
+mod dpapi;
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const DEVICE_AUTHORIZE_URL: &str = "https://accounts.spotify.com/oauth2/device/authorize";
@@ -67,31 +70,45 @@ pub fn session_path() -> PathBuf {
 }
 
 pub fn load_stored_session() -> Option<StoredSession> {
-    let bytes = fs::read(session_path()).ok()?;
+    #[cfg(windows)]
+    let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    read_session(&session_path())
+}
+
+fn read_session(path: &Path) -> Option<StoredSession> {
+    let bytes = fs::read(path).ok()?;
+    #[cfg(windows)]
+    let (session, legacy) = dpapi::decode(bytes).ok()?;
+    #[cfg(not(windows))]
     let session: StoredSession = serde_json::from_slice(&bytes).ok()?;
     if session.refresh_token.is_empty() {
-        None
-    } else {
-        Some(session)
+        return None;
     }
+    #[cfg(windows)]
+    if legacy {
+        write_session(path, &session).ok()?;
+    }
+    Some(session)
 }
 
 static SESSION_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn save_stored_session(session: &StoredSession) -> Result<(), SpotifyError> {
     let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    write_session(session)
+    write_session(&session_path(), session)
 }
 
-fn write_session(session: &StoredSession) -> Result<(), SpotifyError> {
-    let path = session_path();
+fn write_session(path: &Path, session: &StoredSession) -> Result<(), SpotifyError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    #[cfg(windows)]
+    let data = dpapi::encode(session)?;
+    #[cfg(not(windows))]
     let data = serde_json::to_vec_pretty(session)?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, data)?;
-    fs::rename(&tmp, &path)?;
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -150,15 +167,30 @@ pub fn update_stored_tokens(refresh_token: &str, access_token: &str, expires_at_
 }
 
 /// Ignore late refresh replies after sign-out or switching accounts.
-pub(crate) fn persist_rotation(previous: &str, refresh: &str, access: &str, expiry: u64) -> Result<(), SpotifyError> {
+pub(crate) fn persist_rotation(
+    previous: &str,
+    refresh: &str,
+    access: &str,
+    expiry: u64,
+) -> Result<(), SpotifyError> {
+    rotate_session(&session_path(), previous, refresh, access, expiry)
+}
+
+fn rotate_session(
+    path: &Path,
+    previous: &str,
+    refresh: &str,
+    access: &str,
+    expiry: u64,
+) -> Result<(), SpotifyError> {
     let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(mut current) = load_stored_session().filter(|s| s.refresh_token == previous) else {
+    let Some(mut current) = read_session(path).filter(|s| s.refresh_token == previous) else {
         return Ok(());
     };
     current.refresh_token = refresh.into();
     current.access_token = access.into();
     current.expires_at_ms = expiry;
-    write_session(&current)
+    write_session(path, &current)
 }
 
 fn now_ms() -> u64 {
