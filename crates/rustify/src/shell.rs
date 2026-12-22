@@ -245,7 +245,8 @@ impl Desk {
                         {
                             let base_opacity = (1. - t) * chrome;
                             ui.add_enabled(false, |ui| {
-                                ui.opacity = base_opacity * (1. - ease) / 0.4;
+                                ui.opacity =
+                                    (base_opacity * (1. - ease) / 0.4).clamp(0., 1.);
                                 ui.in_rect(
                                     &old_route,
                                     body.translate(vec2(0., -sign * 24. * ease)),
