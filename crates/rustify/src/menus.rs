@@ -1446,7 +1446,12 @@ impl Desk {
                             if !ui.clip.intersects(&b) {
                                 continue;
                             }
-                            let (r, h) = hit(ui, ("pick-item", n, &item.uri), b, &item.name);
+                            let (r, h) = hit(
+                                ui,
+                                ("pick-item", n, &item.uri),
+                                b,
+                                item_title(&item.uri, &item.name),
+                            );
                             ui.painter().fill(b, 11., Color::white(0.085 * h));
                             let is_folder = item.kind == LibraryKind::Folder;
                             let is_liked = item.kind == LibraryKind::LikedSongs;
@@ -1464,7 +1469,7 @@ impl Desk {
                             text(
                                 ui,
                                 sub(b, 40., 0., b.width() - 72., ROW_H),
-                                &item.name,
+                                item_title(&item.uri, &item.name),
                                 14.5,
                                 Weight::Medium,
                                 c,

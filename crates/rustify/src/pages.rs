@@ -13,6 +13,18 @@ const SEARCH_FILTERS: &[&str] = &[
     "Audiobooks",
     "Authors",
 ];
+/// Fills a `{count}` template with a grouped number.
+fn counted(key: &str, n: u64) -> String {
+    tf(key, &[("count", &format_count(n))])
+}
+fn song_count(n: u64) -> String {
+    let key = if n == 1 {
+        "{count} song"
+    } else {
+        "{count} songs"
+    };
+    counted(key, n)
+}
 impl Desk {
     fn search_filters(&mut self, ui: &mut Ui) {
         let full = ui.available_width();
@@ -300,10 +312,15 @@ impl Desk {
             Page::Library(l) => self.library_page(ui, l),
             Page::List(l) => {
                 let liked = l.uri == LIKED || route.uri() == LIKED;
+                let name = if liked {
+                    tr("Liked Songs")
+                } else {
+                    item_title(&l.uri, &l.title)
+                };
                 let meta = format!(
-                    "{}   ·   {} songs   ·   {}",
-                    l.owner,
-                    l.total_tracks,
+                    "{}   ·   {}   ·   {}",
+                    label(&l.owner),
+                    song_count(l.total_tracks as u64),
                     format_duration_long(l.total_ms)
                 );
                 self.hero(
@@ -313,7 +330,7 @@ impl Desk {
                     } else {
                         tr("Playlist")
                     },
-                    &l.title,
+                    name,
                     &meta,
                     &l.art,
                     false,
@@ -324,7 +341,7 @@ impl Desk {
                 let mut order = playlist_sort_order(&l.tracks, sort);
                 self.controls(
                     ui,
-                    &l.title,
+                    name,
                     &l.uri,
                     &l.tracks,
                     Some(&order),
@@ -344,7 +361,7 @@ impl Desk {
                 let _ = sort;
                 self.tracks(
                     ui,
-                    &l.title,
+                    name,
                     &l.uri,
                     &l.tracks,
                     (!liked && l.owner == "You").then_some(l),
@@ -358,10 +375,10 @@ impl Desk {
                     tr("Album"),
                     &a.title,
                     &format!(
-                        "{}   ·   {}   ·   {} songs   ·   {}",
+                        "{}   ·   {}   ·   {}   ·   {}",
                         a.artist_names,
                         a.year,
-                        a.tracks.len(),
+                        song_count(a.tracks.len() as u64),
                         format_duration_long(a.total_ms)
                     ),
                     &a.art,
@@ -413,9 +430,9 @@ impl Desk {
                     tr("Artist"),
                     &a.name,
                     &format!(
-                        "{} monthly listeners   ·   {} followers",
-                        format_count(a.monthly_listeners),
-                        format_count(a.followers)
+                        "{}   ·   {}",
+                        counted("{count} monthly listeners", a.monthly_listeners),
+                        counted("{count} followers", a.followers)
                     ),
                     &a.art,
                     true,
@@ -635,7 +652,7 @@ impl Desk {
                         Menu::Details(item.uri.clone(), item.title.clone(), false)
                     };
                     self.v.right_targets.push((a, menu.clone()));
-                    let (r, h) = hit(ui, ("recent", n), a, &item.title);
+                    let (r, h) = hit(ui, ("recent", n), a, item_title(&item.uri, &item.title));
                     ui.painter().fill(a, 14., Color::white(0.08 * h));
                     self.cover(
                         ui,
@@ -647,7 +664,7 @@ impl Desk {
                     text(
                         ui,
                         sub(a, 72., 4., a.width() - 260., 28.),
-                        &item.title,
+                        item_title(&item.uri, &item.title),
                         16.,
                         Weight::Semibold,
                         WHITE,
@@ -655,7 +672,7 @@ impl Desk {
                     text(
                         ui,
                         sub(a, 72., 32., a.width() - 260., 22.),
-                        &item.subtitle,
+                        &subtitle(&item.subtitle),
                         14.,
                         Weight::Regular,
                         MUTED,
@@ -736,13 +753,14 @@ impl Desk {
                 ui,
                 rect(x, pic.top() + 80., iw, 24.),
                 &format!(
-                    "{} public playlists   ·   {} followers   ·   {} following",
-                    format_count(
+                    "{}   ·   {}   ·   {}",
+                    counted(
+                        "{count} public playlists",
                         p.total_public_playlists
                             .max(p.public_playlists.len() as u64)
                     ),
-                    format_count(p.followers),
-                    format_count(p.following)
+                    counted("{count} followers", p.followers),
+                    counted("{count} following", p.following)
                 ),
                 14.5,
                 Weight::Medium,
@@ -806,7 +824,8 @@ impl Desk {
             self.shelf(
                 ui,
                 &format!(
-                    "Public playlists  ·  {}",
+                    "{}  ·  {}",
+                    tr("Public playlists"),
                     p.total_public_playlists
                         .max(p.public_playlists.len() as u64)
                 ),
@@ -1214,7 +1233,7 @@ impl Desk {
         }
         ui.space(5.);
         for (i, s) in h.sections.iter().enumerate().skip(1) {
-            self.shelf(ui, &s.title, &s.cards, i)
+            self.shelf(ui, label(&s.title), &s.cards, i)
         }
     }
     fn home_layer(
@@ -1624,7 +1643,7 @@ impl Desk {
     fn quick(&mut self, ui: &mut Ui, a: Rect, c: &Card) {
         let menu = self.card_target(c);
         self.v.right_targets.push((a, menu));
-        let (r, _) = hit(ui, ("quick", &c.uri), a, &c.title);
+        let (r, _) = hit(ui, ("quick", &c.uri), a, item_title(&c.uri, &c.title));
         let h = card_hover(ui, &r);
         let d = press(ui, &r);
         let opacity = ui.opacity;
@@ -1642,15 +1661,15 @@ impl Desk {
         text(
             ui,
             sub(b, z + 17., b.height() * 0.5 - 22., width, 25.),
-            &c.title,
+            item_title(&c.uri, &c.title),
             15.5,
             Weight::Semibold,
             WHITE,
         );
         let subtitle = if c.subtitle.is_empty() {
-            format!("{:?}", c.kind)
+            label(&format!("{:?}", c.kind)).to_owned()
         } else {
-            strip_html(&c.subtitle)
+            subtitle(&strip_html(&c.subtitle))
         };
         text(
             ui,
@@ -1833,7 +1852,7 @@ impl Desk {
     fn tile(&mut self, ui: &mut Ui, id: Id, b: Rect, w: f32, c: &Card) {
         let menu = self.card_target(c);
         self.v.right_targets.push((b, menu));
-        let (r, _) = hit(ui, id, b, &c.title);
+        let (r, _) = hit(ui, id, b, item_title(&c.uri, &c.title));
         let h = card_hover(ui, &r);
         let d = press(ui, &r);
         let opacity = ui.opacity;
@@ -1848,15 +1867,15 @@ impl Desk {
         text(
             ui,
             sub(b, 1., w + 9., w - 3., 23.),
-            &c.title,
+            item_title(&c.uri, &c.title),
             15.5,
             Weight::Semibold,
             WHITE,
         );
         let subtitle = if c.subtitle.is_empty() {
-            format!("{:?}", c.kind)
+            label(&format!("{:?}", c.kind)).to_owned()
         } else {
-            strip_html(&c.subtitle)
+            subtitle(&strip_html(&c.subtitle))
         };
         text(
             ui,

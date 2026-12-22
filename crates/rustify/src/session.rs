@@ -739,10 +739,9 @@ impl Desk {
         self.v.sleep = Some(SleepTimer::Minutes { until, minutes });
         ctx.toast(
             Some(Icon::Clock),
-            &format!(
-                "Sleep timer set for {} minute{}",
-                minutes,
-                if minutes == 1 { "" } else { "s" }
+            &tf(
+                "Sleep timer set for {count} minutes",
+                &[("count", &minutes.to_string())],
             ),
         );
         ctx.request_repaint();
@@ -914,7 +913,7 @@ impl Desk {
                     .get(&Route::item(&remote.context_uri))
                     .map(AsRef::as_ref)
                 {
-                    Some(Page::List(p)) => Some(p.title.clone()),
+                    Some(Page::List(p)) => Some(item_title(&p.uri, &p.title).to_owned()),
                     Some(Page::Album(a)) => Some(a.title.clone()),
                     Some(Page::Artist(a)) => Some(a.name.clone()),
                     Some(Page::Show(s, _)) => Some(s.show.name.clone()),

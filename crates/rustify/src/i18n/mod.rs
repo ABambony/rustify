@@ -164,6 +164,52 @@ pub fn tf(pattern: &str, args: &[(&str, &str)]) -> String {
     out
 }
 
+/// Translates a generic label that `rustify_core` produces in English in place
+/// of Spotify metadata. Any other text is a real name and stays untouched.
+pub fn label(text: &str) -> &str {
+    match text {
+        "Album" | "Artist" | "Audiobook" | "Author" | "Chapter" | "Collection" | "Compilation"
+        | "EP" | "Episode" | "Genre" | "Item" | "Listen now" | "Other" | "Playlist" | "Podcast"
+        | "Profile" | "Show" | "Single" | "Track" | "Unavailable" | "Unknown"
+        | "Unknown artist" | "You" => tr(text),
+        _ => text,
+    }
+}
+
+/// Translates the generic part of a card subtitle: `Album`, `Track · Artist`
+/// or `2024 · Single`.
+pub fn subtitle(text: &str) -> String {
+    match text.split_once(" · ") {
+        Some((year, kind)) if year.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("{year} · {}", label(kind))
+        }
+        Some((kind, detail)) => format!("{} · {detail}", label(kind)),
+        None => label(text).to_owned(),
+    }
+}
+
+/// Groups thousands the way the current language does.
+pub fn format_count(n: u64) -> String {
+    let text = rustify_core::catalog::format_count(n);
+    match current() {
+        Language::English => text,
+        // Spanish and Polish leave four-digit numbers ungrouped.
+        Language::Spanish | Language::Polish if n < 10_000 => n.to_string(),
+        Language::German | Language::Spanish => text.replace(',', "."),
+        Language::Russian | Language::Polish => text.replace(',', "\u{a0}"),
+    }
+}
+
+pub fn format_duration_long(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    let (h, m) = ((minutes / 60).to_string(), (minutes % 60).to_string());
+    if minutes >= 60 {
+        tf("{h} hr {m} min", &[("h", &h), ("m", &m)])
+    } else {
+        tf("{m} min", &[("m", &m)])
+    }
+}
+
 fn stored_language() -> Option<Language> {
     let path = rustify_core::user_data::data_dir().join("interface.json");
     let bytes = std::fs::read(path).ok()?;
@@ -233,6 +279,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn generic_labels_are_translated_but_names_are_not() {
+        for language in Language::ALL.into_iter().skip(1) {
+            for key in [
+                "Album",
+                "Artist",
+                "Audiobook",
+                "Author",
+                "Chapter",
+                "Collection",
+                "Compilation",
+                "EP",
+                "Episode",
+                "Genre",
+                "Item",
+                "Listen now",
+                "Other",
+                "Playlist",
+                "Podcast",
+                "Profile",
+                "Show",
+                "Single",
+                "Track",
+                "Unavailable",
+                "Unknown",
+                "Unknown artist",
+                "You",
+            ] {
+                assert!(lookup(language, key).is_some(), "{language:?} {key:?}");
+            }
+        }
+        // Tests run in English, so this checks the shape is preserved.
+        for text in ["Track · Rock", "2024 · Single", "Rock", "Profile · bob", ""] {
+            assert_eq!(subtitle(text), text);
+        }
+        assert_eq!(format_duration_long(3_720_000), "1 hr 2 min");
+        assert_eq!(format_duration_long(120_000), "2 min");
+        assert_eq!(format_count(1_234_567), "1,234,567");
     }
 
     #[test]

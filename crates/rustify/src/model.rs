@@ -109,7 +109,7 @@ pub enum Page {
 impl Page {
     pub fn playback(&self) -> Option<(&str, &str, &[Track])> {
         Some(match self {
-            Self::List(p) => (&p.title, &p.uri, &p.tracks),
+            Self::List(p) => (item_title(&p.uri, &p.title), &p.uri, &p.tracks),
             Self::Album(p) => (&p.title, &p.uri, &p.tracks),
             Self::Artist(p) => (&p.name, &p.uri, &p.top_tracks),
             Self::Show(p, ts) => (&p.show.name, &p.show.uri, ts),
@@ -750,6 +750,16 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Files => Some(5),
         Route::Settings => Some(7),
         _ => None,
+    }
+}
+/// Name of a list or track, with Spotify's built-in ones translated.
+pub fn item_title<'a>(uri: &str, title: &'a str) -> &'a str {
+    if matches!(uri, COLLECTION_TRACKS_URI | LIKED_SONGS_URI) {
+        tr("Liked Songs")
+    } else if matches!(title, "Your Episodes" | "Unavailable track") {
+        tr(title)
+    } else {
+        title
     }
 }
 pub fn as_card(t: &Track) -> Card {

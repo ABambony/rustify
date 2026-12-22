@@ -511,8 +511,12 @@ impl Desk {
                                 if !b.intersects(&ui.clip) {
                                     continue;
                                 }
-                                let (r, hover) =
-                                    hit(ui, ("history-row", i, &item.uri), b, &item.title);
+                                let (r, hover) = hit(
+                                    ui,
+                                    ("history-row", i, &item.uri),
+                                    b,
+                                    item_title(&item.uri, &item.title),
+                                );
                                 let inside = ui
                                     .ctx
                                     .input
@@ -541,7 +545,7 @@ impl Desk {
                                 text(
                                     ui,
                                     sub(b, 66., 9., (b.width() - 112.).max(80.), 25.),
-                                    &item.title,
+                                    item_title(&item.uri, &item.title),
                                     15.5,
                                     Weight::Semibold,
                                     WHITE,
@@ -549,7 +553,7 @@ impl Desk {
                                 text(
                                     ui,
                                     sub(b, 66., 34., (b.width() - 112.).max(80.), 21.),
-                                    &item.subtitle,
+                                    &subtitle(&item.subtitle),
                                     13.,
                                     Weight::Regular,
                                     MUTED,
@@ -911,7 +915,7 @@ impl Desk {
                             }
                             let menu = Menu::library_item(item);
                             self.v.right_targets.push((b, menu.clone()));
-                            let (r, h) = hit(ui, &item.uri, b, &item.name);
+                            let (r, h) = hit(ui, &item.uri, b, item_title(&item.uri, &item.name));
                             let on = self.route.uri() == item.uri;
                             let on = ui
                                 .ctx
@@ -939,7 +943,7 @@ impl Desk {
                                 text(
                                     ui,
                                     sub(b, 50., 0., w - 59., 46.),
-                                    &item.name,
+                                    item_title(&item.uri, &item.name),
                                     14.,
                                     Weight::Medium,
                                     muted_color().lerp(text_color(), on),

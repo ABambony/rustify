@@ -288,7 +288,10 @@ impl Desk {
             let revision = job.revision;
             self.dj.job = None;
             match result {
-                Ok(page) => {
+                Ok(mut page) => {
+                    for track in page.tracks.iter_mut().filter(|t| t.narration.is_some()) {
+                        track.title = tr("DJ is speaking").into();
+                    }
                     self.dj.applying = Some((revision, append.then_some(page.tracks.len())));
                     self.dj.next = page.next;
                     self.dj.refill_for = None;
@@ -324,17 +327,19 @@ impl Desk {
                     }
                 }
                 Err(e) => {
+                    // `rustify_core::dj` reports fixed English messages.
+                    let message = tr(e);
                     if append {
                         self.dj.next = None
                     }
                     if e == dj::UNAVAILABLE {
                         self.set_dj_access(false);
                     }
-                    self.dj.show_feed(ctx.time, Feed::Line(e.to_owned()));
+                    self.dj.show_feed(ctx.time, Feed::Line(message.to_owned()));
                     self.dj.skip_pending = false;
                     self.dj.advance_from = None;
                     if !self.dj.open {
-                        ctx.toast(Some(Icon::Warning), e)
+                        ctx.toast(Some(Icon::Warning), message)
                     }
                 }
             }

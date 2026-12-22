@@ -53,9 +53,12 @@ pub fn pick_folder() -> Option<String> {
 #[cfg(target_os = "macos")]
 pub fn pick_folder() -> Option<String> {
     use std::process::Command;
-    let script = r#"POSIX path of (choose folder with prompt "Choose a music folder")"#;
+    let script = format!(
+        r#"POSIX path of (choose folder with prompt "{}")"#,
+        crate::i18n::tr("Choose a music folder")
+    );
     let out = Command::new("osascript")
-        .args(["-e", script])
+        .args(["-e", script.as_str()])
         .output()
         .ok()?;
     if !out.status.success() {
