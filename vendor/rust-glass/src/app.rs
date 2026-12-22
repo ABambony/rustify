@@ -90,6 +90,10 @@ impl Peaks {
 pub trait App {
     /// Use native window frames unless the application draws its own.
     fn decorations(&self) -> bool { true }
+    /// Corner radius of the window in points, for an application that draws its
+    /// own frame. Corners stay square when maximized, in full screen and where
+    /// the surface cannot be transparent. Read when the window is created.
+    fn corner_radius(&self) -> f32 { 0.0 }
     /// Minimum time between scheduled frames. None allows display refresh rate.
     fn frame_limit(&self) -> Option<Duration> { None }
     /// Opt in to servicing background work without drawing a minimized window.
@@ -239,6 +243,8 @@ struct Live {
     config: wgpu::SurfaceConfiguration,
     renderer: Option<Renderer>,
     raster: Option<crate::raster::Raster>,
+    /// Radius of the window corners in points, 0 for a surface without alpha.
+    corner: f32,
     cursor: Cursor,
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
@@ -330,6 +336,7 @@ impl<A: App> Host<A> {
         let o = &self.options;
         let attrs = Window::default_attributes()
             .with_decorations(self.app.decorations())
+            .with_transparent(self.app.corner_radius() > 0.0)
             .with_title(&o.title)
             .with_inner_size(LogicalSize::new(o.size.0, o.size.1))
             .with_min_inner_size(LogicalSize::new(o.min_size.0, o.min_size.1))
@@ -429,11 +436,20 @@ impl<A: App> Host<A> {
         config.present_mode =
             if o.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         config.desired_maximum_frame_latency = 1;
+        let mut corner = self.app.corner_radius();
+        if corner > 0.0 {
+            if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+                config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+            } else {
+                corner = 0.0;
+                window.set_transparent(false);
+            }
+        }
         if !cpu { surface.configure(&gpu.device, &config); }
         let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
-        Ok(Live { window, gpu, surface, config, renderer, raster, cursor: Cursor::Default, access, ime: None })
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None })
     }
 
     fn frame(&mut self) {
@@ -523,6 +539,10 @@ impl<A: App> Host<A> {
             };
             enc = Instant::now();
             let view = frame.texture.create_view(&Default::default());
+            let square = live.corner <= 0.0
+                || live.window.is_maximized()
+                || live.window.fullscreen().is_some();
+            renderer.corner = if square { 0.0 } else { live.corner * ppp };
             renderer.render(&self.ctx.paint.data, &view, width, height);
             self.info.gpu = renderer.frame_stats;
             live.window.pre_present_notify();
@@ -569,6 +589,9 @@ impl<A: App> Host<A> {
                 Cursor::Text => CursorIcon::Text,
                 Cursor::Grab => CursorIcon::Default,
                 Cursor::ResizeHorizontal => CursorIcon::EwResize,
+                Cursor::ResizeVertical => CursorIcon::NsResize,
+                Cursor::ResizeNwSe => CursorIcon::NwseResize,
+                Cursor::ResizeNeSw => CursorIcon::NeswResize,
                 Cursor::NotAllowed => CursorIcon::NotAllowed,
             });
         }

@@ -321,9 +321,16 @@ impl Rustify {
 }
 impl App for Rustify {
     fn decorations(&self) -> bool {
-        // Windows uses the custom traffic-light title strip; other desktops
-        // get their native window decorations for moving/closing the window.
-        !cfg!(windows)
+        // Windows and Linux draw the controls of `chrome`; macOS keeps its own.
+        cfg!(target_os = "macos")
+    }
+    fn corner_radius(&self) -> f32 {
+        // DWM rounds the window on Windows.
+        if cfg!(any(windows, target_os = "macos")) {
+            0.
+        } else {
+            14.
+        }
     }
     fn minimized_interval(&self) -> Option<Duration> {
         Some(Duration::from_millis(400))
