@@ -76,12 +76,50 @@ fn signed_out() -> PathBuf {
 }
 impl Rustify {
     fn pump_tray(&mut self) {
+        let mut show = false;
+        let mut quit = false;
         while let Some(command) = tray::next() {
-            let Some(d) = self.desk.as_mut() else { continue };
             match command {
-                tray::Command::Toggle => d.toggle(),
-                tray::Command::Next => d.skip(1),
-                tray::Command::Previous => d.skip(-1),
+                tray::Command::Show => show = true,
+                tray::Command::Quit => quit = true,
+                tray::Command::Toggle => {
+                    if let Some(d) = self.desk.as_mut() {
+                        d.toggle()
+                    }
+                }
+                tray::Command::Next => {
+                    if let Some(d) = self.desk.as_mut() {
+                        d.skip(1)
+                    }
+                }
+                tray::Command::Previous => {
+                    if let Some(d) = self.desk.as_mut() {
+                        d.skip(-1)
+                    }
+                }
+            }
+        }
+        if quit {
+            self.shutdown();
+            std::process::exit(0);
+        }
+        if show {
+            if let Some(w) = &self.window {
+                w.set_visible(true);
+                w.set_minimized(false);
+                w.focus_window();
+                w.request_redraw();
+            }
+            if let Some(d) = self.desk.as_mut() {
+                d.v.transition = Transition::Reveal;
+                d.v.transition_at = -1.;
+                d.v.entered = -1.;
+                d.v.prev_route = None;
+                d.v.prev_page = None;
+                d.v.loading_done = None;
+                d.v.loading_since = None;
+            } else {
+                self.login_since = None;
             }
         }
     }
