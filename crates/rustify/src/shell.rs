@@ -202,22 +202,49 @@ impl Desk {
             (1. - ((ctx.time - self.v.entered) as f32 / 0.29).clamp(0., 1.)).powi(3)
         };
         let slide = match transition {
-            Transition::Slide(sign) if !ctx.theme.reduce_motion => {
+            Transition::Slide(sign) | Transition::SlideX(sign)
+                if !ctx.theme.reduce_motion =>
+            {
                 if self.v.transition_at < 0. {
                     self.v.transition_at = ctx.time;
                 }
-                let x = ((ctx.time - self.v.transition_at).max(0.) as f32 / 0.22).clamp(0., 1.);
-                let ease = 1. - (1. - x).powi(3);
+                let x = ((ctx.time - self.v.transition_at).max(0.) as f32 / 0.30).clamp(0., 1.);
+                let smooth = |v: f32| {
+                    let v = v.clamp(0., 1.);
+                    v * v * (3. - 2. * v)
+                };
+                let out = smooth(x / 0.38);
+                let inn = smooth((x - 0.34) / 0.66);
                 if x < 1. {
                     ctx.request_repaint();
                 }
-                Some((sign, ease))
+                Some((
+                    sign,
+                    out,
+                    inn,
+                    matches!(transition, Transition::SlideX(_)),
+                ))
             }
             _ => None,
         };
-        let (slide_y, slide_a) = match slide {
-            Some((sign, ease)) => (sign * 24. * (1. - ease), ease),
-            None => (0., 1.),
+        let (new_dx, new_dy, old_dx, old_dy, slide_a, old_a) = match slide {
+            Some((sign, out, inn, true)) => (
+                sign * 16. * (1. - inn),
+                0.,
+                -sign * 8. * out,
+                0.,
+                inn,
+                1. - out,
+            ),
+            Some((sign, out, inn, false)) => (
+                0.,
+                sign * 12. * (1. - inn),
+                0.,
+                -sign * 8. * out,
+                inn,
+                1. - out,
+            ),
+            None => (0., 0., 0., 0., 1., 0.),
         };
         if t > 0. {
             ctx.request_repaint()
@@ -238,42 +265,47 @@ impl Desk {
                 } else {
                     clip
                 };
-                if let Some((sign, ease)) = slide {
-                    if ease < 1. {
-                        if let (Some(old_route), Some(old_page)) =
-                            (self.v.prev_route.clone(), self.v.prev_page.clone())
-                        {
-                            let base_opacity = (1. - t) * chrome;
-                            ui.add_enabled(false, |ui| {
-                                ui.opacity =
-                                    (base_opacity * (1. - ease) / 0.4).clamp(0., 1.);
-                                ui.in_rect(
-                                    &old_route,
-                                    body.translate(vec2(0., -sign * 24. * ease)),
-                                    |ui| {
-                                        ScrollArea::new()
-                                            .id("page-old")
-                                            .height(body.height())
-                                            .fade(14., 36.)
-                                            .insets(26., 40.)
-                                            .show(ui, |ui| {
-                                                ui.spacing = 10.;
-                                                self.page(ui, Some(old_page.as_ref()))
-                                            })
-                                    },
-                                )
-                            });
+                if let Some((_, _, inn, _)) = slide {
+                    if old_a > 0.001 {
+                        if let Some(old_route) = self.v.prev_route.clone() {
+                            let old_page = self.v.prev_page.clone();
+                            if old_page.is_some() || old_route == Route::Settings {
+                                let base_opacity = (1. - t) * chrome;
+                                ui.add_enabled(false, |ui| {
+                                    ui.opacity = (base_opacity * old_a).clamp(0., 1.);
+                                    ui.in_rect(
+                                        &old_route,
+                                        body.translate(vec2(old_dx, old_dy)),
+                                        |ui| {
+                                            ScrollArea::new()
+                                                .id("page")
+                                                .height(body.height())
+                                                .fade(14., 36.)
+                                                .insets(26., 40.)
+                                                .show(ui, |ui| {
+                                                    ui.spacing = 10.;
+                                                    self.page(
+                                                        ui,
+                                                        &old_route,
+                                                        old_page.as_deref(),
+                                                    )
+                                                })
+                                        },
+                                    )
+                                });
+                            }
                         }
                     }
-                    if ease >= 1. {
+                    if inn >= 1. {
                         self.v.prev_page = None;
                         self.v.prev_route = None;
                     }
                 }
                 ui.opacity = (1. - t) * chrome * slide_a;
+                let route = self.route.clone();
                 ui.in_rect(
-                    &self.route.clone(),
-                    body.translate(vec2(19. * t, slide_y)),
+                    &route,
+                    body.translate(vec2(19. * t + new_dx, new_dy)),
                     |ui| {
                         ScrollArea::new()
                             .id("page")
@@ -282,7 +314,7 @@ impl Desk {
                             .insets(26., 40.)
                             .show(ui, |ui| {
                                 ui.spacing = 10.;
-                                self.page(ui, p.as_deref())
+                                self.page(ui, &route, p.as_deref())
                             })
                     },
                 )
@@ -631,6 +663,9 @@ impl Desk {
                 ui.painter().icon(b.center(), 23., Icon::User, WHITE)
             }
             if r.clicked() {
+                if self.route != Route::Settings {
+                    self.v.next_transition = Some(Transition::SlideX(1.0));
+                }
                 self.go(Route::Settings)
             }
         });

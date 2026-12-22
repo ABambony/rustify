@@ -423,6 +423,7 @@ impl Desk {
         if !keep_home_nav {
             self.v.home_prev = None;
             self.v.home_pending = false;
+            self.v.home_fade_only = false;
         }
         let transition = self.v.next_transition.take().unwrap_or_else(|| {
             if self.pages.contains_key(&r) {
@@ -433,7 +434,7 @@ impl Desk {
         });
         self.v.transition = transition;
         self.v.transition_at = -1.;
-        if matches!(transition, Transition::Slide(_)) {
+        if matches!(transition, Transition::Slide(_) | Transition::SlideX(_)) {
             self.v.prev_route = Some(old_route);
             self.v.prev_page = old_page;
         } else {

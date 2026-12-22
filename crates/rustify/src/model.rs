@@ -147,6 +147,7 @@ pub enum Transition {
     None,
     Reveal,
     Slide(f32),
+    SlideX(f32),
 }
 #[derive(Clone)]
 pub struct ArtistModal {
@@ -343,6 +344,7 @@ pub struct View {
     pub home_dir: f32,
     pub home_at: f64,
     pub home_pending: bool,
+    pub home_fade_only: bool,
     pub artist_modal: Option<ArtistModal>,
     pub artist_years: HashMap<String, Option<u32>>,
     pub bar_old: Option<Track>,

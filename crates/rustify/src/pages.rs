@@ -51,18 +51,18 @@ impl Desk {
         }
         ui.space(2.);
     }
-    pub fn page(&mut self, ui: &mut Ui, p: Option<&Page>) {
-        if self.route == Route::Settings {
+    pub fn page(&mut self, ui: &mut Ui, route: &Route, p: Option<&Page>) {
+        if *route == Route::Settings {
             self.settings(ui);
             return;
         }
         let Some(p) = p else {
-            if let Some(err) = self.errors.get(&self.route) {
+            if let Some(err) = self.errors.get(route) {
                 empty(ui, Icon::Wifi, "Couldn’t open this page", err);
                 if action(ui, "Try again", Icon::Repeat, true) {
-                    self.reload(self.route.clone())
+                    self.reload(route.clone())
                 }
-            } else if matches!(self.route, Route::Home(_)) {
+            } else if matches!(route, Route::Home(_)) {
                 if let Some(prev) = self.v.home_prev.clone() {
                     self.home_header(ui, &prev);
                     let area = row(ui, 420.);
@@ -247,7 +247,7 @@ impl Desk {
             }
             Page::Library(l) => self.library_page(ui, l),
             Page::List(l) => {
-                let liked = l.uri == LIKED || self.route.uri() == LIKED;
+                let liked = l.uri == LIKED || route.uri() == LIKED;
                 let meta = format!(
                     "{}   ·   {} songs   ·   {}",
                     l.owner,
@@ -1015,15 +1015,18 @@ impl Desk {
             right -= w + 8.;
         }
         if let Some((id, dir)) = pick {
+            let target = Route::Home(id);
+            let wait_for_load = !self.pages.contains_key(&target);
             self.v.home_prev = Some(h.clone());
             self.v.home_dir = dir;
+            self.v.home_fade_only = wait_for_load;
             // Start at zero progress for the rest of this frame, otherwise the
             // old body keeps drawing with ease=1 and clears `home_prev` before
             // the new facet ever gets its transition frame.
             self.v.home_at = ui.ctx.time;
             self.v.home_pending = true;
             self.v.next_transition = Some(Transition::None);
-            self.go(Route::Home(id));
+            self.go(target);
         }
     }
     fn home_sections(&mut self, ui: &mut Ui, h: &HomeData) {
@@ -1084,7 +1087,12 @@ impl Desk {
     }
     fn home(&mut self, ui: &mut Ui, h: &HomeData) {
         if self.v.home_pending {
-            self.v.home_at = ui.ctx.time;
+            self.v.home_at = if self.v.home_fade_only {
+                // Let the loading spinner finish fading before the body fades in.
+                self.v.loading_done.unwrap_or(ui.ctx.time) + 1. / 5.5
+            } else {
+                ui.ctx.time
+            };
             self.v.home_pending = false;
         }
         self.home_header(ui, h);
@@ -1102,8 +1110,9 @@ impl Desk {
         let top = ui.next_pos().y;
         let reduce = self.extra.reduce;
         let switching = self.v.home_prev.is_some();
+        let fade_only = switching && self.v.home_fade_only;
         let t = if switching && !reduce {
-            ((ui.ctx.time - self.v.home_at) / 0.14).clamp(0., 1.) as f32
+            ((ui.ctx.time - self.v.home_at) / 0.30).clamp(0., 1.) as f32
         } else {
             1.
         };
@@ -1115,16 +1124,31 @@ impl Desk {
         } else {
             self.v.home_dir
         };
-        // Swap the facet immediately and let only the new content ease in
-        // slightly. The outgoing copy must not linger or ghost underneath.
-        let eased = 1. - (1. - t).powi(3);
-        let alpha = if switching && !reduce {
-            0.84 + 0.16 * eased
+        let smooth = |x: f32| {
+            let x = x.clamp(0., 1.);
+            x * x * (3. - 2. * x)
+        };
+        // Let the outgoing content dissolve almost completely before the new
+        // one starts fading in, so the two layouts barely ever overlap.
+        let out_k = smooth(t / 0.38);
+        let in_k = smooth((t - 0.34) / 0.66);
+        let old_alpha = if switching && !reduce && !fade_only {
+            1. - out_k
+        } else {
+            0.
+        };
+        let new_alpha = if switching && !reduce {
+            if fade_only {
+                smooth(t)
+            } else {
+                in_k
+            }
         } else {
             1.
         };
-        let off = if switching && !reduce {
-            dir * 12. * (1. - eased)
+        let old_off = 0.;
+        let new_off = if switching && !reduce && !fade_only {
+            dir * 12. * (1. - in_k)
         } else {
             0.
         };
@@ -1133,11 +1157,23 @@ impl Desk {
             // The whole facet animates; skip the per-card page reveal on top.
             self.v.entered = f64::NEG_INFINITY;
         }
-        let new_h = self.home_layer(ui, h, vec2(off, 0.), alpha, top, w, 1);
+        let prev = if old_alpha > 0. {
+            self.v.home_prev.clone()
+        } else {
+            None
+        };
+        let mut max_h = 0f32;
+        if let Some(old) = &prev {
+            let old_h = self.home_layer(ui, old, vec2(old_off, 0.), old_alpha, top, w, 0);
+            max_h = max_h.max(old_h);
+        }
+        let new_h = self.home_layer(ui, h, vec2(new_off, 0.), new_alpha, top, w, 1);
         self.v.entered = entered;
-        ui.allocate(vec2(w, new_h));
+        max_h = max_h.max(new_h);
+        ui.allocate(vec2(w, max_h));
         if t >= 1. {
             self.v.home_prev = None;
+            self.v.home_fade_only = false;
         }
     }
     fn choose(&mut self, ctx: &mut Context, c: &Card, autoplay: bool) {
