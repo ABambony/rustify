@@ -49,8 +49,12 @@ pub struct Gpu {
 
 impl Gpu {
     pub fn instance() -> wgpu::Instance {
+        Self::instance_for(wgpu::Backends::PRIMARY)
+    }
+
+    pub fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::PRIMARY;
+        desc.backends = backends;
         if cfg!(not(debug_assertions)) {
             desc.flags = wgpu::InstanceFlags::empty();
         }

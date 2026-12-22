@@ -549,6 +549,7 @@ impl SpClient {
                 ),
             });
         }
+        crate::playplay::preload();
         let files = self.audio_files_for_track(track_uri).await?;
         let mut candidates: Vec<&AudioFileEntry> = files
             .iter()

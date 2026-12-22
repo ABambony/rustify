@@ -144,7 +144,9 @@ impl Jobs {
             .ok()
             .and_then(Result::ok);
             let img = tokio::task::spawn_blocking(move || {
-                let img = image::load_from_memory(&data?).ok()?;
+                let data = data?;
+                let img = image::load_from_memory(&data).ok()?;
+                drop(data);
                 let avg = img.thumbnail_exact(1, 1).to_rgb8().get_pixel(0, 0).0;
                 let mut backdrop = img.thumbnail_exact(80, 80).blur(3.2).to_rgba8().into_raw();
                 // Lift dark covers and preserve the original hue under the contrast scrim.
@@ -154,15 +156,17 @@ impl Jobs {
                         *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
                     }
                 }
-                let thumb = if img.width().max(img.height()) > 600 {
-                    img.thumbnail(600, 600)
+                let (w, h, rgba) = if img.width().max(img.height()) > 600 {
+                    let thumb = img.thumbnail(600, 600);
+                    drop(img);
+                    (thumb.width(), thumb.height(), thumb.into_rgba8().into_raw())
                 } else {
-                    img
+                    (img.width(), img.height(), img.into_rgba8().into_raw())
                 };
                 Some((
-                    thumb.width(),
-                    thumb.height(),
-                    thumb.into_rgba8().into_raw(),
+                    w,
+                    h,
+                    rgba,
                     u32::from_be_bytes([0, avg[0], avg[1], avg[2]]),
                     backdrop,
                 ))

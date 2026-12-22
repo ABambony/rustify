@@ -6,7 +6,8 @@
 
 use flate2::read::GzDecoder;
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const K_IMAGE_HEAP: u64 = 0x4000_0000;
 const K_HEAP_SIZE: u64 = 0x0100_0000;
@@ -102,31 +103,25 @@ struct Instruction {
     size: u8,
 }
 
-struct Program {
-    instructions: Vec<Instruction>,
-    // Four 6-bit varnode descriptors (space + size code) plus the opcode.
-    meta: Vec<u32>,
-    // Four offsets per operation; kept out of line to avoid struct padding.
-    operands: Vec<u64>,
+struct PackedOperation {
+    opcode: u8,
+    nodes: [u16; 4],
 }
 
-const NODE_SIZES: [u8; 6] = [0, 1, 2, 4, 8, 16];
+struct Program {
+    instructions: Vec<Instruction>,
+    operations: Vec<PackedOperation>,
+    // The bundled program repeats just 29,021 distinct nodes across 1.8M operations.
+    nodes: Vec<Varnode>,
+}
 
 impl Program {
     #[inline]
     fn operation(&self, index: usize) -> Operation {
-        let packed = self.meta[index];
-        let base = index * 4;
-        let node = |slot: usize| {
-            let bits = (packed >> (6 + slot * 6)) & 0x3f;
-            Varnode {
-                space: (bits & 7) as u8,
-                size: NODE_SIZES[((bits >> 3) & 7) as usize],
-                offset: self.operands[base + slot],
-            }
-        };
+        let op = &self.operations[index];
+        let node = |slot: usize| self.nodes[op.nodes[slot] as usize];
         Operation {
-            opcode: (packed & 0x3f) as u8,
+            opcode: op.opcode,
             output: node(0),
             inputs: [node(1), node(2), node(3)],
         }
@@ -154,37 +149,139 @@ fn decompress_gz(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+struct ByteReader<R: Read> {
+    inner: R,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+}
+
+impl<R: Read> ByteReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            buf: vec![0u8; 256 * 1024],
+            pos: 0,
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+        if self.len - self.pos < n {
+            let rem = self.len - self.pos;
+            self.buf.copy_within(self.pos..self.len, 0);
+            self.pos = 0;
+            self.len = rem;
+            while self.len < n {
+                let got = self.inner.read(&mut self.buf[self.len..]);
+                match got {
+                    Ok(0) => return Err("truncated operation program".into()),
+                    Ok(got) => self.len += got,
+                    Err(e) => return Err(format!("gzip: {e}")),
+                }
+            }
+        }
+        let out = &self.buf[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(out)
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        if self.len > self.pos {
+            return Err("unexpected bytes in operation program".into());
+        }
+        let mut next = [0u8; 1];
+        if self.inner.read(&mut next).map_err(|e| format!("gzip: {e}"))? != 0 {
+            return Err("unexpected bytes in operation program".into());
+        }
+        Ok(())
+    }
+}
+
+struct NodeIds {
+    keys: Vec<[u8; 10]>,
+    ids: Vec<u16>,
+}
+
+impl NodeIds {
+    fn new() -> Self {
+        Self {
+            keys: vec![[0u8; 10]; 1 << 16],
+            ids: vec![u16::MAX; 1 << 16],
+        }
+    }
+
+    #[inline]
+    fn slot(key: &[u8; 10]) -> usize {
+        let a = u64::from_le_bytes(key[..8].try_into().unwrap());
+        let b = u16::from_le_bytes(key[8..10].try_into().unwrap()) as u64;
+        let mut x = a ^ b.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x ^= x >> 27;
+        (x as usize) & 0xffff
+    }
+
+    fn insert(&mut self, key: [u8; 10], id: u16) {
+        let mut slot = Self::slot(&key);
+        while self.ids[slot] != u16::MAX {
+            slot = (slot + 1) & 0xffff;
+        }
+        self.keys[slot] = key;
+        self.ids[slot] = id;
+    }
+
+    #[inline]
+    fn intern(&mut self, key: &[u8; 10], nodes: &mut Vec<Varnode>) -> Result<u16, String> {
+        let mut slot = Self::slot(key);
+        loop {
+            let id = self.ids[slot];
+            if id == u16::MAX {
+                let space = key[0];
+                let size = key[1];
+                let offset = u64::from_le_bytes(key[2..10].try_into().unwrap());
+                if space > SPACE_UNIQUE || !matches!(size, 0 | 1 | 2 | 4 | 8 | 16) {
+                    return Err("invalid operand".into());
+                }
+                let next = u16::try_from(nodes.len()).map_err(|_| "too many distinct operands")?;
+                nodes.push(Varnode { space, size, offset });
+                self.keys[slot] = *key;
+                self.ids[slot] = next;
+                return Ok(next);
+            }
+            if self.keys[slot] == *key {
+                return Ok(id);
+            }
+            slot = (slot + 1) & 0xffff;
+        }
+    }
+}
+
 fn parse_program(bytes: &[u8]) -> Result<Program, String> {
-    let mut input = GzDecoder::new(bytes);
-    let mut header = [0u8; 13];
-    input
-        .read_exact(&mut header)
-        .map_err(|e| format!("operation program: {e}"))?;
+    let mut input = ByteReader::new(GzDecoder::new(bytes));
+    let header = input.take(13)?;
     if &header[..5] != b"SPCP1" {
         return Err("invalid operation program".into());
     }
-    let instruction_count =
-        u32::from_le_bytes(header[5..9].try_into().unwrap()) as usize;
-    let operation_count =
-        u32::from_le_bytes(header[9..13].try_into().unwrap()) as usize;
+    let instruction_count = u32::from_le_bytes(header[5..9].try_into().unwrap()) as usize;
+    let operation_count = u32::from_le_bytes(header[9..13].try_into().unwrap()) as usize;
     if instruction_count > 1_000_000 {
         return Err("invalid operation program".into());
     }
     let mut instructions = Vec::with_capacity(instruction_count);
-    let mut meta: Vec<u32> = Vec::with_capacity(operation_count);
-    let mut operands: Vec<u64> = Vec::with_capacity(operation_count.saturating_mul(4));
-    let mut instruction_buf = [0u8; 13];
-    let mut operation_buf = [0u8; 2];
-    let mut operand_buf = [0u8; 10];
+    let mut operations = Vec::with_capacity(operation_count);
+    let mut nodes = Vec::with_capacity(30_000);
+    nodes.push(Varnode::default());
+    let mut ids = NodeIds::new();
+    ids.insert([0u8; 10], 0);
     let mut previous: Option<u64> = None;
     for index in 0..instruction_count {
-        input
-            .read_exact(&mut instruction_buf)
-            .map_err(|_| format!("truncated instruction {index}"))?;
-        let address = u64::from_le_bytes(instruction_buf[..8].try_into().unwrap());
-        let size = instruction_buf[8];
-        let operations = u16::from_le_bytes(instruction_buf[9..11].try_into().unwrap());
-        let reserved = u16::from_le_bytes(instruction_buf[11..13].try_into().unwrap());
+        let raw = input.take(13)?;
+        let address = u64::from_le_bytes(raw[..8].try_into().unwrap());
+        let size = raw[8];
+        let ops_count = u16::from_le_bytes(raw[9..11].try_into().unwrap());
+        let reserved = u16::from_le_bytes(raw[11..13].try_into().unwrap());
         if reserved != 0 {
             return Err(format!(
                 "invalid instruction header {index}: reserved={reserved}"
@@ -194,72 +291,175 @@ fn parse_program(bytes: &[u8]) -> Result<Program, String> {
             return Err(format!("unsorted or duplicate instruction address {address:#x}"));
         }
         previous = Some(address);
-        let ops_start = meta.len() as u32;
-        for _ in 0..operations {
-            input
-                .read_exact(&mut operation_buf)
-                .map_err(|_| "truncated operation".to_string())?;
-            let opcode = operation_buf[0];
-            let inputs = operation_buf[1];
+        let ops_start = operations.len() as u32;
+        for _ in 0..ops_count {
+            let (opcode, inputs);
+            {
+                let head = input.take(2)?;
+                opcode = head[0];
+                inputs = head[1];
+            }
             if opcode > 46 || inputs > 3 {
                 return Err("invalid operation".into());
             }
-            let mut packed = opcode as u32;
-            for slot in 0..4 {
-                let (space, size_code, offset) = if slot <= inputs as usize {
-                    input
-                        .read_exact(&mut operand_buf)
-                        .map_err(|_| "truncated operand".to_string())?;
-                    let space = operand_buf[0];
-                    let size = operand_buf[1];
-                    let offset = u64::from_le_bytes(operand_buf[2..10].try_into().unwrap());
-                    if space > SPACE_UNIQUE || size > 16 {
-                        return Err("invalid operand".into());
-                    }
-                    let code = NODE_SIZES
-                        .iter()
-                        .position(|&value| value == size)
-                        .ok_or_else(|| "invalid operand".to_string())? as u32;
-                    (space as u32, code, offset)
-                } else {
-                    (0, 0, 0)
-                };
-                packed |= ((space & 7) | ((size_code & 7) << 3)) << (6 + slot * 6);
-                operands.push(offset);
+            let operands = input.take(10 * (inputs as usize + 1))?;
+            let mut packed = PackedOperation {
+                opcode,
+                nodes: [0; 4],
+            };
+            for (slot, id) in packed.nodes[..=inputs as usize].iter_mut().enumerate() {
+                let key: [u8; 10] = operands[slot * 10..slot * 10 + 10].try_into().unwrap();
+                *id = ids.intern(&key, &mut nodes)?;
             }
-            meta.push(packed);
+            operations.push(packed);
         }
         instructions.push(Instruction {
             address,
             ops_start,
-            ops_count: operations,
+            ops_count,
             size,
         });
     }
-    if meta.len() != operation_count {
+    if operations.len() != operation_count {
         return Err(format!(
             "operation count mismatch: {} vs {}",
-            meta.len(),
+            operations.len(),
             operation_count
         ));
     }
-    let mut trailing = [0u8; 1];
-    if input.read(&mut trailing).map_err(|e| format!("gzip: {e}"))? != 0 {
-        return Err("unexpected bytes in operation program".into());
-    }
+    input.finish()?;
     Ok(Program {
         instructions,
-        meta,
-        operands,
+        operations,
+        nodes,
     })
 }
 
-fn program() -> Result<&'static Program, String> {
-    static PROGRAM: OnceLock<Result<Program, String>> = OnceLock::new();
-    match PROGRAM.get_or_init(|| parse_program(PROGRAM_GZ)) {
-        Ok(p) => Ok(p),
-        Err(e) => Err(e.clone()),
+const PROGRAM_IDLE: Duration = Duration::from_secs(3);
+
+struct ProgramCache {
+    current: Option<(Arc<Program>, Instant)>,
+    cleaner: bool,
+}
+
+fn program_cache() -> &'static Mutex<ProgramCache> {
+    static CACHE: OnceLock<Mutex<ProgramCache>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(ProgramCache {
+            current: None,
+            cleaner: false,
+        })
+    })
+}
+
+fn start_program_cleaner() {
+    std::thread::spawn(|| {
+        let cache = program_cache();
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            let expired = guard.current.as_ref().is_some_and(|(program, used)| {
+                Arc::strong_count(program) == 1 && used.elapsed() >= PROGRAM_IDLE
+            });
+            if expired {
+                guard.current = None;
+            }
+            if guard.current.is_none() {
+                guard.cleaner = false;
+                break;
+            }
+        }
+    });
+}
+
+fn program() -> Result<Arc<Program>, String> {
+    let cache = program_cache();
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((program, used)) = guard.current.as_mut() {
+        *used = Instant::now();
+        return Ok(program.clone());
     }
+    let program = Arc::new(parse_program(PROGRAM_GZ)?);
+    guard.current = Some((program.clone(), Instant::now()));
+    if !guard.cleaner {
+        guard.cleaner = true;
+        start_program_cleaner();
+    }
+    Ok(program)
+}
+
+/// Start parsing the operation tables in the background if they are not cached.
+pub(crate) fn preload() {
+    let cache = program_cache();
+    let cached = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .current
+        .is_some();
+    if !cached {
+        std::thread::spawn(|| {
+            let _ = program();
+        });
+    }
+}
+
+#[test]
+fn memory_reads_and_writes_across_pages() {
+    let mut image = Vec::new();
+    image.extend_from_slice(b"SPMEM1");
+    image.extend_from_slice(&0u64.to_le_bytes());
+    image.extend_from_slice(&0u64.to_le_bytes());
+    image.extend_from_slice(&(K_IMAGE_HEAP + 0x1000).to_le_bytes());
+    image.extend_from_slice(&3u32.to_le_bytes());
+    for (address, fill) in [(0x20000u64, 0x33u8), (0x10000, 0x11), (0x11000, 0x22)] {
+        image.extend_from_slice(&address.to_le_bytes());
+        image.extend_from_slice(&(K_PAGE as u32).to_le_bytes());
+        image.extend_from_slice(&vec![fill; K_PAGE as usize]);
+    }
+    let mut memory = Memory::from_image(image).unwrap();
+    let mut out = [0u8; 32];
+    memory.read(0x10ff0, &mut out).unwrap();
+    assert!(out[..16].iter().all(|b| *b == 0x11));
+    assert!(out[16..].iter().all(|b| *b == 0x22));
+    memory.write(0x10ff8, &[0xaa; 16]).unwrap();
+    memory.read(0x10ff8, &mut out[..16]).unwrap();
+    assert_eq!(out[..16], [0xaa; 16]);
+    memory.read(0x20000, &mut out[..8]).unwrap();
+    assert_eq!(out[..8], [0x33; 8]);
+    assert!(memory.read(0x12000, &mut out[..8]).is_err());
+}
+
+#[test]
+fn packed_program_matches_resource() {
+    let program = program().unwrap();
+    let mut source = std::io::BufReader::new(GzDecoder::new(PROGRAM_GZ));
+    let mut header = [0; 13];
+    source.read_exact(&mut header).unwrap();
+    let mut index = 0;
+    for instruction in &program.instructions {
+        source.read_exact(&mut header).unwrap();
+        assert_eq!(&header[..8], &instruction.address.to_le_bytes());
+        assert_eq!(header[8], instruction.size);
+        assert_eq!(&header[9..11], &instruction.ops_count.to_le_bytes());
+        assert_eq!(instruction.ops_start as usize, index);
+        for _ in 0..instruction.ops_count {
+            let mut pair = [0; 2];
+            source.read_exact(&mut pair).unwrap();
+            let op = program.operation(index);
+            assert_eq!(op.opcode, pair[0]);
+            for (slot, node) in std::iter::once(op.output).chain(op.inputs).enumerate() {
+                let mut raw = [0; 10];
+                if slot <= pair[1] as usize {
+                    source.read_exact(&mut raw).unwrap();
+                }
+                assert_eq!([node.space, node.size], raw[..2]);
+                assert_eq!(node.offset.to_le_bytes(), raw[2..]);
+            }
+            index += 1;
+        }
+    }
+    assert_eq!(index, program.operations.len());
+    assert_eq!(source.read(&mut header).unwrap(), 0);
 }
 
 fn parse_imports() -> Vec<(u64, &'static str)> {
@@ -287,41 +487,45 @@ fn parse_imports() -> Vec<(u64, &'static str)> {
     out
 }
 
+/// Each memory page in the decompressed resource is preceded by its 12-byte
+/// address/length record. Keep page data in that buffer instead of copying the
+/// whole image into separate segment vectors when opening the engine.
+const PAGE_RECORD: usize = K_PAGE as usize + 12;
+
 struct Segment {
     start: u64,
-    data: Vec<u8>,
+    offset: usize,
+    pages: usize,
 }
 
 pub(crate) struct Memory {
+    data: Vec<u8>,
     segments: Vec<Segment>,
 }
 
 impl Memory {
-    fn from_image(image: &[u8]) -> Result<Self, String> {
+    fn from_image(image: Vec<u8>) -> Result<Self, String> {
         if image.len() < 34 || &image[..6] != b"SPMEM1" {
             return Err("invalid memory image".into());
         }
-        let _base = u64::from_le_bytes(image[6..14].try_into().unwrap());
-        let _fsbase = u64::from_le_bytes(image[14..22].try_into().unwrap());
-        let _heap = u64::from_le_bytes(image[22..30].try_into().unwrap());
         let count = u32::from_le_bytes(image[30..34].try_into().unwrap()) as usize;
         let mut pos = 34usize;
-        let mut pages: Vec<(u64, &[u8])> = Vec::with_capacity(count);
+        let mut pages: Vec<(u64, usize)> = Vec::with_capacity(count);
         for i in 0..count {
             if pos + 12 > image.len() {
                 return Err(format!("truncated memory image page {i}"));
             }
             let address = u64::from_le_bytes(image[pos..pos + 8].try_into().unwrap());
-            let length = u32::from_le_bytes(image[pos + 8..pos + 12].try_into().unwrap()) as u64;
+            let length = u32::from_le_bytes(image[pos + 8..pos + 12].try_into().unwrap()) as usize;
             pos += 12;
-            if length != K_PAGE {
+            if length != K_PAGE as usize {
                 return Err(format!("invalid memory page length {length}"));
             }
-            let end = pos + length as usize;
+            let end = pos + length;
             if end > image.len() {
                 return Err("truncated memory image".into());
             }
-            pages.push((address, &image[pos..end]));
+            pages.push((address, pos));
             pos = end;
         }
         if pos != image.len() {
@@ -331,22 +535,25 @@ impl Memory {
         let mut segments: Vec<Segment> = Vec::new();
         let mut start = 0;
         while start < pages.len() {
-            let first = pages[start].0;
+            let (first, offset) = pages[start];
             let mut end = start + 1;
             while end < pages.len()
-                && pages[end].0 == pages[end - 1].0 + pages[end - 1].1.len() as u64
+                && pages[end].0 == pages[end - 1].0 + K_PAGE
+                && pages[end].1 == pages[end - 1].1 + PAGE_RECORD
             {
                 end += 1;
             }
-            let capacity = pages[start..end].iter().map(|(_, page)| page.len()).sum();
-            let mut data = Vec::with_capacity(capacity);
-            for (_, page) in &pages[start..end] {
-                data.extend_from_slice(page);
-            }
-            segments.push(Segment { start: first, data });
+            segments.push(Segment {
+                start: first,
+                offset,
+                pages: end - start,
+            });
             start = end;
         }
-        Ok(Self { segments })
+        Ok(Self {
+            data: image,
+            segments,
+        })
     }
 
     #[inline]
@@ -360,7 +567,7 @@ impl Memory {
         }
         let i = idx - 1;
         let seg = &self.segments[i];
-        if end > seg.start + seg.data.len() as u64 {
+        if end > seg.start + (seg.pages as u64) * K_PAGE {
             return Err(format!("invalid memory access at {address:#x} ({size} bytes)"));
         }
         Ok(i)
@@ -370,10 +577,25 @@ impl Memory {
         if out.is_empty() {
             return Ok(());
         }
-        let i = self.find(address, out.len() as u64)?;
-        let seg = &self.segments[i];
-        let off = (address - seg.start) as usize;
-        out.copy_from_slice(&seg.data[off..off + out.len()]);
+        let seg = &self.segments[self.find(address, out.len() as u64)?];
+        let mut offset = (address - seg.start) as usize;
+        let page = offset / K_PAGE as usize;
+        let within = offset % K_PAGE as usize;
+        if within + out.len() <= K_PAGE as usize {
+            let src = seg.offset + page * PAGE_RECORD + within;
+            out.copy_from_slice(&self.data[src..src + out.len()]);
+            return Ok(());
+        }
+        let mut done = 0;
+        while done < out.len() {
+            let page = offset / K_PAGE as usize;
+            let within = offset % K_PAGE as usize;
+            let chunk = (K_PAGE as usize - within).min(out.len() - done);
+            let src = seg.offset + page * PAGE_RECORD + within;
+            out[done..done + chunk].copy_from_slice(&self.data[src..src + chunk]);
+            done += chunk;
+            offset += chunk;
+        }
         Ok(())
     }
 
@@ -382,9 +604,26 @@ impl Memory {
             return Ok(());
         }
         let i = self.find(address, data.len() as u64)?;
-        let seg = &mut self.segments[i];
-        let off = (address - seg.start) as usize;
-        seg.data[off..off + data.len()].copy_from_slice(data);
+        let seg = &self.segments[i];
+        let (seg_offset, seg_start) = (seg.offset, seg.start);
+        let mut offset = (address - seg_start) as usize;
+        let page = offset / K_PAGE as usize;
+        let within = offset % K_PAGE as usize;
+        if within + data.len() <= K_PAGE as usize {
+            let dst = seg_offset + page * PAGE_RECORD + within;
+            self.data[dst..dst + data.len()].copy_from_slice(data);
+            return Ok(());
+        }
+        let mut done = 0;
+        while done < data.len() {
+            let page = offset / K_PAGE as usize;
+            let within = offset % K_PAGE as usize;
+            let chunk = (K_PAGE as usize - within).min(data.len() - done);
+            let dst = seg_offset + page * PAGE_RECORD + within;
+            self.data[dst..dst + chunk].copy_from_slice(&data[done..done + chunk]);
+            done += chunk;
+            offset += chunk;
+        }
         Ok(())
     }
 
@@ -457,8 +696,7 @@ impl PcodeRuntime {
         if heap < K_IMAGE_HEAP || heap > K_IMAGE_HEAP + K_HEAP_SIZE {
             return Err("invalid heap in memory image".into());
         }
-        let memory = Memory::from_image(&raw)?;
-        drop(raw);
+        let memory = Memory::from_image(raw)?;
         // Verify program parses up front so failures are reported at open time.
         program()?;
         Ok(Self {
@@ -702,7 +940,7 @@ impl PcodeRuntime {
         Ok(())
     }
 
-    fn execute(&mut self, prog: &'static Program, instruction: Instruction) -> Result<(), String> {
+    fn execute(&mut self, prog: &Program, instruction: Instruction) -> Result<(), String> {
         let mut next = self.pc.wrapping_add(instruction.size as u64);
         let ops_start = instruction.ops_start as usize;
         let ops_count = instruction.ops_count as usize;
@@ -911,7 +1149,8 @@ impl PcodeRuntime {
 
     fn run(&mut self, start: u64, want_result: bool) -> Result<Option<[u8; 28]>, String> {
         self.pc = start;
-        let prog = program()?;
+        let program = program()?;
+        let prog = &*program;
         let trace_limit: u64 = std::env::var("PCODE_TRACE")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -952,14 +1191,14 @@ impl PcodeRuntime {
             if self.run_nested()? {
                 continue;
             }
-            let Some(idx) = prog.find(self.pc) else {
+            let Some(idx) = program.find(self.pc) else {
                 return Err(format!(
                     "missing instruction at {:#x} (RVA {:#x})",
                     self.pc,
                     self.pc.wrapping_sub(self.base)
                 ));
             };
-            let instruction = prog.instructions[idx];
+            let instruction = program.instructions[idx];
             self.execute(prog, instruction)?;
         }
         Err("instruction limit reached".into())

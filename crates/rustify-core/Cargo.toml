@@ -13,4 +13,4 @@ reqwest.workspace = true
 tokio.workspace = true
 base64 = "0.22"
 ring = "0.17"
-flate2 = "1"
+flate2 = { version = "1", features = ["zlib-rs"] }

@@ -325,9 +325,25 @@ impl<A: App> Host<A> {
         // Must exist before the window is shown.
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
         fit_on_screen(&window);
-        let instance = Gpu::instance();
-        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-        let gpu = Gpu::new(instance, Some(&surface), o.low_power)?;
+        let open = |instance: wgpu::Instance| {
+            let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+            let gpu = Gpu::new(instance, Some(&surface), o.low_power)?;
+            Ok::<_, String>((gpu, surface))
+        };
+        // Avoid initializing a second graphics stack when hardware Vulkan works.
+        // Keep explicit backend choices and try DX12 before accepting a software adapter.
+        let (gpu, surface) = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            let vk = open(Gpu::instance_for(wgpu::Backends::VULKAN));
+            match vk {
+                Ok((gpu, surface)) if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
+                    (gpu, surface)
+                }
+                Ok(software) => open(Gpu::instance_for(wgpu::Backends::DX12)).unwrap_or(software),
+                Err(_) => open(Gpu::instance_for(wgpu::Backends::DX12))?,
+            }
+        } else {
+            open(Gpu::instance())?
+        };
         let info = gpu.adapter.get_info();
         self.ctx.paint.software = info.device_type == wgpu::DeviceType::Cpu
             || info.name.contains("Microsoft Basic Render");
