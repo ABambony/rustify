@@ -685,16 +685,44 @@ impl Desk {
             self.save();
         }
         let format = &self.audio.format_label;
-        if self.audio.now_playing.is_some() && playback::stream_badge(format).is_some() {
-            let line = if format.starts_with("FLAC ") {
-                tf(
-                    "Currently playing: Lossless ({format})",
-                    &[("format", format)],
-                )
-            } else {
-                tf("Currently playing: {format}", &[("format", format)])
-            };
-            para(ui, &line);
+        if let Some(badge) =
+            playback::stream_badge(format).filter(|_| self.audio.now_playing.is_some())
+        {
+            let line = tf("Currently playing: {format}", &[("format", format)]);
+            let a = row(ui, 28.);
+            let text_w = ui.ctx.measure(&line, 14., Weight::Regular).x;
+            text(
+                ui,
+                rect(a.left(), a.top(), (text_w + 2.).min(a.width()), a.height()),
+                &line,
+                14.,
+                Weight::Regular,
+                MUTED,
+            );
+            let badge_w = ui.ctx.measure(badge, 11.5, Weight::Semibold).x + 22.;
+            let bx = (a.left() + text_w + 10.).min((a.right() - badge_w).max(a.left()));
+            let b = rect(bx, a.center().y - 11., badge_w, 22.);
+            let mut material = ui.ctx.theme.regular;
+            material.tint = Some(Color::hex(0x3b82f6).fade(0.54));
+            material.tint_follow = 0.5;
+            let _ = ui.glass(
+                ui.make_id("stream-quality-badge"),
+                b,
+                Corner::Capsule,
+                material,
+                false,
+            );
+            {
+                let mut p = ui.painter();
+                p.stroke(b, Corner::Capsule, 1., Color::hex(0xb9dcff).fade(0.62));
+                p.stroke(
+                    rect(b.left() + 2., b.top() + 1., b.width() - 4., b.height() * 0.45),
+                    Corner::Capsule,
+                    1.,
+                    Color::white(0.16),
+                );
+            }
+            center(ui, b, badge, 11.5, Weight::Semibold, WHITE);
         } else {
             para(
                 ui,
