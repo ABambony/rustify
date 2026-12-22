@@ -136,6 +136,10 @@ impl Rustify {
             }
         } else if hide {
             if let Some(w) = &self.window {
+                if !tray::can_hide() {
+                    w.set_minimized(true);
+                    return;
+                }
                 w.set_visible(false);
             }
             tray::set_visible(false);
@@ -445,7 +449,12 @@ impl App for Rustify {
                     d.updater.restarting(),
                 )
             });
-        if !restarting && tray::enabled() && !tray::exiting() && minimize {
+        if !restarting
+            && tray::enabled()
+            && tray::can_hide()
+            && !tray::exiting()
+            && minimize
+        {
             ctx.hide_window();
             tray::set_visible(false);
             return false;
@@ -492,6 +501,10 @@ fn run_app() -> Result<(), String> {
         },
         app,
     );
+    // Dropping the runtime would wait for blocking jobs (decoding, scans) and
+    // keep a closed app running.
+    drop(_enter);
+    rt.shutdown_timeout(Duration::from_secs(1));
     drop(instance);
     result
 }
