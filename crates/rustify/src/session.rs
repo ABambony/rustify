@@ -1229,7 +1229,25 @@ impl Desk {
                                 self.v.entered = ctx.time;
                                 self.v.loading_done = Some(ctx.time)
                             }
+                            let facets = if let Page::Home(h) = p.as_ref() {
+                                h.chips
+                                    .iter()
+                                    .filter(|c| !c.id.is_empty())
+                                    .map(|c| Route::Home(c.id.clone()))
+                                    .collect::<Vec<_>>()
+                            } else {
+                                Vec::new()
+                            };
                             self.pages.insert(r, p);
+                            for facet in facets {
+                                if facet != self.route
+                                    && !self.pages.contains_key(&facet)
+                                    && !self.loading.contains_key(&facet)
+                                    && !self.errors.contains_key(&facet)
+                                {
+                                    self.reload(facet);
+                                }
+                            }
                         }
                         Err(e) => {
                             if self.pages.contains_key(&r) {

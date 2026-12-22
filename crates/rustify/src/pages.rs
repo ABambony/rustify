@@ -1101,42 +1101,42 @@ impl Desk {
         let w = ui.available_width();
         let top = ui.next_pos().y;
         let reduce = self.extra.reduce;
-        let ease = if self.v.home_prev.is_some() && !reduce {
-            stage::phase(ui.ctx.time, self.v.home_at, 0.32)
+        let switching = self.v.home_prev.is_some();
+        let t = if switching && !reduce {
+            ((ui.ctx.time - self.v.home_at) / 0.14).clamp(0., 1.) as f32
         } else {
             1.
         };
-        if ease < 1. {
+        if t < 1. {
             ui.ctx.request_repaint();
         }
-        let prev = if ease < 1. {
-            self.v.home_prev.clone()
-        } else {
-            None
-        };
         let dir = if self.v.home_dir == 0. {
             1.
         } else {
             self.v.home_dir
         };
-        let mut max_h = 0f32;
-        if let Some(old) = &prev {
-            let old_h = self.home_layer(ui, old, vec2(-dir * 36. * ease, 0.), 1. - ease, top, w, 0);
-            max_h = max_h.max(old_h);
+        // Swap the facet immediately and let only the new content ease in
+        // slightly. The outgoing copy must not linger or ghost underneath.
+        let eased = 1. - (1. - t).powi(3);
+        let alpha = if switching && !reduce {
+            0.84 + 0.16 * eased
+        } else {
+            1.
+        };
+        let off = if switching && !reduce {
+            dir * 12. * (1. - eased)
+        } else {
+            0.
+        };
+        let entered = self.v.entered;
+        if switching {
+            // The whole facet animates; skip the per-card page reveal on top.
+            self.v.entered = f64::NEG_INFINITY;
         }
-        let new_alpha = if prev.is_some() { ease } else { 1. };
-        let new_h = self.home_layer(
-            ui,
-            h,
-            vec2(dir * 36. * (1. - ease), 0.),
-            new_alpha,
-            top,
-            w,
-            1,
-        );
-        max_h = max_h.max(new_h);
-        ui.allocate(vec2(w, max_h));
-        if ease >= 1. {
+        let new_h = self.home_layer(ui, h, vec2(off, 0.), alpha, top, w, 1);
+        self.v.entered = entered;
+        ui.allocate(vec2(w, new_h));
+        if t >= 1. {
             self.v.home_prev = None;
         }
     }
