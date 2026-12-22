@@ -280,7 +280,7 @@ impl Desk {
                     && l.owner != "Unknown"
                     && ui.link(&format!("View owner  ·  {}", l.owner)).clicked()
                 {
-                    self.go(Route::User(format!("spotify:user:{}", l.owner)))
+                    self.go(Route::User(format!("spotify:user:{}", l.owner_id)))
                 }
                 self.tracks(
                     ui,

@@ -164,7 +164,9 @@ pub struct PlaylistPage {
     pub uri: String,
     pub title: String,
     pub description: String,
+    /// Name to show. Links to the profile use `owner_id`.
     pub owner: String,
+    pub owner_id: String,
     pub art: ImageSet,
     pub color: Option<u32>,
     pub tracks: Vec<Track>,
@@ -1339,6 +1341,7 @@ pub fn parse_playlist_page(v: &Value, uri: &str) -> PlaylistPage {
         uri: uri.to_string(),
         title: summary.title,
         description: summary.description,
+        owner_id: summary.owner.clone(),
         owner: summary.owner,
         art: summary.art,
         color: None,
@@ -1977,11 +1980,31 @@ fn gql_playlist_uri(uri: &str) -> &str {
     }
 }
 
+/// Name and username of a playlist owner. Newer accounts have a generated
+/// username, so it is shown only when there is no name.
+fn owner_names(owner: Option<&Value>) -> (String, String) {
+    let field = |key| {
+        owner
+            .and_then(|o| o.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let id = field("username").unwrap_or("");
+    let name = if id.eq_ignore_ascii_case("spotify") {
+        "Spotify"
+    } else {
+        // "You" marks the viewer's own playlists.
+        field("name").filter(|n| *n != "You").unwrap_or(id)
+    };
+    (name.to_string(), id.to_string())
+}
+
 fn normalize_playlist_owner(page: &mut PlaylistPage, viewer: Option<&str>) {
     if page.owner.is_empty() {
         page.owner = "Unknown".to_string();
     } else if viewer
-        .map(|v| v.eq_ignore_ascii_case(&page.owner))
+        .map(|v| v.eq_ignore_ascii_case(&page.owner_id))
         .unwrap_or(false)
     {
         page.owner = "You".to_string();
@@ -1999,16 +2022,7 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
         .and_then(|d| d.as_str())
         .map(strip_html)
         .unwrap_or_default();
-    let owner_raw = pl
-        .pointer("/ownerV2/data/username")
-        .and_then(|o| o.as_str())
-        .or_else(|| pl.pointer("/ownerV2/data/name").and_then(|o| o.as_str()))
-        .unwrap_or("");
-    let owner = if owner_raw.eq_ignore_ascii_case("spotify") {
-        "Spotify".to_string()
-    } else {
-        owner_raw.to_string()
-    };
+    let (owner, owner_id) = owner_names(pl.pointer("/ownerV2/data"));
     let art = pl
         .get("images")
         .map(image_set_from_images)
@@ -2023,6 +2037,7 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
         title,
         description,
         owner,
+        owner_id,
         art,
         color: None,
         tracks: Vec::new(),
@@ -2409,19 +2424,11 @@ pub struct LibraryV3 {
 }
 
 fn library_owner(v: Option<&Value>, viewer: Option<&str>) -> String {
-    let raw = v
-        .and_then(|p| p.get("username").or_else(|| p.get("name")))
-        .and_then(|x| x.as_str())
-        .unwrap_or("");
-    if raw.eq_ignore_ascii_case("spotify") {
-        "Spotify".into()
-    } else if viewer
-        .map(|viewer| viewer.eq_ignore_ascii_case(raw))
-        .unwrap_or(false)
-    {
+    let (name, id) = owner_names(v);
+    if viewer.is_some_and(|viewer| !id.is_empty() && viewer.eq_ignore_ascii_case(&id)) {
         "You".into()
     } else {
-        raw.to_string()
+        name
     }
 }
 
@@ -3373,6 +3380,23 @@ mod tests {
     }
 
     #[test]
+    fn a_playlist_owner_is_named_like_a_person() {
+        let owner = |v: Value| library_owner(Some(&v), Some("me"));
+        let login = "31abcdefghijklmnopqrstuvw0xy";
+        assert_eq!(owner(json!({"username": login, "name": "Anna"})), "Anna");
+        // Without a name the username is all there is.
+        assert_eq!(owner(json!({"username": login, "name": " "})), login);
+        assert_eq!(owner(json!({"username": login})), login);
+        assert_eq!(owner(json!({"username": "ME", "name": "Mira"})), "You");
+        assert_eq!(owner(json!({"username": login, "name": "You"})), login);
+        // Somebody else may be called like the login of the viewer.
+        assert_eq!(owner(json!({"username": login, "name": "me"})), "me");
+        assert_eq!(owner(json!({"username": "spotify", "name": "Spotify"})), "Spotify");
+        assert_eq!(owner(json!({"name": "Spotify"})), "Spotify");
+        assert_eq!(library_owner(None, Some("")), "");
+    }
+
+    #[test]
     fn parses_playlist_summary_with_picture_size() {
         let v = json!({
             "attributes": {"name": "Top", "description": "desc", "pictureSize": [
@@ -3465,7 +3489,12 @@ mod tests {
         let mut page = graphql_playlist_meta(pl, "spotify:playlist:p");
         assert_eq!(page.title, "Mix");
         assert_eq!(page.description, "desc");
-        assert_eq!(page.owner, "viewer");
+        assert_eq!((page.owner.as_str(), page.owner_id.as_str()), ("Viewer", "viewer"));
+        let mut own = page.clone();
+        normalize_playlist_owner(&mut own, Some("VIEWER"));
+        assert_eq!(own.owner, "You");
+        normalize_playlist_owner(&mut page, Some("somebody"));
+        assert_eq!(page.owner, "Viewer");
         assert_eq!(page.total_tracks, 3);
         assert_eq!(page.art.sources.len(), 1);
         let raw = parse_graphql_playlist_page(pl, &mut page);
