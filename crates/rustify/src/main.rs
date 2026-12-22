@@ -18,6 +18,8 @@ mod native;
 mod pages;
 mod playback;
 mod session;
+#[cfg(any(not(windows), test))]
+mod canvas_codec;
 #[cfg(windows)]
 mod setup;
 mod shell;

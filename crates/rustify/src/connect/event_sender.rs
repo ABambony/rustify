@@ -1,6 +1,6 @@
 //! Playback reporting so Spotify sees listening history, stats and presence.
 use super::*;
-use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
+use ring::digest::{digest, SHA1_FOR_LEGACY_USE_ONLY};
 use rustify_core::user_data::data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -9,6 +9,8 @@ use std::time::Instant;
 
 const URL: &str = "https://spclient.wg.spotify.com/gabo-receiver-service/v3/events/";
 const PRESENCE: &str = "https://spclient.wg.spotify.com/presence2/publish/user/";
+const RESUME: &str =
+    "https://spclient.wg.spotify.com/herodotus/spotify.resumption.v1.ResumePointRevisionService/CreateResumePointRevision";
 const CLIENT_ID: [u8; 16] = [
     0x65, 0xb7, 0x08, 0x07, 0x3f, 0xc0, 0x48, 0x0e, 0xa9, 0x2a, 0x07, 0x72, 0x33, 0xca, 0x87, 0xbd,
 ];
@@ -232,6 +234,7 @@ impl Sender {
         put_bytes(&mut body, 1, &stream);
         let presence = presence_body(&report);
         let presence_url = format!("{PRESENCE}{username}");
+        let resume = resume_body(&report);
         let history = self
             .http
             .post(URL)
@@ -247,19 +250,35 @@ impl Sender {
             .header("Content-Type", "application/x-protobuf")
             .body(presence)
             .send();
-        let (history, social) = tokio::join!(history, social);
-        for result in [history, social] {
-            match result {
-                Ok(r) if r.status().is_success() => {}
-                Ok(r) => {
-                    #[cfg(not(test))]
-                    super::diagnostic("History HTTP", r.status().as_u16() as u64);
-                }
-                Err(_) => {
-                    #[cfg(not(test))]
-                    super::diagnostic("History HTTP", 0);
-                }
-            }
+        let revision = self
+            .http
+            .post(RESUME)
+            .bearer_auth(&token)
+            .header("Content-Type", "application/x-protobuf")
+            .header("Accept", "application/x-protobuf")
+            .body(resume)
+            .send();
+        let (history, social, revision) = tokio::join!(history, social, revision);
+        report_http("History HTTP", &history);
+        report_http("Presence HTTP", &social);
+        report_http("Resume HTTP", &revision);
+    }
+}
+
+fn report_http(event: &'static str, result: &reqwest::Result<reqwest::Response>) {
+    match result {
+        Ok(r) if r.status().is_success() => {}
+        Ok(r) => {
+            #[cfg(not(test))]
+            super::diagnostic(event, r.status().as_u16() as u64);
+            #[cfg(test)]
+            let _ = (event, r);
+        }
+        Err(_) => {
+            #[cfg(not(test))]
+            super::diagnostic(event, 0);
+            #[cfg(test)]
+            let _ = event;
         }
     }
 }
@@ -312,6 +331,21 @@ fn presence_body(r: &PlayReport) -> Vec<u8> {
     let mut state = Vec::new();
     put_bytes(&mut state, 6, &track);
     state
+}
+
+fn resume_body(r: &PlayReport) -> Vec<u8> {
+    let mut snapshot = Vec::new();
+    put_str(&mut snapshot, 6, &r.track_uri);
+    let mut revision = Vec::new();
+    put_bytes(&mut revision, 2, &snapshot);
+    let mut created = Vec::new();
+    put_varint_field(&mut created, 1, r.end_ms / 1000);
+    put_varint_field(&mut created, 2, (r.end_ms % 1000) * 1_000_000);
+    put_bytes(&mut revision, 3, &created);
+    let mut body = Vec::new();
+    put_str(&mut body, 2, "spotify:list:play-history:v1");
+    put_bytes(&mut body, 4, &revision);
+    body
 }
 
 fn app_desktop() -> Vec<u8> {
@@ -556,4 +590,46 @@ fn decode_hex16(s: &str) -> Option<[u8; 16]> {
         out[i] = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resume_body_matches_spotify_layout() {
+        let report = PlayReport {
+            track_uri: "spotify:track:3FZoov0ORtnr8TznSNI1y2".into(),
+            context_uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M".into(),
+            context_index: 0,
+            shuffle: false,
+            start_ms: 0,
+            end_ms: 1_797_933_862_889,
+            duration_ms: 198_840,
+        };
+        assert_eq!(
+            hex(&resume_body(&report)),
+            "121c73706f746966793a6c6973743a706c61792d686973746f72793a763122361226322473706f746966793a747261636b3a33465a6f6f76304f52746e7238547a6e534e493179321a0c08a696a9d90610c0a0f4a703"
+        );
+    }
+
+    #[test]
+    fn presence_body_keeps_track_fields() {
+        let report = PlayReport {
+            track_uri: "spotify:track:3FZoov0ORtnr8TznSNI1y2".into(),
+            context_uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M".into(),
+            context_index: 4,
+            shuffle: false,
+            start_ms: 0,
+            end_ms: 1_797_933_862_889,
+            duration_ms: 198_840,
+        };
+        let body = presence_body(&report);
+        assert!(body
+            .windows(report.track_uri.len())
+            .any(|w| w == report.track_uri.as_bytes()));
+        assert!(body
+            .windows(report.context_uri.len())
+            .any(|w| w == report.context_uri.as_bytes()));
+    }
 }

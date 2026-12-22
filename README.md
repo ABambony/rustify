@@ -142,7 +142,7 @@ For a per-user installation, extract the Linux tar.gz and run `./install.sh` ins
 - queue, shuffle, repeat, autoplay, and smooth track transitions;
 - Incremental playback of Ogg Vorbis, FLAC, and local files with a small audio buffer and a disk cache;
 - Basic/Pro equalizer (6/12 bands), presets, auto preamp, limiter, spectrum, and effects: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
-- Lyrics, Canvas (Windows), and Discord Rich Presence with a built-in application;
+- Lyrics, Canvas, and Discord Rich Presence with a built-in application;
 - system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
 - Spotify DJ for eligible Premium accounts: open DJ beside the volume slider, then type a request, pick a suggestion, or let DJ choose. DJ's spoken introductions bypass the music equalizer. Use **Skip speech** to skip one introduction or **Auto-skip voice** to skip all of them;
 - [Spotify Connect (beta)](#spotify-connect-beta) for two-way playback control and device switching;
@@ -209,6 +209,8 @@ Updates and discussion: [Telegram — @rustify_official](https://t.me/rustify_of
 
 Spotify Connect is enabled by default. It registers this installation with Spotify and shares playback state, including the current Spotify track, position, volume, and upcoming tracks. Local files are excluded. You can turn it off in **Settings → Playback**.
 
+When Connect is enabled, Rustify also reports completed plays to Spotify (recently played / play history, stream summaries, and listening-activity presence) so Recents, Last.fm and stats match the official client. It sends two playback events plus resume-point and presence updates per play, not the full desktop telemetry stream.
+
 Rustify keeps a local `connect.log` in its data directory for troubleshooting. It records timestamps, connection and playback events, status codes, and retry delays. It resets at 64 KiB and excludes tokens, device IDs, and track details.
 
 Tokens and settings are stored locally:
@@ -223,10 +225,8 @@ Tokens, keys, and `session.json` are never committed to the repository.
 
 - Widevine / MP4 video tracks (music videos, video podcasts) are not supported;
 - audiobooks on a free account may require Premium (PlayPlay license 403);
-- Canvas video is currently Windows-only;
 - Connect is experimental. Remote queue reordering, local network pairing, and Jam are unavailable;
-- Spotify DJ plays spoken introductions between tracks;
-- play history is not sent to the server (Recents are read-only).
+- Spotify DJ plays spoken introductions between tracks.
 
 ## License and third-party resources
 

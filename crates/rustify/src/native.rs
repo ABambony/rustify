@@ -1,6 +1,6 @@
 //! Native platform services: folder picker and Canvas frame decoding.
 //! Windows uses shell/Media Foundation; other desktops use desktop dialogs and
-//! leave Canvas video decoding unavailable for now.
+//! the cross-platform Canvas decoder (`canvas_codec`).
 use super::Arc;
 
 #[cfg(windows)]
@@ -48,8 +48,9 @@ pub fn pick_folder() -> Option<String> {
 }
 
 #[cfg(not(windows))]
-pub fn decode_canvas(_bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
-    None
+pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
+    use super::worker::{FPS, VH, VW};
+    super::canvas_codec::decode(&bytes, VW as usize, VH as usize, FPS)
 }
 
 #[cfg(windows)]
