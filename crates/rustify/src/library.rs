@@ -241,6 +241,7 @@ impl Desk {
         u: &str,
         ts: &[Track],
         editable: Option<&PlaylistPage>,
+        order: Option<&[usize]>,
         limit: Option<usize>,
     ) {
         if ts.is_empty() {
@@ -314,17 +315,19 @@ impl Desk {
             0.,
             Color::white(0.1),
         );
-        let n = limit.unwrap_or(ts.len()).min(ts.len());
+        let len = order.map_or(ts.len(), |o| o.len().min(ts.len()));
+        let n = limit.unwrap_or(len).min(len);
         let area = row(ui, 60. * n as f32);
         let first = ((ui.clip.top() - area.top()) / 60.).floor().max(0.) as usize;
         let last = (((ui.clip.bottom() - area.top()) / 60.).ceil().max(0.) as usize).min(n);
         for i in first..last {
-            let t = &ts[i];
+            let src = order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
+            let t = &ts[src];
             let b = sub(area, 0., 60. * i as f32, w, 58.);
             let id = ui.make_id(("track", limit, i, &t.uri));
             let source = editable.and_then(|l| {
                 l.uids
-                    .get(i)
+                    .get(src)
                     .filter(|x| !x.is_empty())
                     .map(|x| (u.to_owned(), x.clone()))
             });
@@ -484,6 +487,13 @@ impl Desk {
                 if self.track_blocked(t) {
                     ui.ctx
                         .toast(Some(Icon::Warning), tr("This artist is blocked."));
+                } else if let Some(order) = order {
+                    let ordered: Vec<Track> = order
+                        .iter()
+                        .filter_map(|&j| ts.get(j))
+                        .cloned()
+                        .collect();
+                    self.play_index(name, u, &ordered, i)
                 } else {
                     self.play_index(name, u, ts, i)
                 }
@@ -572,7 +582,7 @@ impl Desk {
                 tr("Add a music folder or adjust your search."),
             )
         } else {
-            self.tracks(ui, tr("Local Files"), LOCAL, songs, None, None)
+            self.tracks(ui, tr("Local Files"), LOCAL, songs, None, None, None)
         }
     }
     pub fn settings(&mut self, ui: &mut Ui) {
