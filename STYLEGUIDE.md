@@ -10,6 +10,7 @@ The library comes first. Most sessions start with something already saved, so th
 - **The page is for content.** A page starts with its title and its songs, not with a banner. At 1340 x 844 a playlist shows at least 11 songs, at 760 x 540 at least 5. `lab::walk::every_size` fails below that.
 - **Side panels push the page, they never cover it.** Only menus, the DJ and dialogs float over content.
 - **Quiet until needed.** Play buttons on cards, row menus and column tools appear on hover or keyboard focus.
+- **One thing plays, one thing says so.** A list marks it once, with an accent name and `bars`. In a history with repeats that is the last play (`playing_now`). The pause button takes the place of the bars under the pointer.
 
 ## Layout
 

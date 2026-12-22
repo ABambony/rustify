@@ -132,6 +132,12 @@ fn inside(ui: &Ui, a: Rect) -> bool {
 fn fallback(c: &Card) -> Icon {
     if is_liked(&c.uri) { Icon::Heart } else { Icon::Music }
 }
+/// The one entry that is playing now: the last play of the song, or else of the list it comes
+/// from. An evening with one record leaves both in the history many times over.
+fn playing_now(items: &[RecentItem], song: &str, list: &str) -> Option<usize> {
+    let last = |uri: &str| items.iter().position(|i| !uri.is_empty() && (i.uri == uri || is_liked(&i.uri) && is_liked(uri)));
+    last(song).or_else(|| last(list))
+}
 
 impl Desk {
     pub fn page(&mut self, ui: &mut Ui, route: &Route, p: Option<&Page>) {
@@ -493,7 +499,8 @@ impl Desk {
         let n = first.cards.len();
         let n = if n > cols { n - n % cols } else { n };
         for (i, b) in cells(ui, n, cols, vec2(12., 8.), 56.) {
-            self.entry(ui, b, &first.cards[i])
+            let c = &first.cards[i];
+            self.entry(ui, i, b, c, self.audio.is_context_active(&c.uri))
         }
         for s in &h.sections[1..] {
             self.shelf_strip(ui, &s.title, &s.cards)
@@ -522,17 +529,21 @@ impl Desk {
             return;
         }
         let cols = columns(ui);
+        let song = self.audio.now_playing.as_ref().map_or("", |t| &t.uri);
+        let now = playing_now(&r.items, song, &self.audio.context_uri);
+        let mut before = 0;
         for group in r.items.chunk_by(|a, b| day(&a.added_at, false) == day(&b.added_at, false)) {
             let title = day(&group[0].added_at, false);
             ui.space(20.);
             section_title(ui, if title.is_empty() { "Earlier" } else { &title });
             ui.space(8.);
-            for (i, b) in cells(ui, group.len(), cols, vec2(12., 8.), 56.) {
-                let i = &group[i];
+            for (n, b) in cells(ui, group.len(), cols, vec2(12., 8.), 56.) {
+                let i = &group[n];
                 let round = i.kind == EntityKind::Artist;
                 let c = Card { uri: i.uri.clone(), kind: i.kind, title: i.title.clone(), subtitle: i.subtitle.clone(), art: i.art.clone(), color: i.color, round, track: None };
-                self.entry(ui, b, &c)
+                self.entry(ui, before + n, b, &c, now == Some(before + n))
             }
+            before += group.len();
         }
         self.paging(ui, r.next_offset, 50)
     }
@@ -699,7 +710,7 @@ impl Desk {
             let (x, y, w) = if tall { (16., z + 24., b.width() - 32. - 52. * h) } else { (132., 34., b.width() - 148. - 60. * h) };
             text(ui, sub(b, x, y, w, 30.), &c.title, 22., Weight::Bold, WHITE);
             text(ui, sub(b, x, y + 30., w, 20.), &strip_html(&c.subtitle), 14., Weight::Regular, MUTED);
-            d.card_play(ui, r.id, sub(b, b.width() - 60., if tall { b.height() - 60. } else { 42. }, 44., 44.), c, h)
+            d.card_play(ui, r.id, sub(b, b.width() - 60., if tall { b.height() - 60. } else { 42. }, 44., 44.), c, h.max(d.plays(c)))
         })
     }
 
@@ -733,21 +744,28 @@ impl Desk {
             text(ui, sub(b, 1., w + 7., w - 2., 21.), &c.title, 14.5, Weight::Semibold, if on { ACCENT } else { WHITE });
             text(ui, sub(b, 1., w + 27., w - 2., 19.), &strip_html(&c.subtitle), 13., Weight::Regular, MUTED);
             let z = (w * 0.26).clamp(36., 48.);
-            d.card_play(ui, r.id, sub(b, w - z - 9., w - z - 9., z, z), c, h)
+            d.card_play(ui, r.id, sub(b, w - z - 9., w - z - 9., z, z), c, h.max(d.plays(c)))
         })
     }
-    /// A compact card: cover, name, one grey line.
-    fn entry(&mut self, ui: &mut Ui, b: Rect, c: &Card) {
+    /// A compact card: cover, name, one grey line. It is the `n`-th on its page, where the same
+    /// one may come again, and `on` marks what is playing.
+    fn entry(&mut self, ui: &mut Ui, n: usize, b: Rect, c: &Card, on: bool) {
         let art = sub(b, 4., 4., 48., 48.);
-        self.card(ui, ("entry", &c.uri), b, c, self.card_target(c), (art, false), |d, ui, r, h| {
+        self.card(ui, ("entry", n, &c.uri), b, c, self.card_target(c), (art, false), |d, ui, r, h| {
             ui.painter().fill(b, 10., Color::white(0.07 + 0.06 * h));
             // Square for artists too, so a grid of these keeps one left edge.
             d.cover(ui, art, &c.art, false, fallback(c));
-            let on = d.audio.is_context_active(&c.uri);
             let w = b.width() - 72. - 40. * h.max(on as u8 as f32);
             text(ui, sub(b, 64., 8., w, 20.), &c.title, 14.5, Weight::Semibold, if on { ACCENT } else { WHITE });
             text(ui, sub(b, 64., 29., w, 18.), &strip_html(&c.subtitle), 12.5, Weight::Regular, MUTED);
-            d.card_play(ui, r.id, sub(b, b.width() - 44., 12., 32., 32.), c, h)
+            let a = sub(b, b.width() - 44., 12., 32., 32.);
+            if on && h < 0.99 {
+                let old = ui.opacity;
+                ui.opacity *= 1. - h;
+                bars(ui, a.center(), 15., d.audio.is_playing());
+                ui.opacity = old;
+            }
+            d.card_play(ui, r.id, a, c, h)
         })
     }
     fn shelf_strip(&mut self, ui: &mut Ui, title: &str, cards: &[Card]) {
@@ -1019,7 +1037,10 @@ impl Desk {
                 }
             }
         } else if autoplay {
-            if let Some(r) = Route::link(&c.uri) {
+            if self.current(&c.uri) {
+                // Its button says Pause, also when the song came from a list.
+                self.toggle()
+            } else if let Some(r) = Route::link(&c.uri) {
                 self.play_route(ctx, r)
             } else if c.uri.starts_with("spotify:author:") || c.uri.starts_with("spotify:genre:") {
                 self.go(Route::Search(c.title.clone()))
@@ -1032,21 +1053,21 @@ impl Desk {
             self.open(ctx, &c.uri)
         }
     }
-    fn card_play(&self, ui: &mut Ui, id: Id, b: Rect, c: &Card, h: f32) -> bool {
+    /// 1 while the card plays, 0 otherwise.
+    fn plays(&self, c: &Card) -> f32 {
+        self.playing(if is_liked(&c.uri) { LIKED } else { &c.uri }) as u8 as f32
+    }
+    /// The play button of a card, as visible as `shown` says.
+    fn card_play(&self, ui: &mut Ui, id: Id, b: Rect, c: &Card, shown: f32) -> bool {
         // Register the same target on every frame, even when the overlay is transparent.
-        let u = if c.uri == LIKED_SONGS_URI {
-            LIKED
-        } else {
-            &c.uri
-        };
-        let on = self.playing(u);
+        let u = if is_liked(&c.uri) { LIKED } else { &c.uri };
         let busy = self.v.pending_play.as_ref().is_some_and(|r| r.uri() == u);
         let old = ui.opacity;
         let key = id.with("play-overlay");
-        if !busy && !on && !ui.ctx.shows_focus(ui.make_id(key)) {
-            ui.opacity *= h
+        if !busy && !ui.ctx.shows_focus(ui.make_id(key)) {
+            ui.opacity *= shown
         }
-        let clicked = play(ui, key, b, on, busy);
+        let clicked = play(ui, key, b, self.plays(c) > 0., busy);
         ui.opacity = old;
         clicked
     }
@@ -1101,6 +1122,16 @@ fn play_target_survives_hover_and_press() {
     assert_eq!(clicks, 1)
 }
 
+#[test]
+fn what_plays_is_marked_once_in_the_history() {
+    let items: Vec<_> = ["spotify:track:a", LIKED_SONGS_URI, "spotify:track:b", LIKED_SONGS_URI, "spotify:track:a", "spotify:album:x"]
+        .map(|uri| RecentItem { uri: uri.into(), ..Default::default() })
+        .into();
+    assert_eq!(playing_now(&items, "spotify:track:a", LIKED), Some(0), "the last play of the song");
+    assert_eq!(playing_now(&items, "spotify:track:new", LIKED), Some(1), "the list when the song is not there");
+    assert_eq!(playing_now(&items, "spotify:track:new", ""), None);
+    assert_eq!(playing_now(&items, "", ""), None);
+}
 #[test]
 fn a_page_with_missing_fields_shows_only_what_is_known() {
     let tracks = vec![Track { uri: "spotify:track:x".into(), ..Default::default() }];

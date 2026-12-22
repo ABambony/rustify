@@ -285,7 +285,15 @@ fn browse() -> Page {
 }
 fn recents() -> Page {
     let cards = ALBUMS.iter().map(album_card).chain(PLAYLISTS.iter().map(list_card)).chain(ARTISTS.iter().map(artist_card));
-    let items: Vec<RecentItem> = cards.enumerate().map(|(i, c)| RecentItem { added_at: format!("2026-12-{:02}T19:00:00Z", 22 - i as u32 / 3), ..recent_item_from_card(&c) }).collect();
+    let mut items: Vec<RecentItem> = cards.map(|c| recent_item_from_card(&c)).collect();
+    // One song on repeat, and the album it is from.
+    let (song, album) = (recent_item_from_track(&all_tracks()[1]), items[0].clone());
+    for (at, item) in [(0, &song), (3, &song), (4, &album), (8, &song)] {
+        items.insert(at, item.clone())
+    }
+    for (i, item) in items.iter_mut().enumerate() {
+        item.added_at = format!("2026-12-{:02}T19:00:00Z", 22 - i as u32 / 3)
+    }
     Page::Recent(RecentsPage { total_count: items.len() as u64, items, next_offset: None })
 }
 fn words(uri: &str) -> Page {

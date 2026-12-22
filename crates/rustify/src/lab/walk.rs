@@ -198,6 +198,9 @@ async fn every_page() {
     ] {
         w.go(route).await;
         w.save(name);
+        let mut ids = HashSet::new();
+        let twice = w.host.ctx.access_nodes().iter().find(|n| !ids.insert(n.id)).map(|n| n.label.clone());
+        assert!(twice.is_none(), "{name}: two widgets share the state of {twice:?}");
     }
     w.go(Route::home()).await;
     for (name, pane) in [("22-queue", Pane::Queue), ("23-lyrics", Pane::Lyrics), ("24-details", Pane::Details), ("25-devices", Pane::Connect), ("26-output", Pane::AudioOutput)] {
@@ -460,6 +463,28 @@ async fn keyboard_alone() {
     }
     w.wait().await;
     w.save("61-tab-in-page");
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn a_song_in_the_history_pauses() {
+    let mut w = Walk::new(NORMAL).await;
+    w.play("water", 1, 74_000, false).await;
+    w.go(Route::Recents(0)).await;
+    w.save("62-recents-playing");
+    // The song is there three times. The pointer wakes only the one below it.
+    let song = |w: &Walk, n: usize| w.host.ctx.access_nodes().iter().filter(|n| n.label == "Long Way Down to Water" && n.rect.left() > 320. && n.rect.height() > 50.).nth(n).expect("the song and its album").rect;
+    let last = song(&w, 0);
+    w.at(vec2(last.right() - 28., last.center().y));
+    w.wait().await;
+    w.save("63-recents-hover");
+    let list = w.desk().audio.context_uri.clone();
+    w.press(vec2(last.right() - 28., last.center().y));
+    w.wait().await;
+    let audio = w.desk().audio.clone();
+    assert!(audio.paused && audio.context_uri == list, "the button says Pause");
+    w.press(vec2(last.right() - 28., last.center().y));
+    w.wait().await;
+    assert!(w.desk().audio.is_playing() && w.desk().audio.context_uri == list && w.desk().audio.position_ms > 70_000);
 }
 /// Fast and out-of-order input. Nothing here waits for motion or loading to finish.
 #[tokio::test(flavor = "multi_thread")]
