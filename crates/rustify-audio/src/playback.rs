@@ -3,6 +3,8 @@ use crate::eq::{EqRuntime, EqShared, EQ_BANDS};
 use crate::pulse;
 use crate::StreamDecoder;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(target_os = "linux")]
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -223,6 +225,27 @@ impl Output {
     }
 }
 
+/// ALSA lists a device once for every way to open it, a dozen times in all. `sysdefault` takes any
+/// format and shares the device with other apps. What it leaves out, like HDMI, has `plughw`,
+/// which at least takes any format.
+#[cfg(target_os = "linux")]
+fn one_way_each(list: Vec<(String, String)>) -> Vec<(String, String)> {
+    let shared = |id: &str| id.starts_with("alsa:sysdefault:CARD=");
+    // Some systems list cards by name and by number. By number is what cpal adds to all of them.
+    let direct = |id: &str| {
+        id.strip_prefix("alsa:plughw:CARD=")
+            .is_some_and(|card| card.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let names: HashSet<_> = list
+        .iter()
+        .filter(|(id, _)| shared(id))
+        .map(|(_, name)| name.clone())
+        .collect();
+    list.into_iter()
+        .filter(|(id, name)| shared(id) || direct(id) && !names.contains(name))
+        .collect()
+}
+
 impl Player {
     /// Stable host ID and user-facing name of each local audio output.
     pub fn outputs() -> Vec<(String, String)> {
@@ -234,14 +257,17 @@ impl Player {
         let Ok(devices) = host.output_devices() else {
             return Vec::new();
         };
-        devices
+        let list = devices
             .filter_map(|d| {
                 Some((
                     d.id().ok()?.to_string(),
                     d.description().ok()?.name().to_owned(),
                 ))
             })
-            .collect()
+            .collect();
+        #[cfg(target_os = "linux")]
+        let list = one_way_each(list);
+        list
     }
 
     pub fn play(samples: &[f32], sample_rate: u32, channels: u16) -> Result<Self, String> {
@@ -670,5 +696,44 @@ impl Player {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alsa_devices_are_listed_once() {
+        let (mic, screen) = ("fifine Microphone, USB Audio", "HDA ATI HDMI, PL2445H");
+        let list = [
+            (
+                "alsa:null",
+                "Discard all samples (playback) or generate zero samples (capture)",
+            ),
+            ("alsa:default", "Default ALSA Output"),
+            ("alsa:plughw:CARD=HDMI,DEV=10", screen),
+            ("alsa:sysdefault:CARD=Microphone", mic),
+            ("alsa:front:CARD=Microphone,DEV=0", mic),
+            ("alsa:surround51:CARD=Microphone,DEV=0", mic),
+            ("alsa:hdmi:CARD=HDMI,DEV=4", screen),
+            ("alsa:hw:CARD=0,DEV=0", mic),
+            ("alsa:plughw:CARD=0,DEV=0", mic),
+            // Two screens of the same model.
+            ("alsa:plughw:CARD=2,DEV=10", screen),
+            ("alsa:plughw:CARD=2,DEV=11", screen),
+        ];
+        let list = list
+            .map(|(id, name)| (id.to_owned(), name.to_owned()))
+            .to_vec();
+        let ids: Vec<_> = one_way_each(list).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(
+            ids,
+            [
+                "alsa:sysdefault:CARD=Microphone",
+                "alsa:plughw:CARD=2,DEV=10",
+                "alsa:plughw:CARD=2,DEV=11"
+            ]
+        );
     }
 }
