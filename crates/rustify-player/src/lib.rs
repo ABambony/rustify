@@ -1315,6 +1315,7 @@ impl Engine {
         let mut auto = self.pending_auto;
         self.pending_auto = false;
         let mut clean_attempted = false;
+        let mut play_uri = track.uri.clone();
         'load: loop {
             track = self.begin_track(track);
             if let Some(clip) = &track.narration {
@@ -1331,6 +1332,7 @@ impl Engine {
                         if let Some(next) = self.queue.next_track(true) {
                             self.sync_queue_state();
                             track = next;
+                            play_uri = track.uri.clone();
                             continue 'load;
                         }
                         self.fail("DJ voice unavailable".into());
@@ -1347,6 +1349,7 @@ impl Engine {
                 };
                 if self.drain_during_load() {
                     if self.take_loaded_pending(&mut track, &mut auto) {
+                        play_uri = track.uri.clone();
                         continue 'load;
                     }
                     return;
@@ -1357,15 +1360,15 @@ impl Engine {
                 }
                 return;
             }
-            let fetched = if let Some((format, file)) = self.cache.open(&track.uri) {
+            let fetched = if let Some((format, file)) = self.cache.open(&play_uri) {
                 Ok((format, StreamDecoder::cached(file)))
             } else {
                 self.rt
-                    .block_on(self.sp.fetch_decrypted_ogg_cached(&track.uri, Some(&self.cache)))
+                    .block_on(self.sp.fetch_decrypted_ogg_cached(&play_uri, Some(&self.cache)))
                     .map(|(format, data)| {
                         // On a cache miss the download has just been written to disk.
                         // Release its buffer before starting a long playback session.
-                        let decoder = match self.cache.open(&track.uri) {
+                        let decoder = match self.cache.open(&play_uri) {
                             Some((f, file)) if f == format => StreamDecoder::cached(file),
                             _ => StreamDecoder::audio(data),
                         };
@@ -1374,6 +1377,7 @@ impl Engine {
             };
             if self.drain_during_load() {
                 if self.take_loaded_pending(&mut track, &mut auto) {
+                    play_uri = track.uri.clone();
                     continue 'load;
                 }
                 return;
@@ -1399,7 +1403,7 @@ impl Engine {
                             found
                         });
                         if let Some(clean) = clean {
-                            track = clean;
+                            play_uri = clean.uri;
                             continue 'load;
                         }
                     }
@@ -1414,6 +1418,7 @@ impl Engine {
                             self.auto_skips = self.auto_skips.saturating_add(1);
                             self.sync_queue_state();
                             track = next;
+                            play_uri = track.uri.clone();
                             continue 'load;
                         }
                     }

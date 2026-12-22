@@ -1638,7 +1638,7 @@ impl Desk {
             Icon::Music
         };
         self.cover(ui, sub(b, 5., 5., z, z), &c.art, c.round, fallback);
-        let width = b.width() - z - 34. - 35.;
+        let width = b.width() - z - 34. - 45.;
         text(
             ui,
             sub(b, z + 17., b.height() * 0.5 - 22., width, 25.),
@@ -1663,7 +1663,7 @@ impl Desk {
         if self.card_play(
             ui,
             r.id,
-            sub(a, a.width() - 43., a.height() * 0.5 - 17., 34., 34.),
+            sub(a, a.width() - 53., a.height() * 0.5 - 17., 34., 34.),
             c,
             h.max(0.82),
         ) {

@@ -7,6 +7,15 @@ fn restore_for_account(saved: &str, current: &str) -> bool {
     saved.is_empty() || current.is_empty() || saved.eq_ignore_ascii_case(current)
 }
 
+fn history_label(item: &RecentItem) -> Option<(String, String)> {
+    (item.kind == EntityKind::Track).then(|| {
+        (
+            item.title.trim().to_lowercase(),
+            item.subtitle.trim().to_lowercase(),
+        )
+    })
+}
+
 fn merge_search_history(
     local: &[RecentItem],
     server: &[RecentItem],
@@ -15,12 +24,18 @@ fn merge_search_history(
     let hidden: HashSet<&str> = hidden.iter().map(String::as_str).collect();
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let mut seen_labels = HashSet::new();
     for item in local.iter().chain(server) {
         if item.uri.is_empty()
             || hidden.contains(item.uri.as_str())
             || !seen.insert(item.uri.clone())
         {
             continue;
+        }
+        if let Some(label) = history_label(item) {
+            if !seen_labels.insert(label) {
+                continue;
+            }
         }
         out.push(item.clone());
     }
@@ -299,28 +314,59 @@ impl Desk {
             return;
         }
         self.extra.hidden_recent.retain(|u| u != &item.uri);
-        self.extra.local_recent.retain(|x| x.uri != item.uri);
+        let label = history_label(&item);
+        self.extra
+            .local_recent
+            .retain(|x| x.uri != item.uri && label.as_ref().is_none_or(|l| history_label(x).as_ref() != Some(l)));
         self.extra.local_recent.insert(0, item.clone());
         self.extra.local_recent.truncate(80);
         self.jobs.save_recent_search(item.uri);
         self.save();
     }
     pub fn remove_history_item(&mut self, uri: &str) {
-        let mut was_search = false;
-        if let Some(pos) = self.v.history_searches.iter().position(|x| x.uri == uri) {
-            self.v.history_searches.remove(pos);
-            was_search = true;
+        let label = self
+            .v
+            .history_searches
+            .iter()
+            .chain(&self.extra.local_recent)
+            .find(|x| x.uri == uri)
+            .and_then(history_label);
+        let matches = |x: &RecentItem| {
+            x.uri == uri
+                || label
+                    .as_ref()
+                    .is_some_and(|l| history_label(x).as_ref() == Some(l))
+        };
+        let mut removed = Vec::new();
+        for x in self
+            .v
+            .history_searches
+            .iter()
+            .chain(&self.extra.local_recent)
+        {
+            if matches(x) && !removed.contains(&x.uri) {
+                removed.push(x.uri.clone());
+            }
         }
-        if let Some(pos) = self.extra.local_recent.iter().position(|x| x.uri == uri) {
-            self.extra.local_recent.remove(pos);
-            was_search = true;
+        let before = self.v.history_searches.len() + self.extra.local_recent.len();
+        self.v.history_searches.retain(|x| !matches(x));
+        self.extra.local_recent.retain(|x| !matches(x));
+        let was_search = before != self.v.history_searches.len() + self.extra.local_recent.len();
+        for u in &removed {
+            if !self.extra.hidden_recent.iter().any(|h| h == u) {
+                self.extra.hidden_recent.push(u.clone());
+            }
         }
-        if !self.extra.hidden_recent.iter().any(|u| u == uri) {
+        if removed.is_empty() && !self.extra.hidden_recent.iter().any(|u| u == uri) {
             self.extra.hidden_recent.push(uri.to_string());
         }
         self.save();
         if was_search {
-            self.jobs.remove_recent_searches(vec![uri.to_string()]);
+            self.jobs.remove_recent_searches(if removed.is_empty() {
+                vec![uri.to_string()]
+            } else {
+                removed
+            });
         }
     }
     pub fn clear_history(&mut self) {
@@ -1696,7 +1742,7 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_search_history, restore_for_account, RecentItem};
+    use super::{merge_search_history, restore_for_account, EntityKind, RecentItem};
 
     fn recent(uri: &str) -> RecentItem {
         RecentItem {
@@ -1734,5 +1780,24 @@ mod tests {
                 "spotify:artist:y"
             ]
         );
+    }
+
+    #[test]
+    fn search_history_merges_clean_and_explicit_releases() {
+        let track = |uri: &str| RecentItem {
+            uri: uri.into(),
+            kind: EntityKind::Track,
+            title: "A Ki$s From Your Gun".into(),
+            subtitle: "M4S".into(),
+            ..Default::default()
+        };
+        let local = vec![track("spotify:track:explicit")];
+        let server = vec![
+            track("spotify:track:clean"),
+            track("spotify:track:explicit"),
+        ];
+        let items = merge_search_history(&local, &server, &[]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].uri, "spotify:track:explicit");
     }
 }
