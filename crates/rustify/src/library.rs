@@ -262,8 +262,12 @@ impl Desk {
                 .any(|t| t.album.as_ref().is_some_and(|al| !al.name.is_empty()));
         let has_plays = ts.iter().any(|t| t.playcount.is_some());
         let plays = has_plays && if album { w >= 900. } else { w >= 700. };
+        let liked_page = u == LIKED || u == LIKED_SONGS_URI;
+        let added = liked_page && w > 820.;
+        const DATE_W: f32 = 150.;
+        let date_x = w - 164. - 12. - DATE_W;
         let title_w = if album {
-            (w * 0.43 - 36.).max(120.)
+            (w * if added { 0.38 } else { 0.43 } - 36.).max(120.)
         } else {
             w - 267. - if plays { 151. } else { 0. }
         };
@@ -272,7 +276,7 @@ impl Desk {
             ui,
             sub(head, 14., 0., 20., 28.),
             "#",
-            13.,
+            14.5,
             Weight::Medium,
             FAINT,
         );
@@ -293,6 +297,16 @@ impl Desk {
                 Weight::Medium,
                 FAINT,
             )
+        }
+        if added {
+            text(
+                ui,
+                sub(head, date_x, 0., DATE_W, 28.),
+                tr("Date added"),
+                13.,
+                Weight::Medium,
+                FAINT,
+            );
         }
         if plays {
             center(
@@ -372,9 +386,9 @@ impl Desk {
                     ui,
                     index,
                     &(i + 1).to_string(),
-                    13.,
+                    15.,
                     Weight::Regular,
-                    FAINT.fade(1. - vis),
+                    MUTED.fade(1. - vis),
                 );
             }
             self.cover(ui, sub(b, 44., 7., 44., 44.), &t.art, false, Icon::Music);
@@ -417,13 +431,28 @@ impl Desk {
                 }
             }
             if let Some(al) = t.album.as_ref().filter(|_| album) {
-                let album_w = (w - title_w - 295. - if plays { 140. } else { 0. }).max(60.);
+                let album_w = (w
+                    - title_w
+                    - 295.
+                    - if plays { 140. } else { 0. }
+                    - if added { DATE_W + 24. } else { 0. })
+                .max(60.);
                 let a = sub(b, title_w + 119., 0., album_w, 58.);
                 let (link, h) = hit(ui, id.with("album"), a, &al.name);
                 text(ui, a, &al.name, 14., Weight::Regular, MUTED.lerp(WHITE, h));
                 if link.clicked() && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
                 }
+            }
+            if added {
+                text(
+                    ui,
+                    sub(b, date_x, 0., DATE_W, 58.),
+                    &format_added_at(&t.added_at),
+                    13.5,
+                    Weight::Regular,
+                    MUTED,
+                );
             }
             if plays {
                 if let Some(n) = t.playcount {

@@ -303,10 +303,10 @@ pub fn artist_links(
 /// Draws the explicit-content badge at the start of `a` and returns the
 /// horizontal offset for the following text.
 pub fn explicit_badge(ui: &mut Ui, a: Rect) -> f32 {
-    let badge = rect(a.left(), a.center().y - 8., 17., 16.);
-    ui.painter().fill(badge, 4.5, Color::white(0.24));
-    center(ui, badge, "E", 11., Weight::Semibold, WHITE);
-    22.
+    let badge = rect(a.left(), a.center().y - 9., 19., 18.);
+    ui.painter().fill(badge, 5.5, Color::white(0.26));
+    center(ui, badge, "E", 12.5, Weight::Bold, WHITE);
+    24.
 }
 
 /// Mint-green verified seal with a transparent check cutout (matches the badge asset).

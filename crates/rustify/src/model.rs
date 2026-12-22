@@ -646,6 +646,100 @@ pub fn friendly(e: &str) -> &'static str {
         tr("Couldn’t load this item. Check your connection and try again.")
     }
 }
+fn parse_iso_seconds(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    let num = |start: usize, len: usize| -> Option<i64> {
+        std::str::from_utf8(&b[start..start + len]).ok()?.parse().ok()
+    };
+    let (y, m, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (hh, mm, ss) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + i64::from(m <= 2), m, d)
+}
+
+fn ago_key(lang: Language, n: i64, unit: &str) -> String {
+    let one = match lang {
+        Language::Russian => n % 10 == 1 && n % 100 != 11,
+        _ => n == 1,
+    };
+    let few = matches!(lang, Language::Russian | Language::Polish) && {
+        let last = n % 10;
+        let last2 = n % 100;
+        (2..=4).contains(&last) && !(12..=14).contains(&last2)
+    };
+    if one {
+        format!("{{count}} {unit} ago")
+    } else if few {
+        format!("{{count}} {unit}s few ago")
+    } else if matches!(lang, Language::Russian | Language::Polish) {
+        format!("{{count}} {unit}s many ago")
+    } else {
+        format!("{{count}} {unit}s ago")
+    }
+}
+
+pub fn format_added_at(iso: &str) -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let Some(ts) = parse_iso_seconds(iso) else {
+        return String::new();
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let diff = (now - ts).max(0);
+    if diff < 60 {
+        return tr("Just now").into();
+    }
+    let lang = i18n::current();
+    let (n, unit) = if diff < 3_600 {
+        (diff / 60, "minute")
+    } else if diff < 86_400 {
+        (diff / 3_600, "hour")
+    } else if diff < 7 * 86_400 {
+        (diff / 86_400, "day")
+    } else if diff < 28 * 86_400 {
+        (diff / (7 * 86_400), "week")
+    } else {
+        let (y, m, d) = civil_from_days(ts.div_euclid(86_400));
+        if lang == Language::English {
+            const MONTHS: [&str; 12] = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            return format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y);
+        }
+        return format!("{d:02}.{m:02}.{y}");
+    };
+    tf(&ago_key(lang, n, unit), &[("count", &n.to_string())])
+}
+
 pub fn sidebar_index(route: &Route) -> Option<usize> {
     match route {
         Route::Home(_) => Some(0),
