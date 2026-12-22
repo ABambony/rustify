@@ -986,6 +986,7 @@ impl Desk {
         );
         heading(ui, tr("Keyboard shortcuts"));
         shortcuts(ui);
+        crate::hotkeys::settings(ui);
     }
     fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
         let a = row(ui, 48.);

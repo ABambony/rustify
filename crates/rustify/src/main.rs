@@ -6,9 +6,11 @@ mod credits;
 mod css;
 mod dj;
 mod equalizer;
+mod hotkeys;
 mod i18n;
 mod instance;
 mod media;
+mod mini;
 mod model;
 mod stage;
 mod verse;
@@ -17,6 +19,7 @@ use rust_glass::winit::window::{Fullscreen, Window};
 mod canvas_codec;
 mod changes;
 mod library;
+mod local_mode;
 mod menus;
 mod native;
 mod pages;
@@ -67,18 +70,38 @@ enum Auth {
 }
 struct Rustify {
     window: Option<Arc<Window>>,
+    mini: mini::MiniWindow,
     auth: Auth,
     rx: mpsc::Receiver<Auth>,
     task: Option<tokio::task::JoinHandle<()>>,
     desk: Option<Desk>,
+    local: Option<local_mode::LocalDesk>,
     glow: Option<ImageId>,
     login_since: Option<f64>,
     css: css::CssWatcher,
+    global_hotkeys: hotkeys::Controller,
 }
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
 }
 impl Rustify {
+    fn enter_local_mode(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.rx = mpsc::channel().1;
+        self.auth = Auth::Start(tr("Sign in when you’re ready."));
+        self.local = Some(local_mode::LocalDesk::open());
+    }
+
+
+    /// Explicit local mini-player open; safe for a configurable hotkey.
+    pub fn open_mini_player(&mut self) -> bool {
+        let Some(w) = self.window.as_deref() else { return false; };
+        if self.mini.active() { return self.mini.enter(w); }
+        if self.local.is_none() && !self.desk.as_ref().is_some_and(Desk::can_mini_player) { return false; }
+        self.mini.enter(w)
+    }
     fn sync_tray_visibility(&self) {
         if let Some(w) = &self.window {
             let shown = w.is_visible() != Some(false) && w.is_minimized() != Some(true);
@@ -95,17 +118,23 @@ impl Rustify {
                 tray::Command::Hide => hide = true,
                 tray::Command::Quit => quit = true,
                 tray::Command::Toggle => {
-                    if let Some(d) = self.desk.as_mut() {
+                    if let Some(local) = self.local.as_mut() {
+                        local.toggle()
+                    } else if let Some(d) = self.desk.as_mut() {
                         d.toggle()
                     }
                 }
                 tray::Command::Next => {
-                    if let Some(d) = self.desk.as_mut() {
+                    if let Some(local) = self.local.as_mut() {
+                        local.skip(1)
+                    } else if let Some(d) = self.desk.as_mut() {
                         d.skip(1)
                     }
                 }
                 tray::Command::Previous => {
-                    if let Some(d) = self.desk.as_mut() {
+                    if let Some(local) = self.local.as_mut() {
+                        local.skip(-1)
+                    } else if let Some(d) = self.desk.as_mut() {
                         d.skip(-1)
                     }
                 }
@@ -141,7 +170,48 @@ impl Rustify {
             tray::set_visible(false);
         }
     }
+    fn pump_hotkeys(&mut self) {
+        use hotkeys::Action;
+        let mut volume_steps = 0i32;
+        for action in self.global_hotkeys.poll(self.local.is_some() || self.desk.is_some()) {
+            match action {
+                Action::RestoreMiniPlayer => { let _ = self.open_mini_player(); }
+                Action::VolumeUp => volume_steps += 1,
+                Action::VolumeDown => volume_steps -= 1,
+                action => {
+                    if let Some(local) = self.local.as_mut() {
+                        match action {
+                            Action::PlayPause => local.toggle(),
+                            Action::Next => local.skip(1),
+                            Action::Previous => local.skip(-1),
+                            _ => (),
+                        }
+                    } else if let Some(d) = self.desk.as_mut() {
+                        match action {
+                            Action::PlayPause => d.toggle(),
+                            Action::Next => d.skip(1),
+                            Action::Previous => d.skip(-1),
+                            _ => (),
+                        }
+                    }
+                }
+            }
+        }
+        let delta = volume_steps as f32 * 0.05;
+        if volume_steps != 0 {
+            if let Some(local) = self.local.as_mut() {
+                local.set_volume(local.volume() + delta);
+            } else if let Some(d) = self.desk.as_mut() {
+                d.set_volume_active((d.audio.volume + delta).clamp(0., 1.));
+            }
+        }
+    }
+
     fn shutdown(&mut self) {
+        self.global_hotkeys.stop();
+        if let Some(local) = self.local.as_mut() {
+            local.save();
+        }
         if let Some(d) = self.desk.as_mut() {
             d.save();
             d.connect.close();
@@ -297,6 +367,11 @@ impl Rustify {
                         Weight::Regular,
                         MUTED,
                     );
+                    let local = sub(a, 0., 251., w, 47.);
+                    if update_secondary(ui, local, tr("Use local player")) {
+                        self.enter_local_mode();
+                        return;
+                    }
                     let slot = if retry {
                         primary
                     } else {
@@ -313,6 +388,10 @@ impl Rustify {
                     ui.in_rect("busy", sub(a, w * 0.5 - 14., 210., 28., 28.), |ui| {
                         ui.spinner();
                     });
+                    let local = sub(a, 0., 274., w, 49.);
+                    if update_secondary(ui, local, tr("Use local player")) {
+                        self.enter_local_mode();
+                    }
                     ui.ctx.request_repaint_after(Duration::from_millis(100));
                 }
             }
@@ -326,11 +405,15 @@ impl App for Rustify {
         !cfg!(windows)
     }
     fn minimized_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(400))
+        Some(Duration::from_millis(if self.local.as_ref().is_some_and(local_mode::LocalDesk::loop_active) {22} else {400}))
     }
     fn minimized_update(&mut self) {
         self.sync_tray_visibility();
         self.pump_tray();
+        self.pump_hotkeys();
+        if let Some(local) = self.local.as_mut() {
+            local.tick();
+        }
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
             if let Some(media) = &mut d.media {
@@ -362,6 +445,7 @@ impl App for Rustify {
     }
 
     fn setup(&mut self, ctx: &mut Context) {
+        self.global_hotkeys.set_waker(ctx.waker());
         ctx.theme.dark = true;
         ctx.theme.accent = ACCENT;
         ctx.theme.focus_ring = false;
@@ -373,7 +457,7 @@ impl App for Rustify {
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);
         self.glow = Some(glow(ctx));
-        if !signed_out().exists() {
+        if self.local.is_none() && !signed_out().exists() {
             self.connect(false)
         }
     }
@@ -381,6 +465,39 @@ impl App for Rustify {
         ctx.request_repaint_after(Duration::from_millis(400));
         self.sync_tray_visibility();
         self.pump_tray();
+        self.pump_hotkeys();
+        if let Some(local) = self.local.as_mut() {
+            css::apply_to_context(ctx, ACCENT);
+            if let Some(w) = self.window.as_deref() { self.mini.observe(w) }
+            let action = if self.mini.active() {
+                local.render_mini(ctx, self.glow.unwrap())
+            } else {
+                background(ctx, self.glow.unwrap(), 0x8056fa);
+                local.render(ctx)
+            };
+            match action {
+                local_mode::LocalUi::SignIn => {
+                    local.leave();
+                    self.local = None;
+                    self.global_hotkeys.stop();
+                    self.auth = Auth::Start(tr("Sign in when you’re ready."));
+                    self.login_since = None;
+                }
+                local_mode::LocalUi::Mini => {
+                    if self.open_mini_player() { ctx.set_focus(None) }
+                }
+                local_mode::LocalUi::Restore => {
+                    if let Some(w) = self.window.as_deref() { self.mini.exit(w) }
+                    ctx.set_focus(None);
+                    ctx.request_repaint();
+                }
+                local_mode::LocalUi::Continue => {}
+            }
+            if !self.mini.active() {
+                if let Some(w) = &self.window { chrome::controls(ctx, w) }
+            }
+            return;
+        }
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Auth::Ready(s) => {
@@ -404,14 +521,46 @@ impl App for Rustify {
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);
+        if let Some(w) = self.window.as_deref() {
+            self.mini.observe(w);
+        }
         if let Some(d) = self.desk.as_mut() {
             d.tick(ctx);
-            d.shell(ctx, self.glow.unwrap());
+            if self.mini.active() && !d.can_mini_player() {
+                if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+                d.v.mini_artwork.clear(ctx);
+            }
+            if self.mini.active() {
+                if let Some(action) = d.mini_ui(ctx, self.glow.unwrap()) {
+                    if action == mini::MiniAction::Restore {
+                        if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+                        d.v.mini_artwork.clear(ctx);
+                        ctx.set_focus(None);
+                        ctx.request_repaint();
+                    } else { d.mini_action(action); }
+                }
+            } else {
+                d.shell(ctx, self.glow.unwrap());
+                if std::mem::take(&mut d.v.mini_requested) && d.can_mini_player() {
+                    if let Some(w) = self.window.as_deref() {
+                        if self.mini.enter(w) {
+                            d.v.search_history_open = false;
+                            d.v.editing = false;
+                            d.v.volume_popup_anchor = None;
+                            ctx.set_focus(None);
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            }
             d.windows(self.window.as_deref());
             if d.v.logout {
                 if std::fs::write(signed_out(), b"").is_ok() && login::logout().is_ok() {
+                    if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+                    d.v.mini_artwork.clear(ctx);
                     d.shutdown(ctx);
                     self.desk = None;
+                    self.global_hotkeys.stop();
                     self.auth = Auth::Start(tr("Sign in to listen on this device."));
                 } else {
                     d.v.logout = false;
@@ -420,14 +569,19 @@ impl App for Rustify {
                 }
             }
         } else {
+            if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
             background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx)
         }
-        if let Some(w) = &self.window {
-            chrome::controls(ctx, w)
+        if !self.mini.active() {
+            if let Some(w) = &self.window { chrome::controls(ctx, w) }
         }
     }
     fn file_dropped(&mut self, _: &mut Context, p: &std::path::Path) {
+        if let Some(local) = self.local.as_mut() {
+            local.import(p.to_path_buf());
+            return;
+        }
         if let Some(d) = self.desk.as_mut() {
             if p.is_dir() {
                 d.add_folder(p.to_string_lossy().into_owned());
@@ -436,6 +590,14 @@ impl App for Rustify {
         }
     }
     fn close_requested(&mut self, ctx: &mut Context) -> bool {
+        if self.mini.active() && !tray::exiting() {
+            if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+            if let Some(d) = self.desk.as_mut() { d.v.mini_artwork.clear(ctx); }
+            if let Some(local) = self.local.as_mut() { local.clear_mini(ctx); }
+            ctx.set_focus(None);
+            ctx.request_repaint();
+            return false;
+        }
         let minimize = self
             .desk
             .as_ref()
@@ -467,15 +629,21 @@ fn run_app() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let _enter = rt.enter();
+    let explicit_local = std::env::args_os().any(|arg| arg == "--local");
+    let explicit_online = std::env::args_os().any(|arg| arg == "--online");
+    let use_local = explicit_local || (!explicit_online && local_mode::prefer_local());
     let app = Rustify {
         window: None,
+        mini: mini::MiniWindow::default(),
         auth: Auth::Start(tr("Sign in to listen on this device.")),
         rx: mpsc::channel().1,
         task: None,
         desk: None,
+        local: use_local.then(local_mode::LocalDesk::open),
         glow: None,
         login_since: None,
         css: css::CssWatcher::new(css::default_css_path()),
+        global_hotkeys: hotkeys::Controller::default(),
     };
     let result = run(
         Options {

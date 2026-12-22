@@ -269,7 +269,75 @@ mod volume_layout_tests {
         assert_eq!(volume_after_wheel(0.4, 0.), 0.4);
     }
 }
+/// Marker controls are separate from the existing shuffle/repeat controls.
+fn ab_marker_button(ui: &mut Ui, key: &str, a: Rect, symbol: &str, label: &str, selected: bool, enabled: bool) -> bool {
+    if !enabled {
+        let id = ui.make_id(key);
+        if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Button, a) {
+            n.label(label);
+            n.disabled = true;
+        }
+        center(ui, a, symbol, 13., Weight::Semibold, MUTED.fade(0.55));
+        return false;
+    }
+    let (r, h) = hit(ui, key, a, label);
+    if selected || h > 0. {
+        ui.painter().fill(a, Corner::Capsule, if selected { ACCENT.fade(0.22) } else { Color::white(h * 0.1) });
+    }
+    center(ui, a, symbol, 13., Weight::Semibold, if selected { ACCENT } else { WHITE });
+    if r.hovered {
+        tooltip(ui.ctx, r.id, a, label);
+    }
+    r.clicked()
+}
+
 impl Desk {
+    pub fn local_ab_available(&self) -> bool {
+        self.remote_target().is_none() && !self.audio.audio_loading
+            && (self.audio.playing || self.audio.paused)
+            && self.audio.duration_ms >= rustify_player::MIN_AB_GAP_MS
+            && self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none() && local_files::is_local_uri(&t.uri))
+    }
+
+    pub fn clear_local_ab(&self) {
+        if self.local_ab_available() {
+            self.player.send(PlayerCommand::LocalAbRepeat {
+                generation: self.audio.playback_generation,
+                action: rustify_player::AbRepeatAction::Clear,
+            });
+        }
+    }
+
+    fn ab_controls(&mut self, ui: &mut Ui, x: f32, y: f32) {
+        use rustify_player::{AbRepeat, AbRepeatAction, MIN_AB_GAP_MS};
+        let audio = &self.audio;
+        let action = |action| PlayerCommand::LocalAbRepeat {
+            generation: audio.playback_generation,
+            action,
+        };
+        let start = match audio.ab_repeat {
+            AbRepeat::Off => None,
+            AbRepeat::Start(ms) | AbRepeat::Active { start_ms: ms, .. } => Some(ms),
+        };
+        let a_label = match start {
+            Some(ms) => tf("Clear A–B repeat (A: {time})", &[("time", &format_ms(ms))]),
+            None => tr("Set loop start A").to_string(),
+        };
+        let a_ready = start.is_some() || audio.position_ms <= audio.duration_ms.saturating_sub(MIN_AB_GAP_MS);
+        if ab_marker_button(ui, "ab-start", rect(x - 23., y, 22., 38.), "A", &a_label, start.is_some(), a_ready) {
+            self.player.send(action(if start.is_some() { AbRepeatAction::Clear } else { AbRepeatAction::SetStart }));
+        }
+        let end = audio.ab_repeat.bounds().map(|(_, b)| b);
+        let b_label = match end {
+            Some(ms) => tf("Clear A–B repeat (B: {time})", &[("time", &format_ms(ms))]),
+            None => tr("Set loop end B (at least 0.5 s after A)").to_string(),
+        };
+        let b_ready = end.is_some() || start.is_some_and(|a| audio.position_ms >= a.saturating_add(MIN_AB_GAP_MS));
+        if ab_marker_button(ui, "ab-end", rect(x + 1., y, 22., 38.), "B", &b_label, end.is_some(), b_ready) {
+            self.player.send(action(if end.is_some() { AbRepeatAction::Clear } else { AbRepeatAction::SetEnd }));
+        }
+    }
+
     pub fn progress(&mut self, ui: &mut Ui, a: Rect) {
         let duration = self.audio.duration_ms.max(1);
         let mut pos = displayed_progress(self.audio.position_ms, duration, self.v.seek);
@@ -285,6 +353,22 @@ impl Desk {
                     .track_color(Color::white(0.18)),
             )
         });
+        if self.local_ab_available() {
+            let start = match self.audio.ab_repeat {
+                rustify_player::AbRepeat::Off => None,
+                rustify_player::AbRepeat::Start(ms) | rustify_player::AbRepeat::Active { start_ms: ms, .. } => Some(ms),
+            };
+            if let Some(start) = start {
+                let x = |ms: u64| b.left() + b.width() * (ms as f32 / duration as f32).clamp(0., 1.);
+                let ax = x(start);
+                ui.painter().fill(rect(ax - 1., b.top() + 3., 2., 6.), 1., ACCENT);
+                if let Some((_, end)) = self.audio.ab_repeat.bounds() {
+                    let bx = x(end);
+                    ui.painter().fill(rect(ax, b.top() + 4., (bx - ax).max(0.), 3.), 1., ACCENT.fade(0.7));
+                    ui.painter().fill(rect(bx - 1., b.top() + 3., 2., 6.), 1., ACCENT);
+                }
+            }
+        }
         if r.held {
             self.v.seek = Some(pos)
         }
@@ -682,21 +766,26 @@ impl Desk {
             }
         }
         let y = a.top() + 11.;
+        // Six transport items fit the existing minimum 267-DIP row.
+        let ab_available = self.local_ab_available();
+        let transport_x = if ab_available { x - 24. } else { x };
+        let outer = if ab_available { 86. } else { 110. };
+        let inner = if ab_available { 49. } else { 57. };
         if play(
             ui,
             "play",
-            rect(x - 22., y, 44., 44.),
+            rect(transport_x - 22., y, 44., 44.),
             audio.is_playing(),
             audio.audio_loading || self.v.pending_play.is_some(),
         ) {
             self.toggle()
         }
         for (dx, i, s, on) in [
-            (-110., Icon::Shuffle, tr("Shuffle"), audio.shuffle),
-            (-57., Icon::Backward, tr("Previous"), false),
-            (57., Icon::Forward, tr("Next"), false),
+            (-outer, Icon::Shuffle, tr("Shuffle"), audio.shuffle),
+            (-inner, Icon::Backward, tr("Previous"), false),
+            (inner, Icon::Forward, tr("Next"), false),
             (
-                110.,
+                outer,
                 if audio.repeat == RepeatMode::Track {
                     Icon::RepeatOne
                 } else {
@@ -717,7 +806,7 @@ impl Desk {
                     && icon(
                         ui,
                         "skip-dj",
-                        rect(x + dx - 19., y + 3., 38., 38.),
+                        rect(transport_x + dx - 19., y + 3., 38., 38.),
                         Icon::Music,
                         tr("Skip speech"),
                         false,
@@ -727,7 +816,7 @@ impl Desk {
                 }
                 continue;
             }
-            if icon(ui, s, rect(x + dx - 19., y + 3., 38., 38.), i, s, on) {
+            if icon(ui, s, rect(transport_x + dx - 19., y + 3., 38., 38.), i, s, on) {
                 match i {
                     Icon::Shuffle => self.toggle_shuffle_active(),
                     Icon::Backward => self.skip(-1),
@@ -735,6 +824,9 @@ impl Desk {
                     _ => self.cycle_repeat_active(),
                 }
             }
+        }
+        if ab_available {
+            self.ab_controls(ui, x + 111., y + 3.);
         }
         self.progress(ui, rect(edge, a.top() + 55., width, 32.));
         let right = a.right() - 14.;

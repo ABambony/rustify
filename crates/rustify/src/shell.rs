@@ -132,6 +132,8 @@ impl Desk {
             } else if self.v.editing {
                 ctx.set_focus(None);
                 self.v.editing = false
+            } else if self.local_ab_available() && self.audio.ab_repeat != rustify_player::AbRepeat::Off {
+                self.clear_local_ab();
             } else if self.v.fullscreen {
                 self.v.fullscreen = false
             } else if self.v.pane != Pane::None {
@@ -162,6 +164,14 @@ impl Desk {
         }
         if self.v.editing {
             return;
+        }
+        if self.can_mini_player() {
+            let before = ctx.input.keys.len();
+            ctx.input.keys.retain(|(key, m)| !(*key == Key::Char('m') && m.command && m.shift));
+            if ctx.input.keys.len() != before {
+                self.v.mini_requested = true;
+                return;
+            }
         }
         if ctx.input.take_key(Key::Space) {
             self.toggle()
@@ -801,6 +811,14 @@ impl Desk {
         let b = rect(a.right() - 42., y - 21., 42., 42.);
         region(ctx, "tools", a, |ui| {
             ui.opacity = chrome;
+            // Use only the gap between search and the profile control.
+            let gap = b.left() - search.right();
+            if self.can_mini_player() && gap >= 48. {
+                let mini = rect(search.right() + (gap - 36.) * 0.5, y - 18., 36., 36.);
+                if icon(ui, "mini", mini, Icon::ArrowsIn, tr("Mini player"), false) {
+                    self.v.mini_requested = true;
+                }
+            }
             let (r, t) = hit(ui, "me", b, tr("Profile and settings"));
             ui.painter().stroke(
                 b.expand(2.),

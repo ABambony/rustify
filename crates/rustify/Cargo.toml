@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 rust-glass = { path = "../../vendor/rust-glass" }
 rustify-core = { path = "../rustify-core" }
+rustify-audio = { path = "../rustify-audio" }
 rustify-player = { path = "../rustify-player" }
 tokio = { workspace = true, features = ["time"] }
 rust_h264 = "0.6.1"

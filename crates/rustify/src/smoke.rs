@@ -16,13 +16,16 @@ fn login_screens() {
     host.ctx.theme.dark = true;
     let mut app = Rustify {
         window: None,
+        mini: mini::MiniWindow::default(),
         auth: Auth::Start("Connect your Spotify account to get started."),
         rx: mpsc::channel().1,
         task: None,
         desk: None,
+        local: None,
         glow: Some(glow(&mut host.ctx)),
         login_since: None,
         css: css::CssWatcher::new(css::default_css_path()),
+        global_hotkeys: hotkeys::Controller::default(),
     };
     let save = |h: &Headless, name: &str| {
         if let Some(dir) = std::env::var_os("RUSTIFY_SETUP_SHOTS") {

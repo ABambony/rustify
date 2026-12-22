@@ -447,6 +447,8 @@ pub struct View {
     pub outputs: Option<Vec<(String, String)>>,
     pub history_tab: usize,
     pub fullscreen: bool,
+    pub mini_requested: bool,
+    pub mini_artwork: mini::MiniArtwork,
     pub volume_popup_anchor: Option<Rect>,
     pub media_tried: bool,
     pub media_error: bool,

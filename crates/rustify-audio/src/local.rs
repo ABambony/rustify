@@ -11,7 +11,7 @@ use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::meta::{Limit, MetadataOptions, MetadataRevision, StandardVisualKey};
 use symphonia::core::probe::Hint;
 
 fn extension_of(path: &Path) -> String {
@@ -303,9 +303,59 @@ pub fn probe_duration_ms(path: &Path) -> Option<u64> {
     }
 }
 
+/// Read a bounded embedded JPEG/PNG cover from a user-selected local file.
+/// This probes metadata only: no audio decode, provider or network request.
+pub fn probe_embedded_cover(path: &Path) -> Option<Vec<u8>> {
+    const MAX: usize = 8 * 1024 * 1024;
+    fn select(rev: &MetadataRevision) -> Option<Vec<u8>> {
+        rev.visuals().iter()
+            .filter(|v| v.data.len() <= MAX &&
+                matches!(v.media_type.as_str(), "image/jpeg" | "image/png"))
+            .min_by_key(|v| v.usage != Some(StandardVisualKey::FrontCover))
+            .map(|v| v.data.to_vec())
+    }
+    let file = File::open(path).ok()?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    let ext = extension_of(path);
+    if !ext.is_empty() { hint.with_extension(&ext); }
+    let limits = MetadataOptions {
+        limit_metadata_bytes: Limit::Maximum(MAX),
+        limit_visual_bytes: Limit::Maximum(MAX),
+    };
+    let mut probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &limits).ok()?;
+    if let Some(cover) = probed.metadata.get().as_mut()
+        .and_then(|m| m.skip_to_latest()).and_then(select) { return Some(cover); }
+    probed.format.metadata().skip_to_latest().and_then(select)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_cover_is_local_only_and_missing_is_none() {
+        let mut tag = Vec::new();
+        // ID3v2.3 APIC front cover, bounded test bytes; underlying file is WAV.
+        let payload = [b"\0image/png\0\x03\0".as_slice(), b"synthetic-cover"].concat();
+        tag.extend_from_slice(b"APIC");
+        tag.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        tag.extend_from_slice(&[0, 0]);
+        tag.extend_from_slice(&payload);
+        let n=tag.len() as u32;
+        let size=[(n>>21) as u8&127,(n>>14) as u8&127,(n>>7) as u8&127,n as u8&127];
+        let bytes=[b"ID3\x03\0\0".as_slice(),&size,&tag,&wav()].concat();
+        let path=std::env::temp_dir().join(format!("rustify-cover-{}-{}.wav", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::write(&path,&bytes).unwrap();
+        let found=probe_embedded_cover(&path);
+        std::fs::write(&path,wav()).unwrap();
+        let missing=probe_embedded_cover(&path);
+        let _=std::fs::remove_file(&path);
+        assert_eq!(found.as_deref(),Some(b"synthetic-cover".as_slice()));
+        assert!(missing.is_none());
+    }
 
     fn wav() -> Vec<u8> {
         let mut bytes = b"RIFF".to_vec();

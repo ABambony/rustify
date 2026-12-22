@@ -288,6 +288,11 @@ pub fn all_tracks() -> Vec<Track> {
     load_registry().iter().map(LocalFile::as_track).collect()
 }
 
+/// Probe embedded artwork only on a caller-selected local path.
+pub fn embedded_cover(path: &Path) -> Option<Vec<u8>> {
+    rustify_audio::local::probe_embedded_cover(path)
+}
+
 /// True for local-file URIs handled without any Spotify network request.
 pub fn is_local_uri(uri: &str) -> bool {
     uri.starts_with("spotify:local:")

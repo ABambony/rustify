@@ -180,6 +180,14 @@ The `.deb`, `.rpm`, Arch, AppImage, and `.tar.gz` downloads remain the standard 
 - one running copy: launching Rustify again brings the open window forward, and reinstalling closes it automatically;
 - Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`, and NixOS/Nix flake; macOS: universal `.dmg` and `.zip`.
 
+## Global media shortcuts
+
+On Windows, assign optional system-wide shortcuts under **Settings → Global shortcuts**. All six actions start off.
+Choose a modified shortcut for play/pause, next, previous, volume up/down, or opening the mini-player.
+Rustify registers only the chords you assign, reports conflicts and unregisters them on exit.
+Assignments are saved locally in `global-hotkeys.json`; Rustify does not capture other keystrokes.
+Global registration is currently unavailable on Linux and macOS, including Wayland. Existing in-app shortcuts are unchanged.
+
 ## Discord Rich Presence
 
 Open the Discord desktop app and enable **Settings → Discord Rich Presence → Share listening activity** in Rustify. Rustify uses its registered Discord application (`1583970475883626640`) through [Discord's desktop RPC](https://docs.discord.com/developers/discord-social-sdk/development-guides/setting-rich-presence#rich-presence-without-authentication). No bot token or separate launcher is needed.
@@ -266,3 +274,5 @@ assigned to an account, or synchronized. This does not migrate your server-side 
 ## License and third-party resources
 
 The project code is licensed under [MIT](LICENSE). The binary embeds clean-room PlayPlay resources from [SpotiRip-Lossless](https://github.com/mcbabel/SpotiRip-Lossless), licensed under CC BY-NC-SA 4.0; see `crates/rustify-core/src/playplay/data/NOTICE.md` for details.
+
+For the standalone offline workspace, see [Local player suite](docs/local-player-suite.md).
