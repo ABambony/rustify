@@ -75,12 +75,20 @@ fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
 }
 impl Rustify {
+    fn sync_tray_visibility(&self) {
+        if let Some(w) = &self.window {
+            let shown = w.is_visible() != Some(false) && w.is_minimized() != Some(true);
+            tray::set_visible(shown);
+        }
+    }
     fn pump_tray(&mut self) {
         let mut show = false;
+        let mut hide = false;
         let mut quit = false;
         while let Some(command) = tray::next() {
             match command {
                 tray::Command::Show => show = true,
+                tray::Command::Hide => hide = true,
                 tray::Command::Quit => quit = true,
                 tray::Command::Toggle => {
                     if let Some(d) = self.desk.as_mut() {
@@ -110,6 +118,7 @@ impl Rustify {
                 w.focus_window();
                 w.request_redraw();
             }
+            tray::set_visible(true);
             if let Some(d) = self.desk.as_mut() {
                 d.v.transition = Transition::Reveal;
                 d.v.transition_at = -1.;
@@ -121,6 +130,11 @@ impl Rustify {
             } else {
                 self.login_since = None;
             }
+        } else if hide {
+            if let Some(w) = &self.window {
+                w.set_visible(false);
+            }
+            tray::set_visible(false);
         }
     }
     fn shutdown(&mut self) {
@@ -306,6 +320,7 @@ impl App for Rustify {
         Some(Duration::from_millis(400))
     }
     fn minimized_update(&mut self) {
+        self.sync_tray_visibility();
         self.pump_tray();
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
@@ -332,6 +347,7 @@ impl App for Rustify {
     fn host_window(&mut self, w: Arc<Window>) {
         chrome::native_frame(&w, true);
         tray::init(w.clone());
+        tray::set_visible(true);
         self.window = Some(w)
     }
 
@@ -350,6 +366,8 @@ impl App for Rustify {
         }
     }
     fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+        ctx.request_repaint_after(Duration::from_millis(400));
+        self.sync_tray_visibility();
         self.pump_tray();
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -407,6 +425,7 @@ impl App for Rustify {
             .is_none_or(|d| d.extra.close_behavior == CloseBehavior::MinimizeToTray);
         if tray::enabled() && !tray::exiting() && minimize {
             ctx.hide_window();
+            tray::set_visible(false);
             return false;
         }
         self.shutdown();

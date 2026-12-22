@@ -3,6 +3,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Show,
+    Hide,
     Toggle,
     Next,
     Previous,
@@ -16,6 +17,10 @@ pub fn next() -> Option<Command> {
 
 pub fn status(tip: &str, playing: bool) {
     imp::status(tip, playing)
+}
+
+pub fn set_visible(visible: bool) {
+    imp::set_visible(visible)
 }
 
 pub fn enabled() -> bool {
@@ -48,6 +53,7 @@ mod imp {
         None
     }
     pub fn status(_tip: &str, _playing: bool) {}
+    pub fn set_visible(_visible: bool) {}
     pub fn enabled() -> bool {
         false
     }
@@ -77,6 +83,7 @@ mod imp {
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     static EXITING: AtomicBool = AtomicBool::new(false);
     static PLAYING: AtomicBool = AtomicBool::new(false);
+    static VISIBLE: AtomicBool = AtomicBool::new(true);
     static TIP: Mutex<String> = Mutex::new(String::new());
     static QUEUE: Mutex<VecDeque<Command>> = Mutex::new(VecDeque::new());
     static ICON: OnceLock<Vec<Pixmap>> = OnceLock::new();
@@ -185,11 +192,19 @@ mod imp {
             OwnedObjectPath::try_from(MENU_PATH.to_string()).unwrap()
         }
         fn activate(&self, _x: i32, _y: i32) {
-            push(Command::Show);
+            toggle_visibility();
         }
         fn context_menu(&self, _x: i32, _y: i32) {}
         fn secondary_activate(&self, _x: i32, _y: i32) {}
         fn scroll(&self, _delta: i32, _orientation: String) {}
+    }
+
+    fn toggle_visibility() {
+        push(if VISIBLE.load(Ordering::Relaxed) {
+            Command::Hide
+        } else {
+            Command::Show
+        });
     }
 
     fn item_props(id: i32) -> (Props, Vec<i32>) {
@@ -203,7 +218,13 @@ mod imp {
             p.insert("visible".into(), bval(true));
         } else {
             let label = match id {
-                1 => "Show Rustify",
+                1 => {
+                    if VISIBLE.load(Ordering::Relaxed) {
+                        "Hide Rustify"
+                    } else {
+                        "Show Rustify"
+                    }
+                }
                 2 => {
                     if PLAYING.load(Ordering::Relaxed) {
                         "Pause"
@@ -281,7 +302,7 @@ mod imp {
                 return;
             }
             match id {
-                1 => push(Command::Show),
+                1 => toggle_visibility(),
                 2 => push(Command::Toggle),
                 3 => push(Command::Next),
                 4 => push(Command::Previous),
@@ -337,19 +358,8 @@ mod imp {
     pub fn next() -> Option<Command> {
         QUEUE.lock().ok()?.pop_front()
     }
-    pub fn status(t: &str, playing: bool) {
-        PLAYING.store(playing, Ordering::Relaxed);
-        if let Ok(mut tip) = TIP.lock() {
-            *tip = t.to_owned();
-        }
+    fn refresh_menu() {
         let Some(conn) = CONN.get() else { return };
-        let _ = conn.emit_signal(
-            None::<&str>,
-            ITEM_PATH,
-            "org.kde.StatusNotifierItem",
-            "NewToolTip",
-            &(),
-        );
         let rev = REV.fetch_add(1, Ordering::Relaxed) + 1;
         let _ = conn.emit_signal(
             None::<&str>,
@@ -358,6 +368,40 @@ mod imp {
             "LayoutUpdated",
             &(rev, 0i32),
         );
+    }
+
+    pub fn status(t: &str, playing: bool) {
+        let playing_changed = PLAYING.swap(playing, Ordering::Relaxed) != playing;
+        let tip_changed = TIP
+            .lock()
+            .map(|mut tip| {
+                let changed = *tip != t;
+                if changed {
+                    *tip = t.to_owned();
+                }
+                changed
+            })
+            .unwrap_or(false);
+        if tip_changed {
+            if let Some(conn) = CONN.get() {
+                let _ = conn.emit_signal(
+                    None::<&str>,
+                    ITEM_PATH,
+                    "org.kde.StatusNotifierItem",
+                    "NewToolTip",
+                    &(),
+                );
+            }
+        }
+        if playing_changed {
+            refresh_menu();
+        }
+    }
+
+    pub fn set_visible(visible: bool) {
+        if VISIBLE.swap(visible, Ordering::Relaxed) != visible {
+            refresh_menu();
+        }
     }
     pub fn enabled() -> bool {
         ACTIVE.load(Ordering::Relaxed)
@@ -387,6 +431,7 @@ mod imp {
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     static EXITING: AtomicBool = AtomicBool::new(false);
+    static VISIBLE: AtomicBool = AtomicBool::new(true);
     static QUEUE: Mutex<VecDeque<Command>> = Mutex::new(VecDeque::new());
 
     fn push(command: Command) {
@@ -406,9 +451,13 @@ mod imp {
         unsafe impl NSObjectProtocol for TrayDelegate {}
 
         impl TrayDelegate {
-            #[unsafe(method(showRustify:))]
-            fn show(&self, _sender: Option<&AnyObject>) {
-                push(Command::Show);
+            #[unsafe(method(toggleVisibility:))]
+            fn toggle_visibility(&self, _sender: Option<&AnyObject>) {
+                push(if VISIBLE.load(Ordering::Relaxed) {
+                    Command::Hide
+                } else {
+                    Command::Show
+                });
             }
             #[unsafe(method(togglePlay:))]
             fn toggle(&self, _sender: Option<&AnyObject>) {
@@ -441,6 +490,7 @@ mod imp {
         item: Retained<NSStatusItem>,
         _delegate: Retained<TrayDelegate>,
         _menu: Retained<NSMenu>,
+        visibility: Retained<NSMenuItem>,
         play: Retained<NSMenuItem>,
     }
 
@@ -482,7 +532,8 @@ mod imp {
         let delegate = TrayDelegate::new(mtm);
         let target: &AnyObject =
             unsafe { &*(Retained::as_ptr(&delegate) as *const AnyObject) };
-        menu_item(&menu, mtm, "Show Rustify", sel!(showRustify:), target);
+        let visibility =
+            menu_item(&menu, mtm, "Hide Rustify", sel!(toggleVisibility:), target);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let play = menu_item(&menu, mtm, "Play", sel!(togglePlay:), target);
         menu_item(&menu, mtm, "Next track", sel!(nextTrack:), target);
@@ -495,6 +546,7 @@ mod imp {
                 item,
                 _delegate: delegate,
                 _menu: menu,
+                visibility,
                 play,
             })
         });
@@ -503,6 +555,15 @@ mod imp {
 
     pub fn next() -> Option<Command> {
         QUEUE.lock().ok()?.pop_front()
+    }
+
+    fn sync_visibility(tray: &MacTray) {
+        let label = if VISIBLE.load(Ordering::Relaxed) {
+            "Hide Rustify"
+        } else {
+            "Show Rustify"
+        };
+        tray.visibility.setTitle(&NSString::from_str(label));
     }
 
     pub fn status(tip: &str, playing: bool) {
@@ -514,9 +575,22 @@ mod imp {
                         button.setToolTip(Some(&NSString::from_str(tip)));
                     }
                     tray.play.setTitle(&NSString::from_str(label));
+                    sync_visibility(tray);
                 }
             }
         });
+    }
+
+    pub fn set_visible(visible: bool) {
+        if VISIBLE.swap(visible, Ordering::Relaxed) != visible {
+            TRAY.with(|cell| {
+                if let Some(tray) = &*cell.borrow() {
+                    if MainThreadMarker::new().is_some() {
+                        sync_visibility(tray);
+                    }
+                }
+            });
+        }
     }
 
     pub fn enabled() -> bool {
@@ -613,6 +687,14 @@ mod imp {
         unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() }
     }
 
+    fn shown() -> bool {
+        WINDOW.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|w| {
+                w.is_visible() != Some(false) && w.is_minimized() != Some(true)
+            })
+        })
+    }
+
     fn show_window(_raw: isize) {
         let window = WINDOW.with(|slot| slot.borrow().clone());
         if let Some(window) = window {
@@ -622,6 +704,14 @@ mod imp {
             window.request_redraw();
         }
         push(Command::Show);
+    }
+
+    fn hide_window() {
+        let window = WINDOW.with(|slot| slot.borrow().clone());
+        if let Some(window) = window {
+            window.set_visible(false);
+        }
+        push(Command::Hide);
     }
 
     fn menu_separator(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) {
@@ -642,7 +732,16 @@ mod imp {
         let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
             return;
         };
-        menu_item(menu, 1, "Show Rustify");
+        let visible = shown();
+        menu_item(
+            menu,
+            1,
+            if visible {
+                "Hide Rustify"
+            } else {
+                "Show Rustify"
+            },
+        );
         menu_separator(menu);
         menu_item(
             menu,
@@ -676,7 +775,13 @@ mod imp {
         let _ = unsafe { DestroyMenu(menu) };
         let _ = unsafe { PostMessageW(Some(w), WM_NULL, WPARAM(0), LPARAM(0)) };
         match command.0 as usize {
-            1 => show_window(raw),
+            1 => {
+                if visible {
+                    hide_window();
+                } else {
+                    show_window(raw);
+                }
+            }
             2 => push(Command::Toggle),
             3 => push(Command::Next),
             4 => push(Command::Previous),
@@ -791,6 +896,8 @@ mod imp {
             }
         }
     }
+
+    pub fn set_visible(_visible: bool) {}
 
     pub fn enabled() -> bool {
         ACTIVE.load(Ordering::Relaxed)
