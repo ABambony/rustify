@@ -816,19 +816,22 @@ impl Desk {
         if self.setting_switch(ui, tr("Energy saver · 30 fps"), self.extra.eco) {
             self.extra.eco ^= true
         }
-        let close_to_tray = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
-        if self.setting_switch(ui, tr("Close to tray"), close_to_tray) {
-            self.extra.close_behavior = if close_to_tray {
-                CloseBehavior::Quit
-            } else {
-                CloseBehavior::MinimizeToTray
-            };
-            self.save();
+        // Closing always quits where the window cannot be hidden (Wayland).
+        if tray::can_hide() {
+            let close_to_tray = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
+            if self.setting_switch(ui, tr("Close to tray"), close_to_tray) {
+                self.extra.close_behavior = if close_to_tray {
+                    CloseBehavior::Quit
+                } else {
+                    CloseBehavior::MinimizeToTray
+                };
+                self.save();
+            }
+            para(
+                ui,
+                tr("Keep Rustify in the tray when the window is closed. Turn off to quit immediately."),
+            );
         }
-        para(
-            ui,
-            tr("Keep Rustify in the tray when the window is closed. Turn off to quit immediately."),
-        );
         if self.setting_switch(ui, tr("Reduce motion"), self.extra.reduce) {
             self.extra.reduce ^= true
         }
