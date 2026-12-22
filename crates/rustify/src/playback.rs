@@ -479,10 +479,16 @@ impl Desk {
                     .right_targets
                     .push((cover.union(title).union(ar), Menu::track(t.clone(), None)));
                 let mut artist_targets = Vec::new();
+                let bar_artists = if t.explicit {
+                    let x = ar.left() + explicit_badge(ui, sub(ar, 0., 0., 17., ar.height()));
+                    rect(x, ar.top(), (ar.width() - 22.).max(0.), ar.height())
+                } else {
+                    ar
+                };
                 let artist_hit = artist_links(
                     ui,
                     ui.make_id("bar-artists"),
-                    ar,
+                    bar_artists,
                     &t.artists,
                     &t.artist_names,
                     14.,
@@ -725,9 +731,14 @@ impl Desk {
                 Weight::Semibold,
                 WHITE,
             );
+            let artist_x = if t.explicit {
+                47. + explicit_badge(ui, sub(b, 47., 21., 17., 19.))
+            } else {
+                47.
+            };
             text(
                 ui,
-                sub(b, 47., 21., b.width() - 52., 19.),
+                sub(b, artist_x, 21., (b.width() - artist_x - 5.).max(10.), 19.),
                 &t.artist_names,
                 12.,
                 Weight::Regular,

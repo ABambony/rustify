@@ -6,7 +6,7 @@ use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
 use rustify_core::catalog::{self, Track};
-use rustify_core::{ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError};
+use rustify_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
 
 /// How many consecutive license-restricted tracks auto-advance may skip before
 /// stopping with the last error.
@@ -22,6 +22,9 @@ fn relinked_uris() -> &'static Mutex<HashMap<String, String>> {
 }
 
 async fn resolve_track_uri(sp: &SpClient, uri: &str) -> String {
+    if !uri.starts_with("spotify:track:") {
+        return uri.to_string();
+    }
     if let Ok(guard) = relinked_uris().lock() {
         if let Some(resolved) = guard.get(uri) {
             return resolved.clone();
@@ -36,14 +39,6 @@ async fn resolve_track_uri(sp: &SpClient, uri: &str) -> String {
         guard.insert(resolved.clone(), resolved.clone());
     }
     resolved
-}
-
-async fn load_replacement_track(sp: &SpClient, uri: &str) -> Option<Track> {
-    let pf = Pathfinder::new(sp.api().clone());
-    let v = pf.get_track(uri).await.ok()?;
-    let t = v.pointer("/data/trackUnion").unwrap_or(&v);
-    let track = catalog::parse_track(t, uri);
-    (!track.uri.is_empty()).then_some(track)
 }
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -686,15 +681,6 @@ impl QueueModel {
             self.reset_shuffle(idx);
         }
         Some(track)
-    }
-
-    pub fn replace_current(&mut self, track: Track) {
-        if let Some(slot) = self.context_tracks.get_mut(self.context_index) {
-            *slot = track.clone();
-        }
-        if !track.uri.is_empty() {
-            self.seen_uris.insert(track.uri);
-        }
     }
 
     pub fn add_to_queue(&mut self, track: Track) {
@@ -1345,35 +1331,11 @@ impl Engine {
         }
     }
 
-    fn relink_track(&mut self, mut track: Track) -> Track {
-        if !track.uri.starts_with("spotify:track:") {
-            return track;
-        }
-        let original = track.uri.clone();
-        let resolved = self.rt.block_on(resolve_track_uri(&self.sp, &original));
-        if resolved == original {
-            return track;
-        }
-        if let Some(replacement) = self
-            .rt
-            .block_on(load_replacement_track(&self.sp, &resolved))
-        {
-            track = replacement;
-        } else {
-            track.uri = resolved;
-            track.explicit = false;
-        }
-        self.queue.replace_current(track.clone());
-        self.sync_queue_state();
-        track
-    }
-
     fn start_pending(&mut self, mut track: Track) {
         // Load/decrypt/decode with command draining between blocking stages.
         let mut auto = self.pending_auto;
         self.pending_auto = false;
         'load: loop {
-            track = self.relink_track(track);
             track = self.begin_track(track);
             if let Some(clip) = &track.narration {
                 match clip.decode() {
@@ -1415,15 +1377,16 @@ impl Engine {
                 }
                 return;
             }
-            let fetched = if let Some((format, file)) = self.cache.open(&track.uri) {
+            let play_uri = self.rt.block_on(resolve_track_uri(&self.sp, &track.uri));
+            let fetched = if let Some((format, file)) = self.cache.open(&play_uri) {
                 Ok((format, StreamDecoder::cached(file)))
             } else {
                 self.rt
-                    .block_on(self.sp.fetch_decrypted_ogg_cached(&track.uri, Some(&self.cache)))
+                    .block_on(self.sp.fetch_decrypted_ogg_cached(&play_uri, Some(&self.cache)))
                     .map(|(format, data)| {
                         // On a cache miss the download has just been written to disk.
                         // Release its buffer before starting a long playback session.
-                        let decoder = match self.cache.open(&track.uri) {
+                        let decoder = match self.cache.open(&play_uri) {
                             Some((f, file)) if f == format => StreamDecoder::cached(file),
                             _ => StreamDecoder::audio(data),
                         };

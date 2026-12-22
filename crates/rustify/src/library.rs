@@ -386,7 +386,12 @@ impl Desk {
                 Weight::Semibold,
                 WHITE.lerp(ACCENT, active),
             );
-            let artists = sub(b, 102., 29., title_w, 22.);
+            let artist_x = if t.explicit {
+                102. + explicit_badge(ui, sub(b, 102., 29., 17., 22.))
+            } else {
+                102.
+            };
+            let artists = sub(b, artist_x, 29., (title_w - (artist_x - 102.)).max(20.), 22.);
             let mut artist_targets = Vec::new();
             let artist_hit = artist_links(
                 ui,
