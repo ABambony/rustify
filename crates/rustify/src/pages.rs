@@ -1029,13 +1029,9 @@ impl Desk {
     fn home_sections(&mut self, ui: &mut Ui, h: &HomeData) {
         let width = ui.available_width();
         let first = &h.sections[0];
-        let cols = (width / 285.).floor().clamp(2., 5.) as usize;
+        let cols = (width / 285.).floor().clamp(2., 4.) as usize;
         let cols = cols.min(first.cards.len().max(1));
-        let n = if first.cards.len() <= cols * 3 {
-            first.cards.len()
-        } else {
-            cols * 2
-        };
+        let n = first.cards.len().min(cols * 2);
         let w = (width + 12.) / cols as f32 - 12.;
         for chunk in first.cards[..n].chunks(cols) {
             let b = row(ui, 65.);
@@ -1046,8 +1042,8 @@ impl Desk {
             }
         }
         ui.space(5.);
-        for (i, s) in h.sections.iter().enumerate() {
-            self.shelf(ui, &s.title, &s.cards[if i == 0 { n } else { 0 }..], i)
+        for (i, s) in h.sections.iter().enumerate().skip(1) {
+            self.shelf(ui, &s.title, &s.cards, i)
         }
     }
     fn home_layer(
@@ -1245,7 +1241,12 @@ impl Desk {
         let b = a.translate(vec2(0., d - 2. * h + 8. * (1. - reveal)));
         surface(ui, b, 17., h);
         let z = b.height() - 10.;
-        self.cover(ui, sub(b, 5., 5., z, z), &c.art, c.round, Icon::Music);
+        let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
+            Icon::Heart
+        } else {
+            Icon::Music
+        };
+        self.cover(ui, sub(b, 5., 5., z, z), &c.art, c.round, fallback);
         let width = b.width() - z - 34. - 35.;
         text(
             ui,
@@ -1363,7 +1364,12 @@ impl Desk {
             let opacity = ui.opacity;
             let reveal = self.reveal(ui, b);
             let cover = sub(b, 0., -4. * h, w, w).shrink(d * 2. + (1. - reveal) * w * 0.044);
-            self.cover(ui, cover, &c.art, c.round, Icon::Music);
+            let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
+                Icon::Heart
+            } else {
+                Icon::Music
+            };
+            self.cover(ui, cover, &c.art, c.round, fallback);
             text(
                 ui,
                 sub(b, 1., w + 9., w - 3., 23.),

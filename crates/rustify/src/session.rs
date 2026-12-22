@@ -460,6 +460,9 @@ impl Desk {
             self.go(r);
             return;
         }
+        if matches!(r, Route::Home(_)) && self.pages.contains_key(&r) {
+            self.reload(r.clone());
+        }
         let old = self.v.side_index;
         let dir = if index > old {
             1.
@@ -481,6 +484,9 @@ impl Desk {
         let target = sidebar_index(&r);
         if let Some(index) = target {
             self.v.side_index = index;
+        }
+        if matches!(r, Route::Home(_)) && self.pages.contains_key(&r) {
+            self.reload(r.clone());
         }
         let dir = match target {
             Some(index) if index < old => -1.,

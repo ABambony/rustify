@@ -876,6 +876,23 @@ pub fn parse_card(wrapper: &Value) -> Option<Card> {
                 track: None,
             })
         }
+        "UnknownType" => {
+            let uri = w.get("uri").and_then(|u| u.as_str()).unwrap_or("");
+            if uri == "spotify:user:@:collection" || uri == COLLECTION_TRACKS_URI {
+                Some(Card {
+                    uri: COLLECTION_TRACKS_URI.into(),
+                    kind: EntityKind::Playlist,
+                    title: "Liked Songs".into(),
+                    subtitle: "Collection".into(),
+                    art: ImageSet::default(),
+                    color: Some(0x7c5cff),
+                    round: false,
+                    track: None,
+                })
+            } else {
+                None
+            }
+        }
         "Track" => {
             let uri = w
                 .get("uri")
@@ -897,6 +914,93 @@ pub fn parse_card(wrapper: &Value) -> Option<Card> {
         }
         _ => None,
     }
+}
+
+fn parse_recent_entity(wrapper: &Value) -> Option<Card> {
+    let outer = wrapper.get("entity").unwrap_or(wrapper);
+    let data = outer.get("data")?;
+    if data.get("__typename").and_then(Value::as_str) != Some("Entity") {
+        return parse_card(outer);
+    }
+    let raw_uri = data
+        .get("uri")
+        .or_else(|| outer.get("_uri"))
+        .or_else(|| outer.get("uri"))
+        .and_then(Value::as_str)?;
+    let uri = if raw_uri == "spotify:user:@:collection" || raw_uri == COLLECTION_TRACKS_URI {
+        COLLECTION_TRACKS_URI
+    } else {
+        raw_uri
+    };
+    let title = data
+        .pointer("/identityTrait/name")
+        .and_then(Value::as_str)?;
+    let kind_name = data
+        .pointer("/entityTypeTrait/type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let typed = data
+        .pointer("/typedEntity/__typename")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let contributors = data
+        .pointer("/identityTrait/contributors/items")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.get("name").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let visual = data.get("visualIdentityTrait").unwrap_or(&Value::Null);
+    let mut art = image_set_any(visual);
+    if art.sources.is_empty() {
+        art = image_set_any(data.get("visuals").unwrap_or(&Value::Null));
+    }
+    let color = deep_color(visual).or_else(|| deep_color(data));
+    let labelled = |label: &str| {
+        if contributors.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} · {contributors}")
+        }
+    };
+    let (kind, round, subtitle) = if uri == COLLECTION_TRACKS_URI {
+        (EntityKind::Playlist, false, "Collection".to_string())
+    } else {
+        match (kind_name, typed) {
+            (_, "ArtistResponseWrapper") | ("ENTITY_TYPE_ARTIST", _) => {
+                (EntityKind::Artist, true, "Artist".into())
+            }
+            (_, "AlbumResponseWrapper") | ("ENTITY_TYPE_ALBUM", _) => {
+                (EntityKind::Album, false, labelled("Album"))
+            }
+            (_, "PlaylistResponseWrapper") | ("ENTITY_TYPE_PLAYLIST", _) => {
+                (EntityKind::Playlist, false, labelled("Playlist"))
+            }
+            (_, "TrackResponseWrapper") | ("ENTITY_TYPE_TRACK", _) => {
+                (EntityKind::Track, false, labelled("Track"))
+            }
+            (_, "PodcastOrAudiobookResponseWrapper")
+            | ("ENTITY_TYPE_PODCAST", _)
+            | ("ENTITY_TYPE_AUDIOBOOK", _) => (EntityKind::Other, false, labelled("Episode")),
+            (_, "EpisodeOrChapterResponseWrapper") | ("ENTITY_TYPE_EPISODE", _) => {
+                (EntityKind::Other, false, labelled("Episode"))
+            }
+            _ => (EntityKind::Other, false, String::new()),
+        }
+    };
+    Some(Card {
+        uri: uri.into(),
+        kind,
+        title: title.into(),
+        subtitle,
+        art,
+        color,
+        round,
+        track: None,
+    })
 }
 
 pub fn parse_home(v: &Value) -> HomeData {
@@ -950,7 +1054,20 @@ pub fn parse_home(v: &Value) -> HomeData {
             {
                 for item in items {
                     if let Some(content) = item.get("content") {
-                        if let Some(card) = parse_card(content) {
+                        if content.get("__typename").and_then(Value::as_str)
+                            == Some("ListResponseWrapper")
+                        {
+                            if let Some(list) = content
+                                .pointer("/data/items/items")
+                                .and_then(Value::as_array)
+                            {
+                                for entry in list {
+                                    if let Some(card) = parse_recent_entity(entry) {
+                                        cards.push(card);
+                                    }
+                                }
+                            }
+                        } else if let Some(card) = parse_card(content) {
                             cards.push(card);
                         }
                     }
@@ -3049,13 +3166,70 @@ mod tests {
         assert_eq!(home.chips.len(), 1);
         assert_eq!(home.sections.len(), 1);
         let cards = &home.sections[0].cards;
-        assert_eq!(cards.len(), 2);
+        assert_eq!(cards.len(), 3);
         assert_eq!(cards[0].kind, EntityKind::Album);
         assert_eq!(cards[0].subtitle, "Artist");
         assert_eq!(cards[0].color, Some(0x112233));
         assert_eq!(cards[1].kind, EntityKind::Playlist);
         assert_eq!(cards[1].subtitle, "Spotify");
         assert_eq!(cards[1].art.pick(300).as_deref(), Some("https://img/p"));
+        assert_eq!(cards[2].uri, COLLECTION_TRACKS_URI);
+        assert_eq!(cards[2].title, "Liked Songs");
+    }
+
+    #[test]
+    fn parses_home_recents_list() {
+        let v = json!({
+            "data": {"home": {
+                "sectionContainer": {"sections": {"items": [
+                    {
+                        "data": {"__typename": "HomeRecentlyPlayedSectionData", "title": {"transformedLabel": "Recents"}},
+                        "sectionItems": {"items": [
+                            {"content": {
+                                "__typename": "ListResponseWrapper",
+                                "data": {
+                                    "__typename": "List",
+                                    "items": {"items": [
+                                        {"entity": {
+                                            "__typename": "EntityResponseWrapper",
+                                            "_uri": "spotify:artist:a1",
+                                            "data": {
+                                                "__typename": "Entity",
+                                                "entityTypeTrait": {"type": "ENTITY_TYPE_ARTIST"},
+                                                "identityTrait": {"name": "Artist One"},
+                                                "typedEntity": {"__typename": "ArtistResponseWrapper"},
+                                                "uri": "spotify:artist:a1",
+                                                "visualIdentityTrait": {"sources": [{"url": "https://img/artist", "width": 300}]}
+                                            }
+                                        }},
+                                        {"entity": {
+                                            "__typename": "EntityResponseWrapper",
+                                            "_uri": "spotify:collection:tracks",
+                                            "data": {
+                                                "__typename": "Entity",
+                                                "entityTypeTrait": {"type": "ENTITY_TYPE_PLAYLIST"},
+                                                "identityTrait": {"name": "Liked Songs"},
+                                                "typedEntity": {"__typename": "UnknownType"},
+                                                "uri": "spotify:collection:tracks"
+                                            }
+                                        }}
+                                    ]}
+                                }
+                            }}
+                        ]}
+                    }
+                ]}}
+            }}
+        });
+        let home = parse_home(&v);
+        let cards = &home.sections[0].cards;
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].kind, EntityKind::Artist);
+        assert!(cards[0].round);
+        assert_eq!(cards[0].subtitle, "Artist");
+        assert_eq!(cards[0].art.pick(300).as_deref(), Some("https://img/artist"));
+        assert_eq!(cards[1].uri, COLLECTION_TRACKS_URI);
+        assert_eq!(cards[1].title, "Liked Songs");
     }
 
     #[test]
