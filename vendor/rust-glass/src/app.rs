@@ -140,7 +140,10 @@ pub struct Options {
     pub min_size: (f32, f32),
     /// Wait for the display refresh before showing a frame.
     pub vsync: bool,
-    /// Prefer the integrated GPU on machines with two.
+    /// Prefer the integrated GPU on machines with two. With `false` the system
+    /// chooses. That is the default on Windows, where the first GPU is usually
+    /// the one driving the main display and Settings > Display > Graphics can
+    /// change it per app.
     pub low_power: bool,
     /// Show the window once the first frame is ready. With `false` the app
     /// starts hidden and shows it with [`Context::show_window`].
@@ -162,7 +165,7 @@ impl Default for Options {
             size: (1180.0, 780.0),
             min_size: (480.0, 360.0),
             vsync: true,
-            low_power: true,
+            low_power: !cfg!(windows),
             visible: true,
             icon: None,
             title_bar_follows_theme: true,
@@ -242,6 +245,25 @@ struct Live {
     ime: Option<Rect>,
 }
 
+/// Shortest time between frames that the GPU surface does not pace.
+const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
+
+/// Minimum time between frames. A frame that never reached the GPU surface
+/// (software rendering, or a surface with nothing to present to) returns at
+/// once, so without a limit an animation would spin the event loop.
+fn frame_interval(limit: Option<Duration>, paced: bool) -> Option<Duration> {
+    if paced { limit } else { Some(limit.map_or(UNPACED_INTERVAL, |l| l.max(UNPACED_INTERVAL))) }
+}
+
+#[test]
+fn frames_the_surface_does_not_pace_are_limited() {
+    let eco = Duration::from_micros(33333);
+    assert_eq!(frame_interval(None, true), None);
+    assert_eq!(frame_interval(Some(eco), true), Some(eco));
+    assert_eq!(frame_interval(None, false), Some(UNPACED_INTERVAL));
+    assert_eq!(frame_interval(Some(eco), false), Some(eco));
+}
+
 struct Host<A: App> {
     app: A,
     ctx: Context,
@@ -255,6 +277,8 @@ struct Host<A: App> {
     clipboard: Option<arboard::Clipboard>,
     redraw: bool,
     was_animating: bool,
+    /// The last frame reached the GPU surface, whose present mode paces the next.
+    paced: bool,
     error: Option<String>,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
@@ -284,6 +308,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         clipboard: None,
         redraw: true,
         was_animating: false,
+        paced: false,
         error: None,
         wake_at: None,
         peaks: Peaks::default(),
@@ -418,6 +443,7 @@ impl<A: App> Host<A> {
         }
         self.last = now;
         self.wake_at = None;
+        self.paced = false;
 
         if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
         let ppp = live.window.scale_factor() as f32;
@@ -485,6 +511,7 @@ impl<A: App> Host<A> {
             self.info.gpu = renderer.frame_stats;
             live.window.pre_present_notify();
             live.gpu.queue.present(frame);
+            self.paced = true;
         } else {
             enc = Instant::now();
             #[cfg(windows)]
@@ -850,7 +877,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             self.redraw = true;
         }
         if self.redraw {
-            if let Some(dt) = self.app.frame_limit() {
+            if let Some(dt) = frame_interval(self.app.frame_limit(), self.paced) {
                 let ready = self.last + dt;
                 if now < ready {
                     el.set_control_flow(ControlFlow::WaitUntil(ready));
