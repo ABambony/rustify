@@ -905,7 +905,7 @@ impl Desk {
             #[cfg(windows)]
             crate::setup::portable_action(ui, &mut self.setup_child);
         };
-        if ui.available_width() >= 390. {
+        if ui.available_width() >= 440. {
             ui.horizontal(actions);
         } else {
             ui.vertical(ui.available_width(), actions);
