@@ -380,6 +380,9 @@ impl Desk {
         if self.dj_access == Some(allowed) {
             return;
         }
+        if !allowed {
+            self.dj_close();
+        }
         self.dj_access = Some(allowed);
         self.extra.dj_access = Some(allowed);
         self.save();
@@ -450,6 +453,9 @@ impl Desk {
         self.dj.anchor = a.shrink(2.);
     }
     pub fn dj_panel(&mut self, ctx: &mut Context) {
+        if self.dj_access != Some(true) {
+            return;
+        }
         let id = Id::new("dj-chat");
         let t = if self.extra.reduce {
             self.dj.open as u8 as f32
@@ -595,9 +601,6 @@ impl Desk {
                 // blocks its own widgets so a hidden control cannot fire.
                 ui.interact(id.with("closing"), a, Sense::Hover);
             }
-        }
-        if self.dj_access != Some(true) {
-            return;
         }
         // The anchor is the topmost, stable hit on the DJ layer. This keeps
         // rapid open/close clicks reliable throughout the liquid motion.
