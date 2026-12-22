@@ -941,7 +941,7 @@ impl Desk {
             return;
         }
         let Some(p) = &self.presence else { return };
-        let a = &self.local;
+        let a = &self.audio;
         if let Some(t) = a.now_playing.as_ref().filter(|_| a.playing || a.paused) {
             let stamp = if a.paused {
                 a.position_ms as i64
@@ -968,6 +968,21 @@ impl Desk {
         } else if self.v.last_presence.take().is_some() {
             p.clear()
         }
+    }
+    pub fn sync_tray(&mut self) {
+        let a = &self.audio;
+        let tip = match a.now_playing.as_ref().filter(|_| a.playing || a.paused) {
+            Some(t) => {
+                let artists = t.artist_names.trim();
+                if artists.is_empty() {
+                    format!("Rustify — {}", t.title)
+                } else {
+                    format!("Rustify — {} — {}", t.title, artists)
+                }
+            }
+            None => "Rustify".into(),
+        };
+        tray::status(&tip, a.is_playing());
     }
     pub fn start(&mut self, label: &str, uri: &str, ts: &[Track], idx: usize) {
         if ts.is_empty() {
@@ -1359,6 +1374,7 @@ impl Desk {
             self.v.seek = None
         }
         self.sync_discord();
+        self.sync_tray();
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }

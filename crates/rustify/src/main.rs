@@ -23,6 +23,7 @@ mod setup;
 mod shell;
 #[cfg(test)]
 mod smoke;
+mod tray;
 mod ui_kit;
 mod updater;
 mod worker;
@@ -72,6 +73,27 @@ fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
 }
 impl Rustify {
+    fn pump_tray(&mut self) {
+        while let Some(command) = tray::next() {
+            let Some(d) = self.desk.as_mut() else { continue };
+            match command {
+                tray::Command::Toggle => d.toggle(),
+                tray::Command::Next => d.skip(1),
+                tray::Command::Previous => d.skip(-1),
+            }
+        }
+    }
+    fn shutdown(&mut self) {
+        if let Some(d) = self.desk.as_mut() {
+            d.save();
+            d.connect.close();
+            d.player.stop();
+            if let Some(r) = &d.presence {
+                r.clear()
+            }
+        }
+        tray::shutdown();
+    }
     fn connect(&mut self, device: bool) {
         if let Some(t) = self.task.take() {
             t.abort()
@@ -244,14 +266,18 @@ impl App for Rustify {
         Some(Duration::from_millis(400))
     }
     fn minimized_update(&mut self) {
+        self.pump_tray();
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
             if let Some(media) = &mut d.media {
                 d.v.media_error = media.sync(&a).is_err();
             }
-            d.audio = a;
+            if d.v.connect_remote.is_empty() {
+                d.audio = a;
+            }
             d.sleep_poll(None);
             d.sync_discord();
+            d.sync_tray();
         }
     }
     fn frame_limit(&self) -> Option<Duration> {
@@ -265,6 +291,7 @@ impl App for Rustify {
     }
     fn host_window(&mut self, w: Arc<Window>) {
         chrome::native_frame(&w, true);
+        tray::init(&w);
         self.window = Some(w)
     }
 
@@ -283,6 +310,7 @@ impl App for Rustify {
         }
     }
     fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+        self.pump_tray();
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Auth::Ready(s) => {
@@ -332,15 +360,12 @@ impl App for Rustify {
             }
         }
     }
-    fn close_requested(&mut self, _: &mut Context) -> bool {
-        if let Some(d) = self.desk.as_mut() {
-            d.save();
-            d.connect.close();
-            d.player.stop();
-            if let Some(r) = &d.presence {
-                r.clear()
-            }
+    fn close_requested(&mut self, ctx: &mut Context) -> bool {
+        if tray::enabled() && !tray::exiting() {
+            ctx.hide_window();
+            return false;
         }
+        self.shutdown();
         true
     }
 }

@@ -808,7 +808,8 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         let Some(live) = &mut self.live else { return };
         let now = Instant::now();
         if let Some(dt) = self.app.minimized_interval()
-            && live.window.is_minimized() == Some(true)
+            && (live.window.is_minimized() == Some(true)
+                || live.window.is_visible() == Some(false))
         {
             if now.duration_since(self.last) >= dt {
                 self.last = now;

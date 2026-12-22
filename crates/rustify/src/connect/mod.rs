@@ -1,5 +1,6 @@
 //! Same-account Spotify Connect receiver. No LAN listener or pairing credentials.
 mod commands;
+mod event_sender;
 mod state;
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -55,9 +56,13 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
         spirc_version: "3.2.6".into(),
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
         can_play: true,
-        // Keep Connect control while Spotify/Discord do not mirror playback
-        // as a separate "Listening Spotify" activity.
-        is_private_session: true,
+        // Non-private sessions keep listening history, Last.fm scrobbling
+        // and Spotify's Discord status in sync with this device.
+        is_private_session: false,
+        client_id: "65b708073fc0480ea92a077233ca87bd".into(),
+        brand: "spotify".into(),
+        model: "PC desktop".into(),
+        license: "premium".into(),
         capabilities: MessageField::some(Capabilities {
             can_be_player: true,
             is_controllable: true,
@@ -470,6 +475,7 @@ struct Client {
     id: String,
     session: AuthSession,
     http: reqwest::Client,
+    sender: event_sender::Sender,
 }
 
 struct Link {
@@ -504,6 +510,7 @@ impl Link {
                 connection: connection.into(),
                 id: id.into(),
                 session: session.clone(),
+                sender: event_sender::Sender::new(session, http.clone(), id),
                 http,
             },
         })
@@ -1099,6 +1106,7 @@ impl Link {
         let mut ping = None::<Instant>;
         let mut last_state = None;
         let mut last_key = String::new();
+        let mut tracker = event_sender::PlayTracker::new();
         loop {
             let v = tokio::select! {
                 _ = heartbeat.tick() => {
@@ -1115,7 +1123,11 @@ impl Link {
                     if ping.is_some_and(|p| p.elapsed() > Duration::from_secs(10)) {
                         return Err("Dealer heartbeat timed out");
                     }
-                    if state.update(player.snapshot()) {
+                    let snapshot = player.snapshot();
+                    if let Some(report) = tracker.observe(&snapshot, Instant::now(), timestamp()) {
+                        self.client.sender.report(report);
+                    }
+                    if state.update(snapshot) {
                         if state.request.put_state_reason.enum_value_or_default() == PutStateReason::BECAME_INACTIVE {
                             self.client.request(reqwest::Method::PUT, &format!("devices/{}/inactive?notify=false",id), vec![]).await?;
                         } else {

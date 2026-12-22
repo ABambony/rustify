@@ -257,17 +257,29 @@ impl Desk {
         let b = sub(a, 36., 1., a.width() - 36., 32.);
         let changed = ui
             .in_rect("volume", b, |ui| {
-                ui.add_enabled(!locked, |ui| {
-                    ui.add(
-                        Slider::new(&mut v, 0.0..=1.0)
-                            .scale(0.59)
-                            .width(b.width())
-                            .tint(WHITE)
-                            .track_color(Color::white(0.18)),
-                    )
-                })
-            })
-            .changed();
+                let mut changed = ui
+                    .add_enabled(!locked, |ui| {
+                        ui.add(
+                            Slider::new(&mut v, 0.0..=1.0)
+                                .scale(0.59)
+                                .width(b.width())
+                                .tint(WHITE)
+                                .track_color(Color::white(0.18)),
+                        )
+                    })
+                    .changed();
+                if !locked {
+                    let wheel = ui.scroll_wheel(ui.make_id("volume-wheel"), b, false, true);
+                    if wheel.y != 0.0 {
+                        let next = (v + wheel.y / 56.0 * 0.05).clamp(0.0, 1.0);
+                        if next != v {
+                            v = next;
+                            changed = true;
+                        }
+                    }
+                }
+                changed
+            });
         if changed {
             if let Some(target) = remote {
                 let now = ui.ctx.time;

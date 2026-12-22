@@ -136,7 +136,7 @@ mod imp {
     }
 
     pub fn focus_existing() -> bool {
-        player_windows(true).into_iter().any(bring_to_front)
+        player_windows(false).into_iter().any(bring_to_front)
     }
 
     fn bring_to_front(hwnd: HWND) -> bool {
@@ -235,6 +235,7 @@ mod imp {
         }
         for &hwnd in &windows {
             if selected.contains(&window_pid(hwnd)) {
+                crate::tray::request_quit(hwnd.0 as isize);
                 unsafe {
                     let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }

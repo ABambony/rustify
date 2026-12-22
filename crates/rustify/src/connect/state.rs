@@ -252,13 +252,50 @@ impl Publisher {
                 t.uri.clone()
             };
             p.context_url = format!("context://{}", p.context_uri);
+            let context_uri = p.context_uri.clone();
             p.track = MessageField::some(provided(t, "context", s.context_index));
-            if t.narration.is_some() {
-                p.track
-                    .mut_or_insert_default()
+            if let Some(track) = p.track.as_mut() {
+                track
                     .metadata
-                    .insert("duration".into(), s.duration_ms.to_string());
+                    .insert("context_uri".into(), context_uri.clone());
+                track
+                    .metadata
+                    .insert("requested_uri".into(), t.uri.clone());
+                track.metadata.insert("track_player".into(), "audio".into());
+                track.metadata.insert("media.type".into(), "audio".into());
+                track
+                    .metadata
+                    .insert("playback_speed".into(), "1.000000".into());
+                if t.narration.is_some() {
+                    track
+                        .metadata
+                        .insert("duration".into(), s.duration_ms.to_string());
+                }
             }
+            p.context_metadata.insert("uri".into(), context_uri);
+            p.context_metadata
+                .insert("play_source".into(), "local_play".into());
+            if !s.context_label.is_empty() {
+                p.context_metadata
+                    .insert("context_description".into(), s.context_label.clone());
+            }
+            p.play_origin = MessageField::some(PlayOrigin {
+                feature_identifier: "partner_api_client".into(),
+                referrer_identifier: "app_integration".into(),
+                ..Default::default()
+            });
+            p.playback_quality = MessageField::some(PlaybackQuality {
+                bitrate_level: 3,
+                strategy: 4,
+                target_bitrate_level: 3,
+                target_bitrate_available: true,
+                hifi_status: 1,
+                highest_available_quality: 6,
+                file_origin: 1,
+                playing_sample_rate_hz: 44100,
+                hardware_sample_rate_hz: 48000,
+                ..Default::default()
+            });
             p.index = MessageField::some(ContextIndex {
                 track: s.context_index as u32,
                 ..Default::default()
@@ -314,7 +351,7 @@ mod tests {
     #[test]
     fn narration_keeps_connect_active_without_sharing_the_transcript() {
         let mut state = Publisher::new("desk", Arc::new(PlayerState::default()));
-        assert!(state.request.device.device_info.is_private_session);
+        assert!(!state.request.device.device_info.is_private_session);
         let mut s = PlayerState {
             context_uri: rustify_core::dj::URI.into(),
             now_playing: Some(Track {
