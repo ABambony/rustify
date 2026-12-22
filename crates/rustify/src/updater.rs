@@ -643,6 +643,7 @@ pub struct Updater {
     status: String,
     opened: f64,
     closing_at: Option<f64>,
+    restarting: bool,
 }
 
 impl Default for Updater {
@@ -657,6 +658,7 @@ impl Default for Updater {
             status: String::new(),
             opened: 0.,
             closing_at: None,
+            restarting: false,
         }
     }
 }
@@ -711,6 +713,10 @@ impl Updater {
 
     pub fn checking(&self) -> bool {
         self.check_rx.is_some()
+    }
+
+    pub fn restarting(&self) -> bool {
+        self.restarting
     }
 
     pub fn summary(&self) -> String {
@@ -1016,6 +1022,7 @@ impl Updater {
                 let mut staged = self.ready.take().unwrap();
                 match staged.install() {
                     Ok(()) => {
+                        self.restarting = true;
                         ctx.host_commands
                             .push(rust_glass::context::HostCommand::Close);
                     }

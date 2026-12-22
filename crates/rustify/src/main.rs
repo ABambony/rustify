@@ -436,11 +436,16 @@ impl App for Rustify {
         }
     }
     fn close_requested(&mut self, ctx: &mut Context) -> bool {
-        let minimize = self
+        let (minimize, restarting) = self
             .desk
             .as_ref()
-            .is_none_or(|d| d.extra.close_behavior == CloseBehavior::MinimizeToTray);
-        if tray::enabled() && !tray::exiting() && minimize {
+            .map_or((true, false), |d| {
+                (
+                    d.extra.close_behavior == CloseBehavior::MinimizeToTray,
+                    d.updater.restarting(),
+                )
+            });
+        if !restarting && tray::enabled() && !tray::exiting() && minimize {
             ctx.hide_window();
             tray::set_visible(false);
             return false;
