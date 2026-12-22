@@ -107,7 +107,22 @@ fn write_session(path: &Path, session: &StoredSession) -> Result<(), SpotifyErro
     #[cfg(not(windows))]
     let data = serde_json::to_vec_pretty(session)?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, data)?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let _ = fs::remove_file(&tmp);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        file.write_all(&data)?;
+    }
+    #[cfg(not(unix))]
+    fs::write(&tmp, &data)?;
     fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -380,6 +395,28 @@ mod tests {
         assert_eq!(form_encode("AZaz09-_.~"), "AZaz09-_.~");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn saved_session_file_is_private_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "rustify-login-perm-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("session.json");
+        let session = StoredSession {
+            access_token: "fake-access".into(),
+            refresh_token: "fake-refresh".into(),
+            expires_at_ms: 1,
+            scope: None,
+            username: None,
+        };
+        write_session(&path, &session).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&dir);
+    }
     #[test]
     fn stored_session_debug_redacts_tokens() {
         let s = StoredSession {
