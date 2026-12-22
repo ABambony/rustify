@@ -981,7 +981,7 @@ pub fn parse_card(wrapper: &Value) -> Option<Card> {
                     kind: EntityKind::Playlist,
                     title: "Liked Songs".into(),
                     subtitle: "Collection".into(),
-                    art: ImageSet::default(),
+                    art: liked_songs_art(),
                     color: Some(0x7c5cff),
                     round: false,
                     track: None,
@@ -1434,7 +1434,10 @@ pub fn parse_playlist_summary(v: &Value, uri: &str) -> PlaylistSummary {
     } else {
         owner_raw.to_string()
     };
-    let art = image_set_from_picture_size(attrs.get("pictureSize").unwrap_or(&Value::Null));
+    let mut art = image_set_from_picture_size(attrs.get("pictureSize").unwrap_or(&Value::Null));
+    if art.sources.is_empty() && matches!(uri, LIKED_SONGS_URI | COLLECTION_TRACKS_URI) {
+        art = liked_songs_art();
+    }
     let length = v.get("length").and_then(|l| l.as_u64()).unwrap_or(0);
     PlaylistSummary {
         uri: uri.to_string(),
@@ -2080,6 +2083,25 @@ async fn fetch_tracks_concurrent(api: &ApiClient, uris: &[String]) -> Vec<Track>
         .collect()
 }
 
+/// Canonical Spotify artwork for the Liked Songs collection, used by both
+/// Home cards and the collection page so the icon never changes on open.
+pub fn liked_songs_art() -> ImageSet {
+    ImageSet {
+        sources: vec![
+            ImageSource {
+                url: "https://misc.scdn.co/liked-songs/liked-songs-300.png".into(),
+                width: Some(300),
+                height: Some(300),
+            },
+            ImageSource {
+                url: "https://misc.scdn.co/liked-songs/liked-songs-640.png".into(),
+                width: Some(640),
+                height: Some(640),
+            },
+        ],
+    }
+}
+
 /// Canonical URI of the signed-in user's Liked Songs collection.
 pub const COLLECTION_TRACKS_URI: &str = "spotify:collection:tracks";
 
@@ -2330,9 +2352,7 @@ pub async fn load_liked_songs_for(
         page.total_ms = page.tracks.iter().map(|t| t.duration_ms).sum();
         page.total_tracks = page.total_tracks.max(page.tracks.len() as u64);
         if page.art.sources.is_empty() {
-            if let Some(first) = page.tracks.iter().find(|t| !t.art.sources.is_empty()) {
-                page.art = first.art.clone();
-            }
+            page.art = liked_songs_art();
         }
         normalize_playlist_owner(&mut page, viewer);
         return Ok(page);
@@ -3308,6 +3328,10 @@ mod tests {
         assert_eq!(cards[1].art.pick(300).as_deref(), Some("https://img/p"));
         assert_eq!(cards[2].uri, COLLECTION_TRACKS_URI);
         assert_eq!(cards[2].title, "Liked Songs");
+        assert_eq!(
+            cards[2].art.pick(300).as_deref(),
+            Some("https://misc.scdn.co/liked-songs/liked-songs-300.png")
+        );
     }
 
     #[test]
