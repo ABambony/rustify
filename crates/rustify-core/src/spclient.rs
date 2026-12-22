@@ -85,9 +85,9 @@ impl AudioQuality {
         match self {
             Self::Auto => "Auto",
             Self::Lossless => "Lossless",
-            Self::High => "High ? 320 kbps",
-            Self::Normal => "Normal ? 160 kbps",
-            Self::Low => "Low ? 96 kbps",
+            Self::High => "High 320 kbps",
+            Self::Normal => "Normal 160 kbps",
+            Self::Low => "Low 96 kbps",
         }
     }
 }
