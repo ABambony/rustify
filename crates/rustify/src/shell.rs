@@ -191,6 +191,26 @@ impl Desk {
         let left = side.right() + 24.;
         let main = rect(left, top + 59., w - left - 26., bar.top() - top - 68.);
         let body = rect(left, main.top(), main.width(), main.height());
+        if let Some(m) = self.v.cover_morph.clone() {
+            let ready = p.is_some();
+            let x = if m.at >= 0. {
+                ((ctx.time - m.at).max(0.) / MORPH_DURATION).clamp(0., 1.) as f32
+            } else {
+                0.
+            };
+            let fade = if ready {
+                if self.v.page_in_at > 0. {
+                    ((ctx.time - self.v.page_in_at) / MORPH_DURATION).clamp(0., 1.) as f32
+                } else {
+                    x
+                }
+            } else {
+                0.
+            };
+            if m.at >= 0. && x >= 1. && ready && fade >= 1. {
+                self.v.cover_morph = None;
+            }
+        }
         let transition = self.v.transition;
         let reveal = matches!(transition, Transition::Reveal);
         if reveal && self.v.entered < 0. {
@@ -199,35 +219,49 @@ impl Desk {
         let t = if ctx.theme.reduce_motion || !reveal {
             0.
         } else {
-            (1. - ((ctx.time - self.v.entered) as f32 / 0.29).clamp(0., 1.)).powi(3)
+            (1. - ((ctx.time - self.v.entered) as f32 / SPINNER_FADE as f32).clamp(0., 1.)).powi(3)
         };
         let slide = match transition {
-            Transition::Slide(sign) | Transition::SlideX(sign)
+            Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
                 if !ctx.theme.reduce_motion =>
             {
                 if self.v.transition_at < 0. {
                     self.v.transition_at = ctx.time;
                 }
-                let x = ((ctx.time - self.v.transition_at).max(0.) as f32 / 0.24).clamp(0., 1.);
+                let morph = matches!(transition, Transition::Morph);
+                let sign = match transition {
+                    Transition::Slide(s) | Transition::SlideX(s) => s,
+                    _ => 0.,
+                };
+                let x = ((ctx.time - self.v.transition_at).max(0.) as f32
+                    / if morph { MORPH_DURATION as f32 } else { 0.24 })
+                .clamp(0., 1.);
                 let ease_out = |v: f32| {
                     let v = v.clamp(0., 1.);
                     1. - (1. - v).powi(3)
                 };
-                let out = ease_out(x / 0.26);
-                let inn = ease_out((x - 0.20) / 0.80);
+                let smooth = |v: f32| {
+                    let v = v.clamp(0., 1.);
+                    v * v * (3. - 2. * v)
+                };
+                let (out, inn) = if morph {
+                    (smooth(x / 0.72), ease_out(x))
+                } else {
+                    (ease_out(x / 0.26), ease_out((x - 0.20) / 0.80))
+                };
                 if x < 1. {
                     ctx.request_repaint();
                 }
                 Some((
-                    sign,
+                    if morph { 0. } else { sign },
                     out,
                     inn,
-                    matches!(transition, Transition::SlideX(_)),
+                    !morph && matches!(transition, Transition::SlideX(_)),
                 ))
             }
             _ => None,
         };
-        let (new_dx, new_dy, old_dx, old_dy, slide_a, old_a) = match slide {
+        let (mut new_dx, mut new_dy, old_dx, old_dy, slide_a, old_a) = match slide {
             Some((sign, out, inn, true)) => (
                 sign * 16. * (1. - inn),
                 0.,
@@ -246,6 +280,19 @@ impl Desk {
             ),
             None => (0., 0., 0., 0., 1., 0.),
         };
+        if matches!(transition, Transition::Morph) && slide.is_some() {
+            new_dx = 19. * (1. - slide_a);
+            new_dy = 0.;
+        }
+        let page_in = if matches!(transition, Transition::Morph) && self.v.page_in_at > 0. {
+            let v = ((ctx.time - self.v.page_in_at) / MORPH_DURATION).clamp(0., 1.) as f32;
+            if v < 1. {
+                ctx.request_repaint();
+            }
+            1. - (1. - v).powi(3)
+        } else {
+            1.
+        };
         if t > 0. {
             ctx.request_repaint()
         }
@@ -260,11 +307,7 @@ impl Desk {
         if chrome > 0.001 {
             region(ctx, "content", body, |ui| {
                 let clip = body.expand(42.);
-                ui.clip = if reveal {
-                    clip.scale_from_center(1. - 0.13 * t, 1. - 0.31 * t)
-                } else {
-                    clip
-                };
+                ui.clip = clip;
                 if let Some((_, _, inn, _)) = slide {
                     if old_a > 0.001 {
                         if let Some(old_route) = self.v.prev_route.clone() {
@@ -277,6 +320,7 @@ impl Desk {
                                         &old_route,
                                         body.translate(vec2(old_dx, old_dy)),
                                         |ui| {
+                                            self.v.rendering_old = true;
                                             ScrollArea::new()
                                                 .id("page")
                                                 .height(body.height())
@@ -289,7 +333,8 @@ impl Desk {
                                                         &old_route,
                                                         old_page.as_deref(),
                                                     )
-                                                })
+                                                });
+                                            self.v.rendering_old = false;
                                         },
                                     )
                                 });
@@ -301,11 +346,11 @@ impl Desk {
                         self.v.prev_route = None;
                     }
                 }
-                ui.opacity = (1. - t) * chrome * slide_a;
+                ui.opacity = (1. - t) * chrome * slide_a * page_in;
                 let route = self.route.clone();
                 ui.in_rect(
                     &route,
-                    body.translate(vec2(19. * t + new_dx, new_dy)),
+                    body.translate(vec2(new_dx, new_dy)),
                     |ui| {
                         ScrollArea::new()
                             .id("page")
@@ -317,17 +362,38 @@ impl Desk {
                                 self.page(ui, &route, p.as_deref())
                             })
                     },
-                )
+                );
+                ui.opacity = 1.;
+                self.draw_cover_morph(ui, body, p.is_some());
             });
-            if let Some(done) = self.v.loading_done {
-                let k = ((ctx.time - done) * 5.5) as f32;
-                if k < 1. && !ctx.theme.reduce_motion {
-                    region(ctx, "leaving", body, |ui| {
-                        spinner(ui, body.center(), 1. - k)
-                    })
+            let spinner_alpha = if let Some(done) = self.v.loading_done {
+                let v = ((ctx.time - done) / SPINNER_FADE).clamp(0., 1.) as f32;
+                if v >= 1. {
+                    self.v.loading_done = None;
+                    self.v.loading_out_from = 0.;
+                    0.
                 } else {
-                    self.v.loading_done = None
+                    ctx.request_repaint();
+                    self.v.loading_out_from
+                        * (1. - v * v * (3. - 2. * v))
                 }
+            } else if p.is_none() {
+                if let Some(since) = self.v.loading_since {
+                    let v = ((ctx.time - since) / SPINNER_FADE).clamp(0., 1.) as f32;
+                    if v < 1. {
+                        ctx.request_repaint();
+                    }
+                    1. - (1. - v).powi(3)
+                } else {
+                    0.
+                }
+            } else {
+                0.
+            };
+            if spinner_alpha > 0.002 && !ctx.theme.reduce_motion {
+                region(ctx, "loading", body, |ui| {
+                    spinner(ui, body.center(), spinner_alpha)
+                })
             }
             Panel::new("sidebar", side)
                 .presence(chrome)
@@ -412,7 +478,7 @@ impl Desk {
         }
         let mut remove: Option<String> = None;
         let mut clear = false;
-        let mut opened: Option<RecentItem> = None;
+        let mut opened: Option<(RecentItem, Rect, bool, Icon)> = None;
         let loading = self.v.history_loading;
         Panel::new("search-history", prect)
             .presence(t)
@@ -466,13 +532,18 @@ impl Desk {
                                 let round = item.kind == EntityKind::Artist
                                     || item.uri.starts_with("spotify:user:")
                                     || item.uri.starts_with("spotify:author:");
-                                self.cover(
-                                    ui,
-                                    sub(b, 4., 6., 52., 52.),
-                                    &item.art,
-                                    round,
-                                    Icon::Music,
-                                );
+                                let fallback = if item.uri.starts_with("spotify:user:") {
+                                    Icon::User
+                                } else if item.uri == LIKED
+                                    || item.uri == COLLECTION_TRACKS_URI
+                                    || item.uri == LIKED_SONGS_URI
+                                {
+                                    Icon::Heart
+                                } else {
+                                    Icon::Music
+                                };
+                                let art_rect = sub(b, 4., 6., 52., 52.);
+                                self.cover(ui, art_rect, &item.art, round, fallback);
                                 text(
                                     ui,
                                     sub(b, 66., 9., (b.width() - 112.).max(80.), 25.),
@@ -510,7 +581,7 @@ impl Desk {
                                     ui.opacity = old;
                                 }
                                 if open && r.clicked() {
-                                    opened = Some(item.clone());
+                                    opened = Some((item.clone(), art_rect, round, fallback));
                                 }
                             }
                         });
@@ -542,13 +613,15 @@ impl Desk {
         if clear {
             self.clear_history();
         }
-        if let Some(item) = opened {
+        if let Some((item, from, round, fallback)) = opened {
             self.v.search_history_open = false;
             self.v.editing = false;
             self.v.query.clear();
             ctx.set_focus(None);
-            if Route::link(&item.uri).is_some() {
-                self.open(ctx, &item.uri);
+            if let Some(route) = Route::link(&item.uri) {
+                if !self.morph_open(route.clone(), item.art.clone(), round, fallback, from) {
+                    self.go(route);
+                }
             } else {
                 self.go(Route::Search(item.title));
             }

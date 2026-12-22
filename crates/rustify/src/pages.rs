@@ -65,13 +65,7 @@ impl Desk {
             } else if matches!(route, Route::Home(_)) {
                 if let Some(prev) = self.v.home_prev.clone() {
                     self.home_header(ui, &prev);
-                    let area = row(ui, 420.);
-                    spinner(ui, area.center(), 1.);
-                } else {
-                    loading(ui)
                 }
-            } else {
-                loading(ui)
             }
             return;
         };
@@ -640,7 +634,18 @@ impl Desk {
         let hero = row(ui, z + 16.);
         if hero.intersects(&ui.clip) {
             let pic = rect(hero.left() + 3., hero.top() + 4., z, z);
-            self.cover(ui, pic, &p.image, true, Icon::User);
+            if !self.v.rendering_old {
+                self.v.hero_current = Some((self.route.clone(), pic));
+                if let Some(b) = self.v.morph_back.as_mut() {
+                    if b.dest == self.route && b.hero.is_none() {
+                        b.hero = Some(pic);
+                    }
+                }
+            }
+            if !self.morph_hides_hero(ui.ctx.time) {
+                let draw = self.reveal_hero_rect(ui, pic);
+                self.cover(ui, draw, &p.image, true, Icon::User);
+            }
             let x = pic.right() + 26.;
             let iw = (hero.right() - x).max(120.);
             text(
@@ -825,13 +830,25 @@ impl Desk {
         if !ui.clip.intersects(&a) {
             return;
         }
-        self.cover(
-            ui,
-            sub(a, 3., 6., z, z),
-            art,
-            round,
-            if liked { Icon::Heart } else { Icon::Music },
-        );
+        let cover = sub(a, 3., 6., z, z);
+        if !self.v.rendering_old {
+            self.v.hero_current = Some((self.route.clone(), cover));
+            if let Some(b) = self.v.morph_back.as_mut() {
+                if b.dest == self.route && b.hero.is_none() {
+                    b.hero = Some(cover);
+                }
+            }
+        }
+        if !self.morph_hides_hero(ui.ctx.time) {
+            let draw = self.reveal_hero_rect(ui, cover);
+            self.cover(
+                ui,
+                draw,
+                art,
+                round,
+                if liked { Icon::Heart } else { Icon::Music },
+            );
+        }
         let b = sub(
             a,
             z + 30.,
@@ -1085,11 +1102,159 @@ impl Desk {
         self.v.entered = entered;
         dui.used().height()
     }
+    fn morph_hides_hero(&self, now: f64) -> bool {
+        self.v.cover_morph.as_ref().is_some_and(|m| {
+            if m.reverse {
+                self.v.rendering_old
+            } else if !self.v.rendering_old && m.dest_route == self.route {
+                let x = if m.at >= 0. {
+                    ((now - m.at).max(0.) / MORPH_DURATION).clamp(0., 1.) as f32
+                } else {
+                    0.
+                };
+                let fade = if self.v.page_in_at > 0. {
+                    ((now - self.v.page_in_at) / MORPH_DURATION).clamp(0., 1.) as f32
+                } else {
+                    x
+                };
+                fade < 0.999
+            } else {
+                false
+            }
+        })
+    }
+    fn morph_target_rect(body: Rect, route: &Route) -> Rect {
+        if matches!(route, Route::User(_)) {
+            let z = (body.width() * 0.17).clamp(118., 178.);
+            rect(body.left() + 3., body.top() + 26. + 4., z, z)
+        } else {
+            let z = (body.width() * 0.22).clamp(136., 213.);
+            rect(body.left() + 3., body.top() + 26. + 6., z, z)
+        }
+    }
+    pub(crate) fn morph_open(
+        &mut self,
+        route: Route,
+        art: ImageSet,
+        round: bool,
+        fallback: Icon,
+        from: Rect,
+    ) -> bool {
+        if !matches!(route, Route::Item(_, _) | Route::User(_)) || route == self.route {
+            return false;
+        }
+        let origin = self.route.clone();
+        self.v.cover_morph = Some(CoverMorph {
+            art: art.clone(),
+            round,
+            fallback,
+            from,
+            to: Rect::default(),
+            dest_route: route.clone(),
+            at: -1.,
+            reverse: false,
+        });
+        self.v.morph_back = Some(MorphBack {
+            origin,
+            dest: route.clone(),
+            art,
+            round,
+            fallback,
+            card: from,
+            hero: None,
+        });
+        self.v.next_transition = Some(Transition::Morph);
+        self.go(route);
+        true
+    }
+    fn morph_card(
+        &mut self,
+        _ctx: &mut Context,
+        c: &Card,
+        cover: Rect,
+        fallback: Icon,
+    ) -> bool {
+        if c.track.is_some() {
+            return false;
+        }
+        let Some(route) = Route::link(&c.uri) else {
+            return false;
+        };
+        if !matches!(route, Route::Item(_, _) | Route::User(_)) || route == self.route {
+            return false;
+        }
+        if let Route::Search(q) = &self.route {
+            let q = q.clone();
+            self.extra.remember(&q);
+            self.remember_history(recent_item_from_card(c));
+        }
+        self.morph_open(route, c.art.clone(), c.round, fallback, cover)
+    }
+    fn reveal_hero_rect(&self, ui: &mut Ui, a: Rect) -> Rect {
+        if self.v.rendering_old
+            || self.extra.reduce
+            || !matches!(self.v.transition, Transition::Reveal)
+            || self.v.entered < 0.
+        {
+            return a;
+        }
+        let age = (ui.ctx.time - self.v.entered) as f32;
+        let v = (age / SPINNER_FADE as f32).clamp(0., 1.);
+        let e = 1. - (1. - v).powi(3);
+        if e < 1. {
+            ui.ctx.request_repaint();
+        }
+        let scale = 0.94 + 0.06 * e;
+        let c = a.center() + vec2(16. * (1. - e), 0.);
+        Rect::from_center_size(c, vec2(a.width() * scale, a.height() * scale))
+    }
+    pub(crate) fn draw_cover_morph(&mut self, ui: &mut Ui, body: Rect, page_ready: bool) {
+        if self.extra.reduce {
+            self.v.cover_morph = None;
+            return;
+        }
+        if let Some(m) = &mut self.v.cover_morph {
+            if m.at < 0. {
+                m.at = ui.ctx.time;
+            }
+            if !m.reverse && m.to.width() < 1. {
+                m.to = Self::morph_target_rect(body, &m.dest_route);
+            }
+        } else {
+            return;
+        }
+        let m = self.v.cover_morph.clone().unwrap();
+        let target = m.to;
+        let x = ((ui.ctx.time - m.at).max(0.) / MORPH_DURATION).clamp(0., 1.) as f32;
+        let late_page = self.v.page_in_at > 0.0;
+        let fade_t = if page_ready {
+            if late_page {
+                ((ui.ctx.time - self.v.page_in_at) / MORPH_DURATION).clamp(0., 1.) as f32
+            } else {
+                x
+            }
+        } else {
+            0.
+        };
+        if page_ready && late_page && fade_t < 1. {
+            ui.ctx.request_repaint();
+        }
+        if x < 1. {
+            ui.ctx.request_repaint();
+        }
+        let e = 1. - (1. - x).powi(3);
+        let lerp = |a: f32, b: f32| a + (b - a) * e;
+        let a = Rect {
+            min: vec2(lerp(m.from.min.x, target.min.x), lerp(m.from.min.y, target.min.y)),
+            max: vec2(lerp(m.from.max.x, target.max.x), lerp(m.from.max.y, target.max.y)),
+        };
+        let _ = fade_t;
+        self.morph_cover(ui, a, &m.art, m.round, m.fallback, 1.);
+    }
     fn home(&mut self, ui: &mut Ui, h: &HomeData) {
         if self.v.home_pending {
             self.v.home_at = if self.v.home_fade_only {
-                // Let the loading spinner finish fading before the body fades in.
-                self.v.loading_done.unwrap_or(ui.ctx.time) + 1. / 5.5
+                self.v.loading_done.unwrap_or(ui.ctx.time)
             } else {
                 ui.ctx.time
             };
@@ -1315,7 +1480,9 @@ impl Desk {
             self.choose(ui.ctx, c, true)
         }
         ui.opacity = opacity;
-        if r.clicked() {
+        if r.clicked()
+            && !self.morph_card(ui.ctx, c, sub(b, 5., 5., z, z), fallback)
+        {
             self.choose(ui.ctx, c, false)
         }
         if r.secondary_clicked {
@@ -1431,7 +1598,9 @@ impl Desk {
                 self.choose(ui.ctx, c, true)
             }
             ui.opacity = opacity;
-            if r.clicked() {
+            if r.clicked()
+                && !self.morph_card(ui.ctx, c, cover, fallback)
+            {
                 self.choose(ui.ctx, c, false)
             }
             if r.secondary_clicked {

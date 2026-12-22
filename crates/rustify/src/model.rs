@@ -148,6 +148,30 @@ pub enum Transition {
     Reveal,
     Slide(f32),
     SlideX(f32),
+    Morph,
+}
+pub const MORPH_DURATION: f64 = 0.26;
+pub const SPINNER_FADE: f64 = 0.26;
+#[derive(Clone)]
+pub struct CoverMorph {
+    pub art: ImageSet,
+    pub round: bool,
+    pub fallback: Icon,
+    pub from: Rect,
+    pub to: Rect,
+    pub dest_route: Route,
+    pub at: f64,
+    pub reverse: bool,
+}
+#[derive(Clone)]
+pub struct MorphBack {
+    pub origin: Route,
+    pub dest: Route,
+    pub art: ImageSet,
+    pub round: bool,
+    pub fallback: Icon,
+    pub card: Rect,
+    pub hero: Option<Rect>,
 }
 #[derive(Clone)]
 pub struct ArtistModal {
@@ -327,6 +351,13 @@ pub struct View {
     pub media_error: bool,
     pub stage: stage::Stage,
     pub loading_done: Option<f64>,
+    pub loading_out_from: f32,
+    pub loading_since: Option<f64>,
+    pub page_in_at: f64,
+    pub cover_morph: Option<CoverMorph>,
+    pub morph_back: Option<MorphBack>,
+    pub hero_current: Option<(Route, Rect)>,
+    pub rendering_old: bool,
     pub search_history_open: bool,
     pub search_rect: Rect,
     pub history_searches: Vec<RecentItem>,

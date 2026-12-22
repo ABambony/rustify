@@ -435,12 +435,24 @@ impl Desk {
         });
         self.v.transition = transition;
         self.v.transition_at = -1.;
-        if matches!(transition, Transition::Slide(_) | Transition::SlideX(_)) {
+        self.v.loading_since = None;
+        self.v.loading_out_from = 0.;
+        self.v.page_in_at = 0.;
+        self.v.hero_current = None;
+        self.v.rendering_old = false;
+        if matches!(
+            transition,
+            Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
+        ) {
             self.v.prev_route = Some(old_route);
             self.v.prev_page = old_page;
         } else {
             self.v.prev_route = None;
             self.v.prev_page = None;
+        }
+        if !matches!(transition, Transition::Morph) {
+            self.v.cover_morph = None;
+            self.v.morph_back = None;
         }
         if matches!(transition, Transition::Reveal) {
             self.v.entered = -1.;
@@ -477,6 +489,49 @@ impl Desk {
         self.v.next_transition = Some(Transition::Slide(dir));
         self.go(r);
     }
+    fn reverse_morph_for(&self, target: &Route, old: &Route) -> Option<CoverMorph> {
+        let b = self
+            .v
+            .morph_back
+            .as_ref()
+            .filter(|b| b.dest == *old && b.origin == *target)?
+            .clone();
+        let from = self
+            .v
+            .hero_current
+            .as_ref()
+            .filter(|(r, _)| *r == *old)
+            .map(|(_, r)| *r)
+            .or(b.hero)?;
+        Some(CoverMorph {
+            art: b.art,
+            round: b.round,
+            fallback: b.fallback,
+            from,
+            to: b.card,
+            dest_route: target.clone(),
+            at: -1.,
+            reverse: true,
+        })
+    }
+    fn forward_morph_for(&self, target: &Route, old: &Route) -> Option<CoverMorph> {
+        let b = self
+            .v
+            .morph_back
+            .as_ref()
+            .filter(|b| b.origin == *old && b.dest == *target)?
+            .clone();
+        Some(CoverMorph {
+            art: b.art,
+            round: b.round,
+            fallback: b.fallback,
+            from: b.card,
+            to: Rect::default(),
+            dest_route: target.clone(),
+            at: -1.,
+            reverse: false,
+        })
+    }
     pub fn history_back(&mut self) {
         let Some(r) = self.v.past.pop() else {
             return;
@@ -495,7 +550,13 @@ impl Desk {
             Some(index) if index > old => 1.,
             _ => -1.,
         };
-        self.v.next_transition = Some(Transition::Slide(dir));
+        let reverse = self.reverse_morph_for(&r, &self.route);
+        self.v.next_transition = Some(if let Some(m) = reverse {
+            self.v.cover_morph = Some(m);
+            Transition::Morph
+        } else {
+            Transition::Slide(dir)
+        });
         self.switch(r);
     }
     pub fn history_forward(&mut self) {
@@ -513,7 +574,13 @@ impl Desk {
             Some(index) if index > old => 1.,
             _ => 1.,
         };
-        self.v.next_transition = Some(Transition::Slide(dir));
+        let forward = self.forward_morph_for(&r, &self.route);
+        self.v.next_transition = Some(if let Some(m) = forward {
+            self.v.cover_morph = Some(m);
+            Transition::Morph
+        } else {
+            Transition::Slide(dir)
+        });
         self.switch(r);
     }
     pub fn open(&mut self, ctx: &mut Context, u: &str) {
@@ -1122,6 +1189,9 @@ impl Desk {
     pub fn tick(&mut self, ctx: &mut Context) {
         #[cfg(windows)]
         setup::handoff(ctx, &mut self.setup_child);
+        if self.v.loading_since.is_none() && self.loading.contains_key(&self.route) {
+            self.v.loading_since = Some(ctx.time);
+        }
         self.sync_connect(ctx);
         let local = self.player.snapshot();
         self.local = local.clone();
@@ -1227,9 +1297,18 @@ impl Desk {
                                 }
                                 self.v.edit_when_ready = None;
                             }
-                            if r == self.route && !self.pages.contains_key(&r) {
-                                self.v.entered = ctx.time;
-                                self.v.loading_done = Some(ctx.time)
+                            if r == self.route {
+                                if !self.pages.contains_key(&r) {
+                                    let out = self.v.loading_since.map_or(0., |t| {
+                                        let v = ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
+                                        1. - (1. - v).powi(3)
+                                    });
+                                    self.v.entered = ctx.time;
+                                    self.v.page_in_at = ctx.time;
+                                    self.v.loading_done = Some(ctx.time);
+                                    self.v.loading_out_from = out;
+                                }
+                                self.v.loading_since = None;
                             }
                             let facets = if let Page::Home(h) = p.as_ref() {
                                 h.chips
@@ -1257,6 +1336,15 @@ impl Desk {
                                     Some(Icon::Warning),
                                     "Couldn’t refresh. Showing the previous result.",
                                 )
+                            }
+                            if r == self.route {
+                                let out = self.v.loading_since.map_or(0., |t| {
+                                    let v = ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
+                                    1. - (1. - v).powi(3)
+                                });
+                                self.v.loading_since = None;
+                                self.v.loading_done = Some(ctx.time);
+                                self.v.loading_out_from = out;
                             }
                             self.errors.insert(r, e);
                         }

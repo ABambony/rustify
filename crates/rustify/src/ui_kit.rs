@@ -656,9 +656,6 @@ pub fn empty(ui: &mut Ui, i: Icon, s: &str, detail: &str) {
         MUTED,
     )
 }
-pub fn loading(ui: &mut Ui) {
-    spinner(ui, ui.clip.center(), 1.)
-}
 pub fn spinner(ui: &mut Ui, mid: Vec2, alpha: f32) {
     let tick = (ui.ctx.time * 12.) as usize;
     let mut p = ui.painter();
@@ -941,22 +938,49 @@ impl Desk {
         } else {
             80
         });
-        let loaded = url.and_then(|url| self.art.lookup(ui.ctx, &self.jobs, url));
-        let alpha = (if ui.ctx.theme.reduce_motion {
+        let target_loaded = url
+            .as_ref()
+            .is_some_and(|u| self.art.images.contains_key(u));
+        let mut loaded = url
+            .as_ref()
+            .and_then(|u| self.art.lookup(ui.ctx, &self.jobs, u.clone()));
+        let mut instant = false;
+        if target_loaded {
+            instant = art.sources.iter().any(|s| {
+                url.as_ref().is_some_and(|u| &s.url != u) && self.art.images.contains_key(&s.url)
+            });
+        } else {
+            let mut best: Option<(String, u32)> = None;
+            for s in &art.sources {
+                if self.art.images.contains_key(&s.url) {
+                    let w = s.width.or(s.height).unwrap_or(0);
+                    if best.as_ref().is_none_or(|(_, bw)| w > *bw) {
+                        best = Some((s.url.clone(), w));
+                    }
+                }
+            }
+            if let Some((u, _)) = best {
+                if let Some(entry) = self.art.lookup(ui.ctx, &self.jobs, u) {
+                    loaded = Some(entry);
+                    instant = true;
+                }
+            }
+        }
+        let alpha = (if ui.ctx.theme.reduce_motion || instant {
             1.
         } else {
             loaded.map_or(0., |(_, born, _)| {
                 ((ui.ctx.time - born) * 5.5).clamp(0., 1.) as f32
             })
         }) * alpha_mul;
-        if loaded.is_some() && alpha < 1. && alpha_mul >= 1. {
+        if loaded.is_some() && alpha < 1. && alpha_mul >= 1. && !instant {
             ui.ctx.request_repaint()
         }
         let mut p = ui.painter();
         if big && shade < 0.05 {
             p.shadow(a, corner, 19., Color::black(0.38))
         }
-        if loaded.is_none() || alpha < 1. {
+        if loaded.is_none() || (!instant && alpha < 1.) {
             let (hi, lo) = if fallback == Icon::Heart {
                 (0x6439ed, 0xe7beff)
             } else {
@@ -994,6 +1018,85 @@ impl Desk {
             p.fill(a, corner, Color::black(shade));
         }
         p.stroke(a, corner, 1., Color::white(0.12))
+    }
+
+    /// Floating artwork used by shared-element page transitions. Prefers the
+    /// largest already loaded source so the card never flashes its fallback.
+    pub fn morph_cover(
+        &mut self,
+        ui: &mut Ui,
+        a: Rect,
+        art: &ImageSet,
+        round: bool,
+        fallback: Icon,
+        alpha: f32,
+    ) {
+        if !ui.clip.intersects(&a) || a.width() < 0.5 {
+            return;
+        }
+        let corner = if round {
+            Corner::Capsule
+        } else {
+            Corner::Radius((a.width() * 0.17).min(42.))
+        };
+        let target_url = art.pick(if a.width() > 230. {
+            520
+        } else if a.width() > 90. {
+            250
+        } else {
+            80
+        });
+        let mut loaded = target_url
+            .as_ref()
+            .and_then(|u| self.art.lookup(ui.ctx, &self.jobs, u.clone()))
+            .map(|(id, _, aspect)| (id, aspect));
+        if loaded.is_none() {
+            let mut best: Option<(String, u32)> = None;
+            for s in &art.sources {
+                if self.art.images.contains_key(&s.url) {
+                    let w = s.width.or(s.height).unwrap_or(0);
+                    if best.as_ref().is_none_or(|(_, bw)| w > *bw) {
+                        best = Some((s.url.clone(), w));
+                    }
+                }
+            }
+            if let Some((u, _)) = best {
+                loaded = self
+                    .art
+                    .lookup(ui.ctx, &self.jobs, u)
+                    .map(|(id, _, aspect)| (id, aspect));
+            }
+        }
+        let mut p = ui.painter();
+        if a.width() > 90. {
+            p.shadow(a, corner, 19., Color::black(0.38 * alpha));
+        }
+        if let Some((id, aspect)) = loaded {
+            let aspect = aspect.max(0.01);
+            let target = (a.width() / a.height().max(1.)).max(0.01);
+            let (ux, uy, uw, uh) = if aspect > target {
+                let w = target / aspect;
+                ((1. - w) * 0.5, 0., w, 1.)
+            } else {
+                let h = aspect / target;
+                (0., (1. - h) * 0.5, 1., h)
+            };
+            p.image(a, corner, id, rect(ux, uy, uw, uh), WHITE.fade(alpha.min(1.)));
+        } else {
+            let (hi, lo) = if fallback == Icon::Heart {
+                (0x6439ed, 0xe7beff)
+            } else {
+                (0x50496d, 0x211e32)
+            };
+            p.gradient(a, corner, Color::hex(hi), Color::hex(lo), vec2(0.65, 1.));
+            p.icon(
+                a.center(),
+                (a.width().min(a.height()) * 0.44).max(4.),
+                fallback,
+                WHITE.fade(alpha),
+            );
+        }
+        p.stroke(a, corner, 1., Color::white(0.12 * alpha));
     }
 }
 
