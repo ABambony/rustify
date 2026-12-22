@@ -442,6 +442,7 @@ mod imp {
 
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     static EXITING: AtomicBool = AtomicBool::new(false);
+    static PLAYING: AtomicBool = AtomicBool::new(false);
     static VISIBLE: AtomicBool = AtomicBool::new(true);
     static QUEUE: Mutex<VecDeque<Command>> = Mutex::new(VecDeque::new());
 
@@ -632,6 +633,7 @@ mod imp {
     }
 
     pub fn status(tip: &str, playing: bool) {
+        PLAYING.store(playing, Ordering::Relaxed);
         let label = if playing {
             crate::i18n::tr("Pause")
         } else {
