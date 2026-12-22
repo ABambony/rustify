@@ -1,4 +1,4 @@
-//! RawCoreStreamSegment reporting so Spotify records local playback in recently-played.
+//! Playback reporting so Spotify sees listening history, stats and presence.
 use super::*;
 use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use rustify_core::user_data::data_dir;
@@ -8,16 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const URL: &str = "https://spclient.wg.spotify.com/gabo-receiver-service/v3/events/";
+const PRESENCE: &str = "https://spclient.wg.spotify.com/presence2/publish/user/";
 const CLIENT_ID: [u8; 16] = [
     0x65, 0xb7, 0x08, 0x07, 0x3f, 0xc0, 0x48, 0x0e, 0xa9, 0x2a, 0x07, 0x72, 0x33, 0xca, 0x87, 0xbd,
 ];
-const OPAQUE1: [u8; 16] = [
-    0x0a, 0x07, 0xd9, 0x39, 0x03, 0xe0, 0x15, 0x95, 0xd9, 0x71, 0xcb, 0x1c, 0xa5, 0x1a, 0xa7, 0xe2,
-];
-const OPAQUE2: [u8; 16] = [
-    0x77, 0xf2, 0x8d, 0x8c, 0x88, 0x29, 0xe7, 0x30, 0x8b, 0x3d, 0x0a, 0xec, 0xa5, 0xcf, 0xa6, 0x42,
-];
-const OPAQUE3: [u8; 16] = [
+const APP_ID: [u8; 16] = [
     0x4c, 0x26, 0x9c, 0xe7, 0xad, 0xd4, 0x77, 0x76, 0xa4, 0x1a, 0xf1, 0x4c, 0xf6, 0x8d, 0x9c, 0xac,
 ];
 
@@ -39,6 +34,8 @@ pub struct Sender {
 pub struct PlayReport {
     pub track_uri: String,
     pub context_uri: String,
+    pub context_index: u32,
+    pub shuffle: bool,
     pub start_ms: u64,
     pub end_ms: u64,
     pub duration_ms: u64,
@@ -48,7 +45,8 @@ struct Playing {
     track_uri: String,
     context_uri: String,
     finished_serial: u64,
-    context_index: usize,
+    context_index: u32,
+    shuffle: bool,
     listened_ms: u64,
     duration_ms: u64,
     last_tick: Instant,
@@ -78,7 +76,7 @@ impl PlayTracker {
             && self.current.as_ref().is_some_and(|c| {
                 Some(c.track_uri.as_str()) == uri.as_deref()
                     && c.finished_serial == s.finished_serial
-                    && c.context_index == s.context_index
+                    && c.context_index as usize == s.context_index
                     && c.context_uri == context
             });
         let playing = s.is_playing() && !s.audio_loading;
@@ -90,6 +88,7 @@ impl PlayTracker {
             }
             if same {
                 cur.duration_ms = s.duration_ms;
+                cur.shuffle = s.shuffle;
                 cur.last_tick = now;
                 cur.was_playing = playing;
                 self.current = Some(cur);
@@ -99,6 +98,8 @@ impl PlayTracker {
                 report = Some(PlayReport {
                     track_uri: cur.track_uri,
                     context_uri: cur.context_uri,
+                    context_index: cur.context_index,
+                    shuffle: cur.shuffle,
                     start_ms: wall_ms.saturating_sub(cur.listened_ms),
                     end_ms: wall_ms,
                     duration_ms: cur.listened_ms.max(1),
@@ -107,15 +108,17 @@ impl PlayTracker {
         }
         if valid {
             let track_uri = uri.unwrap();
+            let context_uri = if context.is_empty() {
+                track_uri.clone()
+            } else {
+                context
+            };
             self.current = Some(Playing {
-                context_uri: if context.is_empty() {
-                    track_uri.clone()
-                } else {
-                    context
-                },
                 track_uri,
+                context_uri,
                 finished_serial: s.finished_serial,
-                context_index: s.context_index,
+                context_index: s.context_index as u32,
+                shuffle: s.shuffle,
                 listened_ms: 0,
                 duration_ms: s.duration_ms,
                 last_tick: now,
@@ -175,59 +178,103 @@ impl Sender {
         let Ok(token) = self.session.token().await else {
             return;
         };
-        let seq = {
+        let (seq1, seq2) = {
             let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
-            let seq = saved.sequence.max(1);
-            saved.sequence = saved.sequence.wrapping_add(1).max(1);
+            let seq1 = saved.sequence.max(1);
+            saved.sequence = seq1.wrapping_add(1).max(1);
+            let seq2 = saved.sequence;
+            saved.sequence = seq2.wrapping_add(1).max(1);
             let path = data_dir().join("event_sender.json");
             let _ = fs::write(&path, serde_json::to_vec(&*saved).unwrap_or_default());
-            seq
+            (seq1, seq2)
         };
         let mut seq_input = Vec::with_capacity(self.install.len() + 1 + username.len());
         seq_input.extend_from_slice(&self.install);
         seq_input.push(b'_');
         seq_input.extend_from_slice(username.as_bytes());
         let sequence_id = digest(&SHA1_FOR_LEGACY_USE_ONLY, &seq_input);
-        let body = event_body(
+        let mut playback_id = [0u8; 16];
+        let mut stream_id = [0u8; 16];
+        let mut trace_id = [0u8; 16];
+        playback_id.copy_from_slice(&Uuid::new_v4().into_bytes());
+        stream_id.copy_from_slice(&Uuid::new_v4().into_bytes());
+        trace_id.copy_from_slice(&Uuid::new_v4().into_bytes());
+        let mut body = Vec::new();
+        let segment = event_body(
+            "RawCoreStreamSegment",
+            &core_data(
+                &report,
+                &self.device_id,
+                &playback_id,
+                &stream_id,
+                &trace_id,
+            ),
             &report,
-            &self.device_id,
             &self.install,
             sequence_id.as_ref(),
-            seq,
+            seq1,
         );
-        let result = self
+        put_bytes(&mut body, 1, &segment);
+        let stream = event_body(
+            "RawCoreStream",
+            &stream_data(
+                &report,
+                &self.device_id,
+                &playback_id,
+                &stream_id,
+                &trace_id,
+            ),
+            &report,
+            &self.install,
+            sequence_id.as_ref(),
+            seq2,
+        );
+        put_bytes(&mut body, 1, &stream);
+        let presence = presence_body(&report);
+        let presence_url = format!("{PRESENCE}{username}");
+        let history = self
             .http
             .post(URL)
             .bearer_auth(&token)
             .header("Content-Type", "application/x-protobuf")
             .header("Accept", "application/x-protobuf")
             .body(body)
-            .send()
-            .await;
-        match result {
-            Ok(r) if r.status().is_success() => {}
-            Ok(r) => {
-                #[cfg(not(test))]
-                super::diagnostic("History HTTP", r.status().as_u16() as u64);
-            }
-            Err(_) => {
-                #[cfg(not(test))]
-                super::diagnostic("History HTTP", 0);
+            .send();
+        let social = self
+            .http
+            .put(presence_url)
+            .bearer_auth(&token)
+            .header("Content-Type", "application/x-protobuf")
+            .body(presence)
+            .send();
+        let (history, social) = tokio::join!(history, social);
+        for result in [history, social] {
+            match result {
+                Ok(r) if r.status().is_success() => {}
+                Ok(r) => {
+                    #[cfg(not(test))]
+                    super::diagnostic("History HTTP", r.status().as_u16() as u64);
+                }
+                Err(_) => {
+                    #[cfg(not(test))]
+                    super::diagnostic("History HTTP", 0);
+                }
             }
         }
     }
 }
 
 fn event_body(
+    name: &str,
+    data: &[u8],
     r: &PlayReport,
-    device_id: &str,
     install: &[u8; 16],
     sequence_id: &[u8],
     sequence: u64,
 ) -> Vec<u8> {
     let mut env = Vec::new();
-    put_str(&mut env, 2, "RawCoreStreamSegment");
-    ctx(&mut env, "message", &core_data(r, device_id));
+    put_str(&mut env, 2, name);
+    ctx(&mut env, "message", data);
     let mut client = Vec::new();
     put_bytes(&mut client, 1, &CLIENT_ID);
     ctx(&mut env, "context_client_id", &client);
@@ -254,16 +301,24 @@ fn event_body(
     ctx(&mut env, "context_time", &time);
     put_bytes(&mut env, 4, sequence_id);
     put_varint_field(&mut env, 5, sequence);
-    let mut body = Vec::new();
-    put_bytes(&mut body, 1, &env);
-    body
+    env
+}
+
+fn presence_body(r: &PlayReport) -> Vec<u8> {
+    let mut track = Vec::new();
+    put_str(&mut track, 1, &r.track_uri);
+    put_str(&mut track, 2, &r.context_uri);
+    put_varint_field(&mut track, 5, r.context_index as u64);
+    let mut state = Vec::new();
+    put_bytes(&mut state, 6, &track);
+    state
 }
 
 fn app_desktop() -> Vec<u8> {
     let mut v = Vec::new();
     put_str(&mut v, 1, env!("CARGO_PKG_VERSION"));
     put_varint_field(&mut v, 2, 0);
-    put_bytes(&mut v, 3, &OPAQUE3);
+    put_bytes(&mut v, 3, &APP_ID);
     v
 }
 
@@ -287,12 +342,18 @@ fn device_desktop() -> Vec<u8> {
     v
 }
 
-fn core_data(r: &PlayReport, device_id: &str) -> Vec<u8> {
+fn core_data(
+    r: &PlayReport,
+    device_id: &str,
+    playback_id: &[u8; 16],
+    stream_id: &[u8; 16],
+    trace_id: &[u8; 16],
+) -> Vec<u8> {
     let dur = r.duration_ms.max(1);
     let start = r.start_ms;
     let end = r.end_ms;
     let mut d = Vec::new();
-    put_bytes(&mut d, 1, &OPAQUE1);
+    put_bytes(&mut d, 1, playback_id);
     put_varint_field(&mut d, 2, 0);
     put_varint_field(&mut d, 3, dur);
     put_varint_field(&mut d, 4, dur);
@@ -313,7 +374,7 @@ fn core_data(r: &PlayReport, device_id: &str) -> Vec<u8> {
     put_str(&mut d, 19, "context");
     put_str(&mut d, 20, "boombox");
     put_str(&mut d, 21, "");
-    put_bytes(&mut d, 22, &OPAQUE2);
+    put_bytes(&mut d, 22, stream_id);
     put_str(&mut d, 23, "");
     put_str(&mut d, 24, "");
     put_str(&mut d, 25, &r.context_uri);
@@ -325,7 +386,7 @@ fn core_data(r: &PlayReport, device_id: &str) -> Vec<u8> {
     put_varint_field(&mut d, 33, dur);
     put_varint_field(&mut d, 34, dur);
     put_varint_field(&mut d, 36, 0);
-    put_bytes(&mut d, 38, &OPAQUE3);
+    put_bytes(&mut d, 38, trace_id);
     put_str(&mut d, 39, "list-player");
     put_str(&mut d, 40, &r.context_uri);
     put_str(&mut d, 43, "speaker");
@@ -356,6 +417,79 @@ fn core_data(r: &PlayReport, device_id: &str) -> Vec<u8> {
     put_str(&mut d, 84, "local");
     put_str(&mut d, 87, "fwdbtn");
     put_str(&mut d, 88, device_id);
+    d
+}
+
+fn stream_data(
+    r: &PlayReport,
+    device_id: &str,
+    playback_id: &[u8; 16],
+    stream_id: &[u8; 16],
+    trace_id: &[u8; 16],
+) -> Vec<u8> {
+    let dur = r.duration_ms.max(1);
+    let start = r.start_ms;
+    let end = r.end_ms;
+    let mut d = Vec::new();
+    put_bytes(&mut d, 1, playback_id);
+    put_str(&mut d, 2, "");
+    put_str(&mut d, 3, "");
+    put_str(&mut d, 4, "");
+    put_str(&mut d, 5, "audio");
+    put_str(&mut d, 9, "partner_api_client");
+    put_str(&mut d, 10, "fwdbtn");
+    put_str(&mut d, 11, "partner_api_client");
+    put_str(&mut d, 12, "fwdbtn");
+    put_varint_field(&mut d, 13, start);
+    put_varint_field(&mut d, 14, dur);
+    put_varint_field(&mut d, 15, dur);
+    for f in [16, 17, 19, 20] {
+        put_varint_field(&mut d, f, 0);
+    }
+    put_varint_field(&mut d, 21, if r.shuffle { 1 } else { 0 });
+    put_str(&mut d, 22, "Vorbis 160 kbps");
+    put_str(&mut d, 23, &r.context_uri);
+    put_str(&mut d, 24, &r.track_uri);
+    put_str(&mut d, 25, "");
+    put_varint_field(&mut d, 26, 0);
+    put_varint_field(&mut d, 27, 0);
+    put_str(&mut d, 28, "context");
+    put_str(&mut d, 29, "app_integration");
+    put_str(&mut d, 32, "none");
+    put_str(&mut d, 34, "");
+    put_str(&mut d, 35, "");
+    put_varint_field(&mut d, 37, 6_007_200_000_000_000);
+    put_str(&mut d, 38, "full");
+    put_varint_field(&mut d, 39, 1);
+    put_varint_field(&mut d, 40, 0);
+    put_varint_field(&mut d, 42, 0);
+    put_varint_field(&mut d, 43, 0);
+    put_str(&mut d, 44, "local");
+    put_str(&mut d, 45, "boombox");
+    put_varint_field(&mut d, 46, 0);
+    put_str(&mut d, 47, "");
+    put_str(&mut d, 48, "ssp~06632f296dfe70e75f1dc056df71039fa71f");
+    put_str(&mut d, 49, "");
+    put_str(&mut d, 52, "");
+    put_bytes(&mut d, 53, stream_id);
+    put_varint_field(&mut d, 54, 0);
+    put_varint_field(&mut d, 55, 1);
+    put_varint_field(&mut d, 56, end);
+    put_varint_field(&mut d, 57, 0);
+    put_str(&mut d, 59, "5KxtNaVMeuins1PBBJ1Xmo");
+    put_str(&mut d, 61, "");
+    put_str(&mut d, 64, "");
+    put_varint_field(&mut d, 67, 0);
+    put_str(&mut d, 69, "boombox");
+    put_bytes(&mut d, 70, trace_id);
+    put_str(&mut d, 71, "list-player");
+    put_str(&mut d, 75, "speaker");
+    put_str(&mut d, 76, "unknown");
+    put_str(&mut d, 77, &r.context_uri);
+    put_str(&mut d, 78, "spotify");
+    put_str(&mut d, 79, "PC desktop");
+    put_str(&mut d, 80, "computer");
+    put_str(&mut d, 82, device_id);
     d
 }
 
