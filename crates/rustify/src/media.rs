@@ -79,6 +79,7 @@ mod linux {
         title: String,
         artists: Vec<String>,
         album: Option<String>,
+        art_url: Option<String>,
         duration_ms: u64,
         shuffle: bool,
         loop_status: &'static str,
@@ -93,6 +94,7 @@ mod linux {
                 title: String::new(),
                 artists: Vec::new(),
                 album: None,
+                art_url: None,
                 duration_ms: 0,
                 shuffle: false,
                 loop_status: "None",
@@ -127,6 +129,11 @@ mod linux {
             if let Some(album) = &self.album {
                 if !album.is_empty() {
                     map.insert("xesam:album".into(), text_value(album));
+                }
+            }
+            if let Some(art_url) = &self.art_url {
+                if !art_url.is_empty() {
+                    map.insert("mpris:artUrl".into(), text_value(art_url));
                 }
             }
             map
@@ -397,17 +404,21 @@ mod linux {
                             Vec::new()
                         };
                         state.album = song.album.as_ref().map(|x| x.name.clone());
+                        state.art_url = song.art.pick(640).filter(|u| !u.is_empty());
                         state.duration_ms = song.duration_ms;
                     } else {
                         state.title.clear();
                         state.artists.clear();
                         state.album = None;
+                        state.art_url = None;
                         state.duration_ms = 0;
                     }
                     changed.push("Metadata");
                 } else if let Some(song) = &a.now_playing {
-                    if state.duration_ms != song.duration_ms {
+                    let art_url = song.art.pick(640).filter(|u| !u.is_empty());
+                    if state.duration_ms != song.duration_ms || state.art_url != art_url {
                         state.duration_ms = song.duration_ms;
+                        state.art_url = art_url;
                         changed.push("Metadata");
                     }
                 }
@@ -448,6 +459,7 @@ mod linux {
                 title: "Title".into(),
                 artists: vec!["A".into(), "B".into()],
                 album: Some("Album".into()),
+                art_url: Some("https://i.scdn.co/image/abc".into()),
                 duration_ms: 61_000,
                 ..Default::default()
             };
@@ -456,7 +468,17 @@ mod linux {
             assert!(m.contains_key("xesam:title"));
             assert!(m.contains_key("xesam:artist"));
             assert!(m.contains_key("xesam:album"));
+            assert_eq!(
+                String::try_from(m["mpris:artUrl"].try_clone().unwrap()).unwrap(),
+                "https://i.scdn.co/image/abc"
+            );
             assert!(m.contains_key("mpris:length"));
+
+            let without_art = MprisState {
+                art_url: None,
+                ..state
+            };
+            assert!(!without_art.metadata().contains_key("mpris:artUrl"));
         }
 
         #[test]
@@ -471,7 +493,7 @@ mod linux {
         #[test]
         #[ignore = "requires a D-Bus session bus and a dummy token"]
         fn live_mpris_service() {
-            use rustify_core::catalog::{AlbumRef, ArtistRef, Track};
+            use rustify_core::catalog::{AlbumRef, ArtistRef, ImageSource, Track};
             let data = std::env::temp_dir().join(format!("rustify-mpris-{}", std::process::id()));
             std::env::set_var("XDG_DATA_HOME", &data);
             std::env::set_var("SPOTIFY_ACCESS_TOKEN", "test-token");
@@ -496,6 +518,11 @@ mod linux {
             song.album = Some(AlbumRef {
                 uri: "spotify:album:1".into(),
                 name: "Test Album".into(),
+            });
+            song.art.sources.push(ImageSource {
+                url: "https://i.scdn.co/image/testcover".into(),
+                width: Some(640),
+                height: Some(640),
             });
             song.duration_ms = 123_000;
             state.now_playing = Some(song);
@@ -536,6 +563,10 @@ mod linux {
             let metadata: HashMap<String, OwnedValue> =
                 HashMap::try_from(props["Metadata"].try_clone().unwrap()).unwrap();
             assert_eq!(text(&metadata["xesam:title"]), "Test Title");
+            assert_eq!(
+                text(&metadata["mpris:artUrl"]),
+                "https://i.scdn.co/image/testcover"
+            );
             assert_eq!(
                 i64::try_from(&metadata["mpris:length"]).unwrap(),
                 123_000_000
