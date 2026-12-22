@@ -5,6 +5,19 @@ const CANVAS_RETRY_DELAYS: [f64; 3] = [1.5, 4., 10.];
 fn canvas_retry_delay(failures: u32) -> f64 {
     CANVAS_RETRY_DELAYS[(failures.saturating_sub(1) as usize).min(CANVAS_RETRY_DELAYS.len() - 1)]
 }
+pub fn stream_badge(format_label: &str) -> Option<&'static str> {
+    if format_label.starts_with("FLAC ") {
+        Some("Lossless")
+    } else if format_label.starts_with("Ogg Vorbis 320") {
+        Some("320 kbps")
+    } else if format_label.starts_with("Ogg Vorbis 160") {
+        Some("160 kbps")
+    } else if format_label.starts_with("Ogg Vorbis 96") {
+        Some("96 kbps")
+    } else {
+        None
+    }
+}
 #[derive(Default)]
 pub struct Movie {
     pub uri: String,
@@ -383,7 +396,21 @@ impl Desk {
             if hit(ui, "full", cover, "Now Playing").0.clicked() {
                 self.expand_player(ui.ctx.time)
             }
-            let tw = edge - a.left() - if small { 95. } else { 141. };
+            let lossless = audio.format_label.starts_with("FLAC ");
+            let badge = if sliding {
+                None
+            } else {
+                stream_badge(&audio.format_label)
+            };
+            let badge_w = badge
+                .map(|b| ui.ctx.measure(b, 11., Weight::Semibold).x + 18.)
+                .unwrap_or(0.);
+            let reserve = if badge.is_some() && !small {
+                badge_w + 8.
+            } else {
+                0.
+            };
+            let tw = edge - a.left() - if small { 95. } else { 141. } - reserve;
             let title = sub(a, 92., 17., tw, 28.);
             let ar = sub(a, 92., 45., tw, 26.);
             let mut secondary = false;
@@ -486,6 +513,21 @@ impl Desk {
                             && ui.ctx.input.pointer.is_some_and(|p| {
                                 cover.contains(p) || title.contains(p) || ar.contains(p)
                             }));
+            }
+            if let Some(label) = badge.filter(|_| !small) {
+                let b = rect(title.right() + 6., title.center().y - 10., badge_w, 20.);
+                let (bg, border, fg) = if lossless {
+                    (
+                        Color::hex(0x19e68c).fade(0.20),
+                        Color::hex(0x19e68c).fade(0.48),
+                        Color::hex(0xb9ffdd),
+                    )
+                } else {
+                    (Color::white(0.10), Color::white(0.18), MUTED)
+                };
+                ui.painter().fill(b, Corner::Capsule, bg);
+                ui.painter().stroke(b, Corner::Capsule, 1., border);
+                center(ui, b, label, 11., Weight::Semibold, fg);
             }
             if !small
                 && t.narration.is_none()

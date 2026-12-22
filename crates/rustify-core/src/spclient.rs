@@ -64,6 +64,9 @@ impl AudioQuality {
             Self::Lossless => match format {
                 22 => Some(0),
                 16 => Some(1),
+                2 => Some(2),
+                1 => Some(3),
+                0 => Some(4),
                 _ => None,
             },
             Self::High => match format {
@@ -170,19 +173,6 @@ fn shared_memory_cache() -> &'static Mutex<VecDeque<MemoryAudio>> {
 fn shared_playplay() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
-}
-
-fn map_quality_error(quality: AudioQuality, err: SpotifyError) -> SpotifyError {
-    if quality == AudioQuality::Lossless
-        && matches!(&err, SpotifyError::Status { status: 403, .. })
-    {
-        SpotifyError::Status {
-            status: 200,
-            body: "Lossless isn't available for this account or track. Choose Auto or another streaming quality.".into(),
-        }
-    } else {
-        err
-    }
 }
 
 impl SpClient {
@@ -660,14 +650,9 @@ impl SpClient {
             .collect();
         candidates.sort_by_key(|f| quality.rank(f.format).unwrap_or(99));
         if candidates.is_empty() {
-            let body = if quality == AudioQuality::Lossless {
-                "Lossless isn't available for this track. Choose Auto or another streaming quality."
-            } else {
-                "no supported audio format for the selected streaming quality"
-            };
             return Err(SpotifyError::Status {
                 status: 200,
-                body: body.into(),
+                body: "no supported audio format for the selected streaming quality".into(),
             });
         }
         // Remember the last playable format (free accounts only license 160/96).
@@ -712,7 +697,7 @@ impl SpClient {
                             // Do not re-request this known-denied format in the loop.
                             candidates.remove(0);
                             if candidates.is_empty() {
-                                return Err(map_quality_error(quality, e));
+                                return Err(e);
                             }
                         }
                         _ => {}
@@ -765,7 +750,7 @@ impl SpClient {
                     self.invalidate_client_token();
                     continue;
                 }
-                return Err(map_quality_error(quality, err));
+                return Err(err);
             });
         }
         let (chosen, license, predownloaded) = selected.expect("audio candidate selected");
@@ -916,7 +901,8 @@ mod tests {
         assert_eq!(AudioQuality::Auto.rank(22), Some(0));
         assert_eq!(AudioQuality::Auto.rank(0), Some(4));
         assert_eq!(AudioQuality::Lossless.rank(16), Some(1));
-        assert_eq!(AudioQuality::Lossless.rank(2), None);
+        assert_eq!(AudioQuality::Lossless.rank(2), Some(2));
+        assert_eq!(AudioQuality::Lossless.rank(0), Some(4));
         assert_eq!(AudioQuality::High.rank(2), Some(0));
         assert_eq!(AudioQuality::High.rank(16), None);
         assert_eq!(AudioQuality::Normal.rank(0), Some(1));

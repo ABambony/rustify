@@ -653,7 +653,20 @@ impl Desk {
             rustify_core::spclient::set_audio_quality(self.extra.audio_quality);
             self.save();
         }
-        para(ui, "Auto picks the best quality available. Lossless requires Spotify Premium.");
+        let format = &self.audio.format_label;
+        if self.audio.now_playing.is_some() && playback::stream_badge(format).is_some() {
+            let line = if format.starts_with("FLAC ") {
+                format!("Currently playing: Lossless ({format})")
+            } else {
+                format!("Currently playing: {format}")
+            };
+            para(ui, &line);
+        } else {
+            para(
+                ui,
+                "Auto picks the best quality available. Lossless prefers FLAC and falls back to 320 kbps; requires Spotify Premium.",
+            );
+        }
         self.equalizer(ui);
         let enabled = ui.enabled;
         if self.audio.context_uri == rustify_core::dj::URI {
