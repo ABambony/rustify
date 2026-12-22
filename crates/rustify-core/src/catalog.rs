@@ -1996,8 +1996,55 @@ pub async fn load_search_with_shows(pf: &Pathfinder, query: &str) -> Result<(Sea
 }
 
 pub async fn load_album(pf: &Pathfinder, uri: &str) -> Result<AlbumPage, SpotifyError> {
-    let v = pf.get_album(uri).await?;
-    Ok(parse_album(&v, uri))
+    load_album_pages(uri, |offset| pf.get_album_page(uri, offset)).await
+}
+
+/// Collects all pages of an album. The first one must load; if a later one
+/// fails, the error is returned rather than an album that looks complete.
+async fn load_album_pages<F>(
+    uri: &str,
+    fetch: impl Fn(usize) -> F,
+) -> Result<AlbumPage, SpotifyError>
+where
+    F: std::future::Future<Output = Result<Value, SpotifyError>>,
+{
+    let items = |v: &Value| {
+        v.pointer("/data/albumUnion/tracksV2/items")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    // More tracks than any release has; only guards against a broken reply.
+    const MAX_TRACKS: usize = 5000;
+    // A reply can carry an error for one field next to a usable list.
+    let fetch = |offset| {
+        let reply = fetch(offset);
+        async move {
+            let reply = reply.await?;
+            if items(&reply) == 0 {
+                crate::pathfinder::ensure_no_errors(&reply)?;
+            }
+            Ok::<_, SpotifyError>(reply)
+        }
+    };
+    let first = fetch(0).await?;
+    let mut album = parse_album(&first, uri);
+    let total = first
+        .pointer("/data/albumUnion/tracksV2/totalCount")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let page = crate::pathfinder::ALBUM_PAGE;
+    let mut last = items(&first);
+    let mut seen = last;
+    // Without a total, a full page means there may be another one.
+    while last > 0 && seen < MAX_TRACKS && total.map_or(last >= page, |total| seen < total) {
+        let reply = fetch(seen).await?;
+        last = items(&reply);
+        seen += last;
+        let mut next = parse_album(&reply, uri);
+        album.total_ms += next.total_ms;
+        album.tracks.append(&mut next.tracks);
+    }
+    Ok(album)
 }
 
 pub async fn load_artist(pf: &Pathfinder, uri: &str) -> Result<ArtistPage, SpotifyError> {
