@@ -160,9 +160,10 @@ impl Desk {
             "context" => RepeatMode::Context,
             _ => RepeatMode::Off,
         });
-        let new_id = uuid::Uuid::parse_str(&extra.connect_id).is_err();
+        let device_id = rustify_core::user_data::stable_device_id();
+        let new_id = extra.connect_id != device_id;
         if new_id {
-            extra.connect_id = uuid::Uuid::new_v4().simple().to_string();
+            extra.connect_id = device_id;
         }
         let mut d = Self {
             #[cfg(windows)]

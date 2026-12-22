@@ -350,7 +350,7 @@ fn resume_body(r: &PlayReport) -> Vec<u8> {
 
 fn app_desktop() -> Vec<u8> {
     let mut v = Vec::new();
-    put_str(&mut v, 1, env!("CARGO_PKG_VERSION"));
+    put_str(&mut v, 1, rustify_core::client::SPOTIFY_DESKTOP_VERSION);
     put_varint_field(&mut v, 2, 0);
     put_bytes(&mut v, 3, &APP_ID);
     v
@@ -369,7 +369,7 @@ fn device_desktop() -> Vec<u8> {
             "linux"
         },
     );
-    put_str(&mut v, 2, "Rustify");
+    put_str(&mut v, 2, super::device_name());
     put_str(&mut v, 3, "PC");
     put_str(&mut v, 4, "");
     put_str(&mut v, 5, "");

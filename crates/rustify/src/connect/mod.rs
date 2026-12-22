@@ -12,7 +12,9 @@ use std::io::Read;
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::{
-    connect_async, tungstenite::Message as Frame, MaybeTlsStream, WebSocketStream,
+    connect_async,
+    tungstenite::{client::IntoClientRequest, http::HeaderValue, Message as Frame},
+    MaybeTlsStream, WebSocketStream,
 };
 use uuid::Uuid;
 use wire::*;
@@ -47,12 +49,33 @@ fn diagnostic(event: &'static str, detail: u64) {
     }
 }
 
+pub(super) fn device_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let env = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_default();
+        let env = env.trim();
+        if !env.is_empty() {
+            return env.to_owned();
+        }
+        #[cfg(not(windows))]
+        if let Ok(host) = std::fs::read_to_string("/etc/hostname") {
+            let host = host.trim();
+            if !host.is_empty() {
+                return host.to_owned();
+            }
+        }
+        "PC".to_owned()
+    })
+}
+
 fn device(id: &str, volume: f32) -> DeviceInfo {
     DeviceInfo {
-        name: "Rustify".into(),
+        name: device_name().into(),
         device_id: id.into(),
         device_type: DeviceType::COMPUTER.into(),
-        device_software_version: env!("CARGO_PKG_VERSION").into(),
+        device_software_version: rustify_core::client::SPOTIFY_DESKTOP_VERSION.into(),
         spirc_version: "3.2.6".into(),
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
         can_play: true,
@@ -489,7 +512,22 @@ impl Link {
         let token = session.token().await.map_err(|_| "Sign in again")?;
         let mut url = reqwest::Url::parse("wss://dealer.g2.spotify.com:443/").unwrap();
         url.query_pairs_mut().append_pair("access_token", &token);
-        let (mut socket, _) = connect_async(url.as_str())
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| "Dealer unavailable")?;
+        request.headers_mut().insert(
+            "user-agent",
+            HeaderValue::from_static(rustify_core::client::SPOTIFY_USER_AGENT),
+        );
+        request
+            .headers_mut()
+            .insert("app-platform", HeaderValue::from_static("Win32"));
+        request.headers_mut().insert(
+            "spotify-app-version",
+            HeaderValue::from_static(rustify_core::client::SPOTIFY_DESKTOP_VERSION),
+        );
+        let (mut socket, _) = connect_async(request)
             .await
             .map_err(|_| "Dealer unavailable")?;
         let hello = receive(&mut socket).await?;
@@ -497,11 +535,14 @@ impl Link {
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or("Missing connection ID")?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("app-platform", HeaderValue::from_static("Win32"));
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(8))
             .pool_idle_timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Rustify/", env!("CARGO_PKG_VERSION")))
+            .default_headers(headers)
+            .user_agent(rustify_core::client::SPOTIFY_USER_AGENT)
             .build()
             .map_err(|_| "HTTP unavailable")?;
         Ok(Self {

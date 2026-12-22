@@ -5,15 +5,14 @@ use crate::playplay::{PlayPlayEngine, PLAYPLAY_TOKEN, PLAYPLAY_VERSION};
 use crate::proto::{
     field_bytes, field_string, field_varint, first_bytes, first_varint, parse_fields,
 };
-use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 use rustify_proto::endpoints::*;
+use rustify_proto::{DESKTOP_VERSION, USER_AGENT as DESKTOP_USER_AGENT};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
-const CLIENT_VERSION: &str = "1.3.14.3042";
 const PLAYPLAY_APP_VERSION: &str = "130800620";
 const PLAYPLAY_USER_AGENT: &str = "Spotify/130800620 Linux/0 (PC desktop)";
 
@@ -308,7 +307,7 @@ impl SpClient {
                 .get_public_bytes(
                     url,
                     &[
-                        ("User-Agent", CLIENT_VERSION_UA),
+                        ("User-Agent", DESKTOP_USER_AGENT),
                         ("Range", "bytes=0-"),
                     ],
                 )
@@ -326,11 +325,7 @@ impl SpClient {
 
     /// Request a spclient Client-Token from clienttoken.spotify.com.
     pub async fn fetch_client_token(&self) -> Result<String, SpotifyError> {
-        let mut random = [0u8; 20];
-        SystemRandom::new()
-            .fill(&mut random)
-            .map_err(|_| SpotifyError::Io(std::io::Error::other("client token rng")))?;
-        let device_id: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let device_id = crate::user_data::stable_device_id();
 
         let mut win = Vec::new();
         field_varint(&mut win, 1, 10);
@@ -348,7 +343,7 @@ impl SpClient {
         field_string(&mut conn, 2, &device_id);
 
         let mut client_data = Vec::new();
-        field_string(&mut client_data, 1, CLIENT_VERSION);
+        field_string(&mut client_data, 1, DESKTOP_VERSION);
         field_string(&mut client_data, 2, CLIENT_ID);
         field_bytes(&mut client_data, 3, &conn);
 
@@ -775,8 +770,6 @@ fn encode_segment(s: &str) -> String {
     }
     out
 }
-
-const CLIENT_VERSION_UA: &str = "Spotify/1.3.14.3042";
 
 #[cfg(test)]
 mod tests {

@@ -11,6 +11,7 @@ use crate::error::SpotifyError;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub fn data_dir() -> PathBuf {
     #[cfg(windows)]
@@ -44,6 +45,28 @@ pub fn data_dir() -> PathBuf {
         }
         PathBuf::from(".rustify")
     }
+}
+
+/// Persistent 40-char hex device id shared by client-token and Connect.
+pub fn stable_device_id() -> String {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        let path = data_dir().join("device_id");
+        if let Ok(raw) = fs::read_to_string(&path) {
+            let id = raw.trim().to_ascii_lowercase();
+            if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return id;
+            }
+        }
+        use ring::rand::{SecureRandom, SystemRandom};
+        let mut bytes = [0u8; 20];
+        let _ = SystemRandom::new().fill(&mut bytes);
+        let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = fs::create_dir_all(data_dir());
+        let _ = fs::write(&path, &id);
+        id
+    })
+    .clone()
 }
 
 pub fn liked_path() -> PathBuf {

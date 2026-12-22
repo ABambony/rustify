@@ -3,8 +3,9 @@ use crate::error::SpotifyError;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Method;
 use serde_json::Value;
-use rustify_proto::{USER_AGENT as SPOTIFY_UA};
+use rustify_proto::USER_AGENT as SPOTIFY_UA;
 
+pub const SPOTIFY_DESKTOP_VERSION: &str = rustify_proto::DESKTOP_VERSION;
 pub const SPOTIFY_USER_AGENT: &str = SPOTIFY_UA;
 
 /// Thin authenticated HTTP client for Spotify spclient / api-partner.
@@ -73,6 +74,7 @@ impl ApiClient {
                     .header(ACCEPT, "application/json")
                     .header(USER_AGENT, SPOTIFY_UA)
                     .header("App-Platform", "Win32")
+                    .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION)
             })
             .await?;
         decode_json(resp).await
@@ -89,7 +91,8 @@ impl ApiClient {
                     .get(url)
                     .header(AUTHORIZATION, format!("Bearer {token}"))
                     .header(USER_AGENT, SPOTIFY_UA)
-                    .header("App-Platform", "Win32");
+                    .header("App-Platform", "Win32")
+                    .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION);
                 for (key, value) in headers {
                     req = req.header(*key, *value);
                 }
@@ -109,6 +112,7 @@ impl ApiClient {
                     .header(CONTENT_TYPE, "application/json")
                     .header(USER_AGENT, SPOTIFY_UA)
                     .header("App-Platform", "Win32")
+                    .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION)
                     .json(body)
             })
             .await?;
