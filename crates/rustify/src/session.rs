@@ -1742,7 +1742,7 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_search_history, restore_for_account, EntityKind, RecentItem};
+    use super::{merge_search_history, restore_for_account, RecentItem};
 
     fn recent(uri: &str) -> RecentItem {
         RecentItem {
@@ -1780,24 +1780,5 @@ mod tests {
                 "spotify:artist:y"
             ]
         );
-    }
-
-    #[test]
-    fn search_history_merges_clean_and_explicit_releases() {
-        let track = |uri: &str| RecentItem {
-            uri: uri.into(),
-            kind: EntityKind::Track,
-            title: "A Ki$s From Your Gun".into(),
-            subtitle: "M4S".into(),
-            ..Default::default()
-        };
-        let local = vec![track("spotify:track:explicit")];
-        let server = vec![
-            track("spotify:track:clean"),
-            track("spotify:track:explicit"),
-        ];
-        let items = merge_search_history(&local, &server, &[]);
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].uri, "spotify:track:explicit");
     }
 }

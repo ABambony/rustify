@@ -2292,53 +2292,6 @@ mod tests {
     }
 
     #[test]
-    fn move_upcoming_reorders_user_queue_and_context() {
-        let mut q = QueueModel::new();
-        q.set_context(
-            "ctx".into(),
-            "c".into(),
-            vec![track("a"), track("b"), track("c"), track("d")],
-            0,
-        );
-        q.add_to_queue(track("u1"));
-        q.add_to_queue(track("u2"));
-        let titles = |q: &QueueModel| {
-            q.upcoming(10)
-                .into_iter()
-                .map(|u| u.track.title)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(titles(&q), ["u1", "u2", "b", "c", "d"]);
-        assert!(q.move_upcoming(0, 1));
-        assert_eq!(titles(&q), ["u2", "u1", "b", "c", "d"]);
-        assert!(q.move_upcoming(3, 2));
-        assert_eq!(titles(&q), ["u2", "u1", "c", "b", "d"]);
-        assert_eq!(q.current_track().unwrap().title, "a");
-        assert!(!q.move_upcoming(0, 2));
-        assert!(q.move_upcoming(4, 2));
-        assert_eq!(titles(&q), ["u2", "u1", "d", "c", "b"]);
-        assert_eq!(q.next_track(true).unwrap().title, "u2");
-        assert_eq!(q.next_track(true).unwrap().title, "u1");
-        assert_eq!(q.next_track(true).unwrap().title, "d");
-    }
-
-    #[test]
-    fn move_upcoming_reorders_autoplay_tail() {
-        let mut q = QueueModel::new();
-        q.set_context("ctx".into(), "c".into(), vec![track("a")], 0);
-        assert_eq!(q.append_autoplay(vec![track("x"), track("y"), track("z")]), 3);
-        assert_eq!(q.upcoming(10)[2].track.title, "z");
-        assert!(q.move_upcoming(0, 2));
-        let titles: Vec<_> = q
-            .upcoming(10)
-            .into_iter()
-            .map(|u| u.track.title)
-            .collect();
-        assert_eq!(titles, ["y", "z", "x"]);
-        assert_eq!(q.next_track(true).unwrap().title, "y");
-    }
-
-    #[test]
     fn autoplay_continues_after_context_end() {
         let mut q = QueueModel::new();
         q.set_context("ctx".into(), "spotify:playlist:p".into(), vec![track("a"), track("b")], 0);

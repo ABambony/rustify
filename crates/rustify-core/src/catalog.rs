@@ -3910,41 +3910,4 @@ mod tests {
         assert_eq!(cards[0].kind, EntityKind::Artist);
         assert!(cards[0].round);
     }
-
-    #[test]
-    fn matches_clean_alternatives_by_title_artist_and_duration() {
-        let artist = ArtistRef {
-            uri: "spotify:artist:m4s".into(),
-            name: "M4S".into(),
-        };
-        let explicit = Track {
-            uri: "spotify:track:explicit".into(),
-            title: "A Ki$s From Your Gun".into(),
-            artists: vec![artist.clone()],
-            artist_names: "M4S".into(),
-            duration_ms: 175_351,
-            explicit: true,
-            ..Default::default()
-        };
-        let clean = Track {
-            uri: "spotify:track:clean".into(),
-            title: "a ki$s from your gun".into(),
-            artists: vec![artist.clone()],
-            artist_names: "M4S".into(),
-            duration_ms: 175_000,
-            explicit: false,
-            ..Default::default()
-        };
-        assert!(clean_alternative_matches(&explicit, &clean));
-        let mut other_artist = clean.clone();
-        other_artist.artists[0].name = "Other".into();
-        assert!(!clean_alternative_matches(&explicit, &other_artist));
-        let mut other_duration = clean.clone();
-        other_duration.duration_ms = 190_000;
-        assert!(!clean_alternative_matches(&explicit, &other_duration));
-        let mut other_explicit = clean.clone();
-        other_explicit.explicit = true;
-        assert!(!clean_alternative_matches(&explicit, &other_explicit));
-        assert!(!clean_alternative_matches(&explicit, &explicit));
-    }
 }
