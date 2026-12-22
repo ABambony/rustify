@@ -6,10 +6,11 @@ use rust_glass::winit::{
     window::WindowLevel,
 };
 
-const MINI_W: f64 = 472.;
-const MINI_H: f64 = 148.;
+const MINI_W: f64 = 320.;
+const MINI_H: f64 = 320.;
 const MINI_MIN_W: f64 = 320.;
-const MINI_MIN_H: f64 = 140.;
+const MINI_MIN_H: f64 = 104.;
+const LYRICS_HEADER_H: f32 = 148.;
 const LYRICS_H: f64 = 388.;
 const LYRICS_MIN_H: f64 = 290.;
 const NORMAL_MIN_W: f64 = 760.;
@@ -140,6 +141,18 @@ impl MiniWindow {
         } else { capture(w) };
         let monitor = w.current_monitor().or_else(|| w.primary_monitor())
             .map(|m| monitor_placement(&m));
+        // A pathological tiny monitor cannot host the minimum usable
+        // controls. Leave the ordinary window unchanged, rather than hiding
+        // transport actions or installing a smaller native minimum.
+        if let Some(m)=monitor {
+            let inner=w.inner_size();let outer=w.outer_size();
+            let frame_w=outer.width.saturating_sub(inner.width);
+            let frame_h=outer.height.saturating_sub(inner.height);
+            if f64::from(m.width.saturating_sub(frame_w))<(MINI_MIN_W+32.)*scale ||
+                f64::from(m.height.saturating_sub(frame_h))<(MINI_MIN_H+32.)*scale {
+                return false;
+            }
+        }
         let maximize = w.is_maximized();
         let normal = if maximize {
             self.last_normal.unwrap_or(Placement {
@@ -222,34 +235,75 @@ pub enum MiniAction {
     Ab(rustify_player::AbRepeatAction),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MiniShape { Cover, Rectangle, Bar }
 #[derive(Clone, Copy)]
 struct Layout {
+    shape: MiniShape,
     restore: Rect, lyrics: Rect, artwork: Rect, title: Rect, artist: Rect, status: Rect,
     prev: Rect, play: Rect, next: Rect, ab_a: Rect, ab_b: Rect, mute: Rect, slider: Rect,
     elapsed: Rect, seek: Rect, duration: Rect,
 }
 fn layout(a: Rect) -> Layout {
     let w=a.width();let h=a.height();
-    let art=if w<360.{56.}else{76.};
-    let meta_x=12.+art+11.;
-    let y=58.;let seek_y=(h-34.).max(102.);
-    let label_w=if w>=420.{48.}else{42.};
-    let status_w=72.;
+    let shape=if w>=320.&&h>=220.&&w/h<=1.45 {MiniShape::Cover}
+        else if h<124. {MiniShape::Bar}else{MiniShape::Rectangle};
+    let seek_y=h-29.;
+    let label_w=if w>=420.{44.}else{38.};
+    let (artwork,title,artist,status,prev,play,next,ab_a,ab_b,mute,slider)=
+        match shape {
+            MiniShape::Cover => {
+                // Cover crops naturally in non-square windows rather than
+                // distorting the album. Text and controls have a lower scrim.
+                let side=w.max(h);
+                let art=Rect::from_center_size(a.center(),vec2(side,side));
+                let y=h-66.;
+                (
+                    art,
+                    sub(a,16.,h-123.,w-32.,25.),
+                    sub(a,16.,h-97.,w-32.,20.),
+                    sub(a,12.,10.,w-86.,23.),
+                    sub(a,w*0.5-50.,y,28.,34.),
+                    sub(a,w*0.5-18.,y-1.,36.,36.),
+                    sub(a,w*0.5+22.,y,28.,34.),
+                    sub(a,12.,y+4.,22.,26.),
+                    sub(a,38.,y+4.,22.,26.),
+                    sub(a,w-108.,y,24.,34.),
+                    sub(a,w-82.,y+1.,72.,32.),
+                )
+            }
+            MiniShape::Rectangle|MiniShape::Bar => {
+                // The little horizontal version devotes only the left edge to
+                // artwork. Resize into a square to make the cover the hero.
+                let bar=shape==MiniShape::Bar;
+                let art=(h-29.).min((w-248.).max(56.)).min(180.);
+                let x=art+9.;
+                let title_y=if bar{0.}else{((h-29.-88.)*0.5).max(0.)};
+                let y=if bar{h-62.}else{title_y+50.};
+                let artist_w=(w-x-if title_y+23.<30.{68.}else{9.}).max(4.);
+                (
+                    sub(a,0.,((h-29.-art)*0.5).max(0.),art,art),
+                    sub(a,x,title_y,(w-x-68.).max(4.),23.),
+                    sub(a,x,title_y+23.,artist_w,18.),
+                    sub(a,x,title_y+23.,artist_w,18.),
+                    sub(a,x,y,24.,32.),
+                    sub(a,x+25.,y,31.,32.),
+                    sub(a,x+57.,y,24.,32.),
+                    sub(a,x+83.,y+3.,21.,26.),
+                    sub(a,x+106.,y+3.,21.,26.),
+                    sub(a,x+130.,y,24.,32.),
+                    sub(a,x+155.,y,(w-x-164.).max(1.),32.),
+                )
+            }
+        };
     Layout {
-        restore:sub(a,w-35.,7.,27.,27.),
-        lyrics:sub(a,w-67.,7.,27.,27.),
-        artwork:sub(a,12.,12.,art,art),
-        title:sub(a,meta_x,10.,(w-meta_x-71.).max(0.),25.),
-        artist:sub(a,meta_x,34.,(w-meta_x-status_w-22.).max(0.),19.),
-        status:sub(a,w-status_w-12.,36.,status_w,16.),
-        prev:sub(a,meta_x,y,26.,34.),play:sub(a,meta_x+28.,y,32.,34.),
-        next:sub(a,meta_x+62.,y,26.,34.),
-        ab_a:sub(a,meta_x+92.,y+4.,22.,26.),ab_b:sub(a,meta_x+116.,y+4.,22.,26.),
-        mute:sub(a,meta_x+142.,y,24.,34.),
-        slider:sub(a,meta_x+168.,y+1.,(w-meta_x-180.).max(1.),32.),
-        elapsed:sub(a,12.,seek_y+2.,label_w,26.),
-        seek:sub(a,12.+label_w+4.,seek_y,(w-32.-label_w*2.).max(1.),30.),
-        duration:sub(a,w-12.-label_w,seek_y+2.,label_w,26.),
+        shape,
+        restore:sub(a,w-30.,4.,26.,26.),
+        lyrics:sub(a,w-60.,4.,26.,26.),
+        artwork,title,artist,status,prev,play,next,ab_a,ab_b,mute,slider,
+        elapsed:sub(a,7.,seek_y,label_w,26.),
+        seek:sub(a,7.+label_w+4.,seek_y,(w-22.-label_w*2.).max(1.),28.),
+        duration:sub(a,w-7.-label_w,seek_y,label_w,26.),
     }
 }
 
@@ -397,11 +451,11 @@ fn decode_local_cover(path: &std::path::Path) -> Option<ArtPixels> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?.thumbnail(256,256).into_rgba8();
+    let image = reader.decode().ok()?.thumbnail(512,512).into_rgba8();
     let (w,h) = image.dimensions();
-    let mut square=image::RgbaImage::from_pixel(256,256,image::Rgba([26,27,50,255]));
-    image::imageops::overlay(&mut square,&image,i64::from((256-w)/2),i64::from((256-h)/2));
-    Some((256,256,square.into_raw()))
+    let mut square=image::RgbaImage::from_pixel(512,512,image::Rgba([26,27,50,255]));
+    image::imageops::overlay(&mut square,&image,i64::from((512-w)/2),i64::from((512-h)/2));
+    Some((512,512,square.into_raw()))
 }
 impl MiniArtwork {
     pub fn clear(&mut self, ctx: &mut Context) {
@@ -475,11 +529,12 @@ fn play_button(ui:&mut Ui,r:Rect,playing:bool,enabled:bool)->bool {
     ui.add_enabled(enabled, |ui| {
         let label=if playing { tr("Pause") } else { tr("Play") };
         let (hit, hover)=hit(ui,"mini-play",r,label);
-        let b=Rect::from_center_size(r.center(),vec2(31.,31.));
+        let diameter=r.width().min(r.height()).min(36.);
+        let b=Rect::from_center_size(r.center(),vec2(diameter,diameter));
         let tint=WHITE.lerp(Color::hex(0xd9d9d9),hover*0.2);
         let mut p=ui.painter();
         p.fill(b,Corner::Capsule,tint);
-        p.icon(b.center(),17.,if playing {Icon::Pause} else {Icon::Play},Color::hex(0x121212));
+        p.icon(b.center(),diameter*0.52,if playing {Icon::Pause} else {Icon::Play},Color::hex(0x121212));
         hit.clicked()
     })
 }
@@ -587,7 +642,7 @@ pub fn draw(
     use rustify_player::{AbRepeatAction,MIN_AB_GAP_MS};
     if ctx.input.take_key(Key::Escape) { return Some(if snapshot.lyrics.open {MiniAction::Lyrics}else{MiniAction::Restore}); }
     let a=ctx.screen;
-    let compact=if snapshot.lyrics.open {rect(a.left(),a.top(),a.width(),(MINI_H as f32).min(a.height()))} else {a};
+    let compact=if snapshot.lyrics.open {rect(a.left(),a.top(),a.width(),LYRICS_HEADER_H.min(a.height()))} else {a};
     let l=layout(compact);
     // Charcoal rather than the main player's saturated purple glow; custom
     // background tokens and normal Liquid Glass material still apply.
@@ -605,17 +660,34 @@ pub fn draw(
     let mut action=None;
     Panel::new("mini-player",a).padding(0.).corner(0.).show(ctx,|ui| {
         artwork(ui,l.artwork);
-        // One aligned metadata row, no oversized title or decorative header.
-        text(ui,l.title,&snapshot.title,15.,Weight::Bold,WHITE);
-        text(ui,l.artist,&snapshot.artist,11.,Weight::Regular,MUTED);
+        let cover=l.shape==MiniShape::Cover;
+        // Artwork first: dim only the top chrome and the lower transport
+        // region, retaining the actual cover colours elsewhere. No image
+        // download occurs here.
+        if cover {
+            let mut p=ui.painter();
+            p.gradient(sub(compact,0.,0.,compact.width(),56.),0.,
+                Color::black(0.70),Color::TRANSPARENT,vec2(0.,1.));
+            p.gradient(sub(compact,0.,compact.height()-175.,compact.width(),48.),0.,
+                Color::TRANSPARENT,Color::black(0.66),vec2(0.,1.));
+            p.gradient(sub(compact,0.,compact.height()-127.,compact.width(),127.),0.,
+                Color::black(0.66),Color::black(0.94),vec2(0.,1.));
+            p.fill(l.restore,Corner::Capsule,Color::black(0.52));
+            p.fill(l.lyrics,Corner::Capsule,Color::black(0.52));
+        }
         let status=if snapshot.loading {tr("Loading track…")}
             else if !snapshot.has_track {tr("Nothing playing")}
             else if snapshot.playing {tr("Playing")} else {tr("Paused")};
-        let status_tint=if snapshot.playing {mini_accent()} else {MUTED};
-        center(ui,l.status,status,10.,Weight::Medium,status_tint);
+        let meta_artist=if snapshot.loading||!snapshot.has_track{status}else{&snapshot.artist};
+        text(ui,l.title,&snapshot.title,if cover{18.}else{14.},Weight::Bold,WHITE);
+        text(ui,l.artist,meta_artist,if cover{13.}else{11.},Weight::Regular,
+            if cover{Color::white(0.86)}else{MUTED});
+        if cover&&(snapshot.loading||!snapshot.playing) {
+            text(ui,l.status,status,11.,Weight::Medium,Color::white(0.85));
+        }
         label_node(ui,"mini-title-label",l.title,&snapshot.title);
         label_node(ui,"mini-artist-label",l.artist,&snapshot.artist);
-        label_node(ui,"mini-status-label",l.status,status);
+        if cover||snapshot.loading||!snapshot.has_track { label_node(ui,"mini-status-label",l.status,status); }
         if icon(ui,"mini-restore",l.restore,Icon::ArrowsOut,tr("Restore window"),false) {
             action=Some(MiniAction::Restore);
         }
@@ -809,7 +881,7 @@ mod tests {
     use super::*;
     #[test]
     fn mini_layout_keeps_transport_volume_and_restore_in_bounds() {
-        for (w,h) in [(320.,140.),(360.,140.),(472.,148.),(510.,240.),(760.,540.)] {
+        for (w,h) in [(320.,104.),(320.,140.),(320.,320.),(472.,148.),(510.,240.),(760.,540.)] {
             let screen=rect(0.,0.,w,h);
             let l=layout(screen);
             let controls=[l.restore,l.lyrics,l.prev,l.play,l.next,l.ab_a,l.ab_b,l.mute,l.slider,l.seek];
@@ -820,15 +892,34 @@ mod tests {
             for i in 0..controls.len() { for j in i+1..controls.len() {
                 assert!(!controls[i].intersects(&controls[j]));
             }}
-            assert!(l.slider.width()>=60.);
+            assert!(l.slider.width()>=55.);
             assert!(l.seek.width()>=190.);
-            assert!(!l.artwork.intersects(&l.title));
-            assert!(!l.artwork.intersects(&l.prev));
+            if l.shape!=MiniShape::Cover {
+                assert!(!l.artwork.intersects(&l.title));
+                assert!(!l.artwork.intersects(&l.prev));
+            }
             assert!(!l.status.intersects(&l.play));
             assert!(!l.elapsed.intersects(&l.seek));
             assert!(!l.duration.intersects(&l.seek));
             assert!(!l.restore.intersects(&l.title));
         }
+    }
+    #[test]
+    fn mini_cover_bar_and_rectangle_are_distinct_and_lyrics_reserves_header() {
+        let square=layout(rect(0.,0.,320.,320.));
+        assert_eq!(square.shape,MiniShape::Cover);
+        assert_eq!(square.artwork.width(),320.);
+        assert_eq!(square.artwork.height(),320.);
+        let bar=layout(rect(0.,0.,320.,104.));
+        assert_eq!(bar.shape,MiniShape::Bar);
+        assert!(bar.artwork.width()<80.);
+        assert!(bar.slider.width()>=MINI_MIN_H as f32 * 0.5);
+        let rectangle=layout(rect(0.,0.,472.,148.));
+        assert_eq!(rectangle.shape,MiniShape::Rectangle);
+        assert!(rectangle.artwork.width()>bar.artwork.width());
+        let header=layout(rect(0.,0.,320.,LYRICS_HEADER_H));
+        assert_eq!(header.shape,MiniShape::Rectangle);
+        assert!(header.seek.bottom()<=LYRICS_HEADER_H);
     }
     #[test]
     fn disabled_remote_controls_follow_actual_capabilities() {
@@ -887,9 +978,9 @@ mod tests {
         let result=decode_local_cover(&path);
         let _=std::fs::remove_file(&path);
         let (w,h,pixels)=result.expect("embedded cover");
-        assert_eq!((w,h),(256,256));
+        assert_eq!((w,h),(512,512));
         assert_eq!(&pixels[..4],&[26,27,50,255]);
-        let p=(128*256+128)*4;
+        let p=(256*512+256)*4;
         assert_eq!(&pixels[p..p+4],&[200,30,10,255]);
     }
 
@@ -904,7 +995,7 @@ mod tests {
         impl App for Demo {
             fn update(&mut self,ctx:&mut Context,_:&FrameInfo) {
                 let cover=self.cover;
-                if let Some(a)=draw(ctx,self.glow,&self.snapshot,|ui,r|ui.painter().image(r,9.,cover,UV,WHITE)) {
+                if let Some(a)=draw(ctx,self.glow,&self.snapshot,|ui,r|ui.painter().image(r,0.,cover,UV,WHITE)) {
                     self.actions.push(a);
                     match a {
                         MiniAction::Toggle=>self.snapshot.playing=!self.snapshot.playing,
@@ -918,8 +1009,8 @@ mod tests {
             }
         }
         i18n::set(i18n::Language::English);
-        // 320 logical points at 100%, default 448 at 100% and 200%.
-        for (w,h,dpi) in [(320,140,1.),(472,148,1.),(944,296,2.)] {
+        // 320 logical points at 100%, cover-first square at both scales, a thin bar and rectangle.
+        for (w,h,dpi) in [(320,104,1.),(640,208,2.),(320,320,1.),(640,640,2.),(472,148,1.),(944,296,2.)] {
             let mut host=Headless::new(w,h,dpi).unwrap();
             host.ctx.theme.dark=true;
             host.ctx.theme.glass_tint=0.22;
@@ -927,19 +1018,31 @@ mod tests {
             host.ctx.theme.regular.blur=24.;
             host.ctx.set_accessibility(true);
             let glow=super::glow(&mut host.ctx);
-            // Synthetic local artwork for a realistic layout; no provider
-            // image, stream or account. A soft concentric violet sunset.
-            let mut pixels=Vec::with_capacity(96*96*4);
-            for y in 0..96_i32 {for x in 0..96_i32 {
-                let d=((x-48)*(x-48)+(y-37)*(y-37))as f32;
-                let ring=if (d.sqrt()as i32)%13<3 {0.22}else{0.0};
-                let v=(1.-(d/3300.).min(1.)).max(0.);
-                let r=(34.+v*150.+ring*80.)as u8;
-                let g=(25.+v*45.+ring*35.)as u8;
-                let b=(62.+v*112.+ring*100.)as u8;
+            // Original, synthetic album art: distant mountains at sunset
+            // and a night road. No provider image, stream or account.
+            let mut pixels=Vec::with_capacity(256*256*4);
+            for y in 0..256_i32 {for x in 0..256_i32 {
+                let yf=y as f32/256.;
+                let xf=x as f32/256.;
+                let fade=(1.-((yf-0.51).abs()*2.).min(1.)).powi(3);
+                let sun=((xf-0.52).powi(2)+(yf-0.39).powi(2)).sqrt()<0.20;
+                let peak1=0.57-0.13*(xf*19.).sin().abs()-0.09*(xf*7.).sin().abs();
+                let peak2=0.66-0.09*(xf*14.+1.).sin().abs();
+                let (r,g,b)=if yf>0.68 {
+                    let t=(yf-0.68)/0.32;
+                    let road=(xf-0.51).abs()<(0.02+t*0.32);
+                    let lane=(xf-0.51).abs()<0.003+t*0.009 &&
+                        ((1./(t+0.08))*1.4).fract()>0.52;
+                    if lane {(239,176,94)}
+                    else if road {(30,38,47)}
+                    else {(10,25,34)}
+                }else if yf>peak2 {(13,35,48)}
+                else if yf>peak1 {(42,47,61)}
+                else if sun {(245,154,82)}
+                else {((22.+155.*fade)as u8,(37.+40.*fade)as u8,(78.+10.*fade)as u8)};
                 pixels.extend([r,g,b,255]);
             }}
-            let cover=host.ctx.add_image(96,96,pixels);
+            let cover=host.ctx.add_image(256,256,pixels);
             let mut app=Demo{glow,cover,actions:Vec::new(),snapshot:Snapshot {
                 track_key:"synthetic:local:1".into(),
                 title:"Night Drive — Extended Mix".into(),artist:"Synthetic local fixture".into(),
@@ -969,6 +1072,10 @@ mod tests {
                 h.step(a,0.05,&[E::PointerUp]);
                 h.step(a,0.05,&[]);
             };
+            if let Some(dir)=std::env::var_os("RUSTIFY_MINI_SHOTS") {
+                image::RgbaImage::from_raw(w,h,host.pixels()).unwrap()
+                    .save(PathBuf::from(dir).join(format!("mini-cover-clean-{w}x{h}@{dpi}.png"))).unwrap();
+            }
             click(&mut host,&mut app,"Pause"); assert!(!app.snapshot.playing);
             click(&mut host,&mut app,"Play"); assert!(app.snapshot.playing);
             click(&mut host,&mut app,"Previous"); assert_eq!(app.actions.last(),Some(&MiniAction::Previous));
@@ -1068,7 +1175,7 @@ mod tests {
             }
         }}
         i18n::set(i18n::Language::English);
-        for (w,h,dpi) in [(472,388,1.),(944,776,2.)]{
+        for (w,h,dpi) in [(320,388,1.),(640,776,2.),(472,388,1.),(944,776,2.)]{
             let mut host=Headless::new(w,h,dpi).unwrap();
             host.ctx.theme.dark=true;host.ctx.set_accessibility(true);
             let glow=super::glow(&mut host.ctx);
