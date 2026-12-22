@@ -1352,7 +1352,28 @@ impl Desk {
             ),
         };
         let _ = fade_t;
+        // The morph card belongs to the page, not the floating top bar: clip
+        // it to the content viewport (with the page's top fade) so it passes
+        // behind the front surface instead of over it.
+        let old_clip = ui.clip;
+        let old_mask = ui.mask;
+        let view = Rect {
+            min: vec2(body.min.x - 30., body.min.y),
+            max: vec2(body.max.x + 30., body.max.y),
+        };
+        ui.clip = old_clip.intersect(view);
+        ui.mask = ui.painter().add_mask(
+            view,
+            0.,
+            false,
+            rust_glass::paint::Feather {
+                top: 14.,
+                ..Default::default()
+            },
+        );
         self.morph_cover(ui, a, &m.art, m.round, m.fallback, 1.);
+        ui.clip = old_clip;
+        ui.mask = old_mask;
     }
     fn home(&mut self, ui: &mut Ui, h: &HomeData) {
         if self.v.home_pending {
