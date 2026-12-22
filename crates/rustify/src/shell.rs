@@ -304,6 +304,17 @@ impl Desk {
             )
             .clamp(0., 1.);
         let chrome = (1. - expand * 2.15).max(0.);
+        let lang_ease = if self.v.lang_at > 0. && !self.extra.reduce {
+            let v = ((ctx.time - self.v.lang_at) / 0.34).clamp(0., 1.) as f32;
+            if v < 1. {
+                ctx.request_repaint();
+            }
+            Some(v * v * (3. - 2. * v))
+        } else {
+            None
+        };
+        let lang_alpha = lang_ease.unwrap_or(1.);
+        let lang_slide = lang_ease.map_or(0., |e| 8. * (1. - e));
         if chrome > 0.001 {
             region(ctx, "content", body, |ui| {
                 let clip = body.expand(42.);
@@ -333,9 +344,9 @@ impl Desk {
                         self.v.prev_route = None;
                     }
                 }
-                ui.opacity = (1. - t) * chrome * slide_a * page_in;
+                ui.opacity = (1. - t) * chrome * slide_a * page_in * lang_alpha;
                 let route = self.route.clone();
-                let area = body.translate(vec2(new_dx, new_dy));
+                let area = body.translate(vec2(new_dx, new_dy + lang_slide));
                 let page_scroll = self.page_view(ui, &route, p.as_deref(), area);
                 ui.opacity = 1.;
                 self.draw_cover_morph(ui, body, p.is_some(), page_scroll);
@@ -348,8 +359,7 @@ impl Desk {
                     0.
                 } else {
                     ctx.request_repaint();
-                    self.v.loading_out_from
-                        * (1. - v * v * (3. - 2. * v))
+                    self.v.loading_out_from * (1. - v * v * (3. - 2. * v))
                 }
             } else if p.is_none() {
                 if let Some(since) = self.v.loading_since {
@@ -373,7 +383,12 @@ impl Desk {
                 .presence(chrome)
                 .padding(11.)
                 .corner(30.)
-                .show(ctx, |ui| self.side(ui, narrow));
+                .show(ctx, |ui| {
+                    let opacity = ui.opacity;
+                    ui.opacity = opacity * lang_alpha;
+                    self.side(ui, narrow);
+                    ui.opacity = opacity;
+                });
             self.toolbar(ctx, rect(left, top, main.width(), 52.), chrome);
         }
         if expand > 0.001 {
@@ -389,7 +404,12 @@ impl Desk {
         Panel::new("player", bar)
             .padding(0.)
             .corner(33.)
-            .show(ctx, |ui| self.bar(ui, bar));
+            .show(ctx, |ui| {
+                let opacity = ui.opacity;
+                ui.opacity = opacity * lang_alpha;
+                self.bar(ui, bar);
+                ui.opacity = opacity;
+            });
         self.dj_panel(ctx);
         self.menu(ctx);
         self.credits_modal(ctx);
@@ -463,16 +483,16 @@ impl Desk {
                 ui.opacity *= t;
                 ui.spacing = 6.;
                 let h = row(ui, 28.);
-                text(ui, h, "Search history", 17., Weight::Bold, WHITE);
+                text(ui, h, tr("Search history"), 17., Weight::Bold, WHITE);
                 if items.is_empty() {
                     let a = row(ui, 48.);
                     text(
                         ui,
                         a,
                         if loading {
-                            "Loading history…"
+                            tr("Loading history…")
                         } else {
-                            "No recent searches yet."
+                            tr("No recent searches yet.")
                         },
                         14.,
                         Weight::Regular,
@@ -547,7 +567,7 @@ impl Desk {
                                         ("history-remove", i, &item.uri),
                                         sub(b, b.width() - 44., 14., 36., 36.),
                                         Icon::Close,
-                                        "Remove from search history",
+                                        tr("Remove from search history"),
                                         false,
                                     ) {
                                         remove = Some(item.uri.clone());
@@ -560,7 +580,7 @@ impl Desk {
                             }
                         });
                     let f = row(ui, 36.);
-                    let (fr, fh) = hit(ui, "clear-search-history", f, "Clear search history");
+                    let (fr, fh) = hit(ui, "clear-search-history", f, tr("Clear search history"));
                     ui.painter().fill(f, 12., Color::white(fh * 0.06));
                     ui.painter().icon(
                         vec2(f.left() + 15., f.center().y),
@@ -571,7 +591,7 @@ impl Desk {
                     text(
                         ui,
                         sub(f, 30., 0., f.width() - 34., 36.),
-                        "Clear search history",
+                        tr("Clear search history"),
                         13.5,
                         Weight::Semibold,
                         MUTED.lerp(WHITE, fh),
@@ -593,7 +613,8 @@ impl Desk {
             self.v.query.clear();
             ctx.set_focus(None);
             if let Some(route) = Route::link(&item.uri) {
-                if !self.morph_open_overlay(route.clone(), item.art.clone(), round, fallback, from) {
+                if !self.morph_open_overlay(route.clone(), item.art.clone(), round, fallback, from)
+                {
                     self.go(route);
                 }
             } else {
@@ -611,8 +632,13 @@ impl Desk {
             .padding(0.)
             .show(ctx, |ui| {
                 for (i, ic, label, enabled) in [
-                    (0, Icon::ChevronLeft, "Back", !self.v.past.is_empty()),
-                    (1, Icon::ChevronRight, "Forward", !self.v.forward.is_empty()),
+                    (0, Icon::ChevronLeft, tr("Back"), !self.v.past.is_empty()),
+                    (
+                        1,
+                        Icon::ChevronRight,
+                        tr("Forward"),
+                        !self.v.forward.is_empty(),
+                    ),
                 ] {
                     let b = rect(x + 3. + i as f32 * 40., y - 19., 38., 38.);
                     if !enabled {
@@ -642,9 +668,9 @@ impl Desk {
                     TextEdit::new(&mut self.v.query)
                         .search()
                         .hint(if width < 365. {
-                            "Search or paste a link"
+                            tr("Search or paste a link")
                         } else {
-                            "Search songs, artists, podcasts or paste a link"
+                            tr("Search songs, artists, podcasts or paste a link")
                         })
                         .width(width - 6.),
                 );
@@ -695,7 +721,7 @@ impl Desk {
         let b = rect(a.right() - 42., y - 21., 42., 42.);
         region(ctx, "tools", a, |ui| {
             ui.opacity = chrome;
-            let (r, t) = hit(ui, "me", b, "Profile and settings");
+            let (r, t) = hit(ui, "me", b, tr("Profile and settings"));
             ui.painter().stroke(
                 b.expand(2.),
                 Corner::Capsule,
@@ -730,7 +756,7 @@ impl Desk {
             text(
                 ui,
                 rect(x + 12., y + 4., (w - 48.).max(0.), 40.),
-                "Library",
+                tr("Library"),
                 22.,
                 Weight::Bold,
                 WHITE,
@@ -741,13 +767,13 @@ impl Desk {
                     "collapse",
                     rect(a.right() - 35., y + 9., 32., 32.),
                     Icon::ChevronLeft,
-                    "Collapse sidebar",
+                    tr("Collapse sidebar"),
                     false,
                 )
             {
                 self.extra.compact = true
             }
-        } else if hit(ui, "expand-side", rect(x, y, w, 48.), "Expand sidebar")
+        } else if hit(ui, "expand-side", rect(x, y, w, 48.), tr("Expand sidebar"))
             .0
             .clicked()
         {
@@ -756,37 +782,37 @@ impl Desk {
         let links = [
             (
                 Icon::Home,
-                "Home",
+                tr("Home"),
                 Route::home(),
                 matches!(self.route, Route::Home(_)),
             ),
             (
                 Icon::Search,
-                "Search",
+                tr("Search"),
                 Route::Search(String::new()),
                 matches!(self.route, Route::Search(_)),
             ),
             (
                 Icon::Library,
-                "Your Library",
+                tr("Your Library"),
                 Route::library(),
                 matches!(self.route, Route::Library(_)),
             ),
             (
                 Icon::Heart,
-                "Liked Songs",
+                tr("Liked Songs"),
                 Route::item(LIKED),
                 self.route.uri() == LIKED,
             ),
             (
                 Icon::Clock,
-                "Recents",
+                tr("Recents"),
                 Route::Recents(0),
                 matches!(self.route, Route::Recents(_)),
             ),
             (
                 Icon::Folder,
-                "Local Files",
+                tr("Local Files"),
                 Route::Files,
                 self.route == Route::Files,
             ),
@@ -828,11 +854,7 @@ impl Desk {
         let settings_on = self.route == Route::Settings;
         let settings_pill = ui
             .ctx
-            .animate_bool(
-                ui.make_id("nav-settings-pill"),
-                settings_on,
-                Tuning::SMOOTH,
-            )
+            .animate_bool(ui.make_id("nav-settings-pill"), settings_on, Tuning::SMOOTH)
             .clamp(0., 1.);
         if settings_pill > 0.001 {
             let opacity = ui.opacity;
@@ -841,7 +863,7 @@ impl Desk {
             ui.painter().fill(b, 16., accent_color().fade(0.11));
             ui.opacity = opacity;
         }
-        if nav(ui, b, "Settings", Icon::Gear, settings_on, narrow) {
+        if nav(ui, b, tr("Settings"), Icon::Gear, settings_on, narrow) {
             self.navigate_side(Route::Settings, 7)
         }
         let y = top + step * 6. + 14.;
@@ -854,7 +876,7 @@ impl Desk {
             text(
                 ui,
                 rect(x + 12., y + 12., w - 54., 32.),
-                "SAVED",
+                tr("SAVED"),
                 11.5,
                 Weight::Bold,
                 faint_color(),
@@ -865,7 +887,7 @@ impl Desk {
             "create",
             rect(a.right() - 38., y + 10., 36., 36.),
             Icon::Plus,
-            "Create",
+            tr("Create"),
             false,
         ) {
             self.popup(ui.ctx, Menu::Create)
@@ -902,7 +924,8 @@ impl Desk {
                             );
                             let cover = sub(b, 6., 6., 34., 34.);
                             if item.kind == LibraryKind::Folder {
-                                ui.painter().icon(cover.center(), 24., Icon::Folder, accent_color())
+                                ui.painter()
+                                    .icon(cover.center(), 24., Icon::Folder, accent_color())
                             } else {
                                 self.cover(
                                     ui,

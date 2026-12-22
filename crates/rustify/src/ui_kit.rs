@@ -85,11 +85,12 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
     let time = (ui.ctx.time % 3600.) as f32;
     let moving = !ui.ctx.theme.reduce_motion;
     if moving && ui.ctx.input.focused {
-        ui.ctx.request_repaint_after(Duration::from_millis(if ui.ctx.quality == Quality::Low {
-            66
-        } else {
-            33
-        }));
+        ui.ctx
+            .request_repaint_after(Duration::from_millis(if ui.ctx.quality == Quality::Low {
+                66
+            } else {
+                33
+            }));
     }
     let mut p = ui.painter();
     for i in -19i32..=19 {
@@ -113,10 +114,7 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
                 (20. - n) * (0.026 + 0.015 * level),
             )
         };
-        let bar = Rect::from_center_size(
-            area.center() + vec2(x, 0.),
-            vec2(width, height),
-        );
+        let bar = Rect::from_center_size(area.center() + vec2(x, 0.), vec2(width, height));
         p.gradient(
             bar,
             Corner::Capsule,
@@ -127,7 +125,14 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
     }
     drop(p);
     center(ui, sub(a, 0., 66., w, 38.), title, 30., Weight::Bold, WHITE);
-    center(ui, sub(a, 0., 105., w, 24.), subtitle, 14., Weight::Medium, MUTED);
+    center(
+        ui,
+        sub(a, 0., 105., w, 24.),
+        subtitle,
+        14.,
+        Weight::Medium,
+        MUTED,
+    );
 }
 
 pub fn row(ui: &mut Ui, h: f32) -> Rect {
@@ -524,7 +529,11 @@ pub fn heading(ui: &mut Ui, s: &str) {
 }
 pub fn para(ui: &mut Ui, s: &str) {
     if !s.is_empty() {
-        ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
+        ui.styled_text(
+            s,
+            TextStyle::new(14.).wrap(ui.available_width()),
+            muted_color(),
+        );
     }
 }
 pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32) {
@@ -619,7 +628,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     r.clicked()
 }
 pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bool {
-    let (r, h) = hit(ui, key, a, if on { "Pause" } else { "Play" });
+    let (r, h) = hit(ui, key, a, if on { tr("Pause") } else { tr("Play") });
     let d = press(ui, &r);
     let t = ui.ctx.animate_bool(r.id.with("play"), on, Tuning::PRESS);
     let b = a.expand(1.45 * h - 2.8 * d);
@@ -1195,7 +1204,13 @@ impl Desk {
                 let h = aspect / target;
                 (0., (1. - h) * 0.5, 1., h)
             };
-            p.image(a, corner, id, rect(ux, uy, uw, uh), WHITE.fade(alpha.min(1.)));
+            p.image(
+                a,
+                corner,
+                id,
+                rect(ux, uy, uw, uh),
+                WHITE.fade(alpha.min(1.)),
+            );
         } else {
             let (hi, lo) = if fallback == Icon::Heart {
                 (0x6439ed, 0xe7beff)
@@ -1232,7 +1247,11 @@ mod tests {
         assert!(!art.reserve("avatar", 0., false));
         assert!(!art.reserve("avatar", 0., true));
         let mut ctx = Context::new();
-        art.insert(&mut ctx, "avatar".into(), Some((1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4])));
+        art.insert(
+            &mut ctx,
+            "avatar".into(),
+            Some((1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4])),
+        );
         assert!(!art.reserve("avatar", 1., true));
     }
 

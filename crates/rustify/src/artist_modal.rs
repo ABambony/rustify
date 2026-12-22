@@ -51,12 +51,12 @@ impl Desk {
         if p.verified || p.is_registered {
             items.push((
                 0,
-                "Spotify verified this artist's profile after confirming enough active fans and authentic activity. Learn more…".into(),
+                tr("Spotify verified this artist's profile after confirming enough active fans and authentic activity. Learn more…").into(),
             ));
         }
         if p.release_count > 0 {
             let count = if p.release_count > 100 {
-                "over 100".to_string()
+                tr("over 100").to_string()
             } else {
                 p.release_count.to_string()
             };
@@ -74,11 +74,14 @@ impl Desk {
             let names = p.editorial_playlists.join(", ");
             items.push((
                 2,
-                format!("Spotify editors feature this artist on editorial playlists: {names}."),
+                tf(
+                    "Spotify editors feature this artist on editorial playlists: {names}.",
+                    &[("names", &names)],
+                ),
             ));
         }
         if p.verified || p.is_registered {
-            items.push((3, "Profile verified by Spotify for Artists.".into()));
+            items.push((3, tr("Profile verified by Spotify for Artists.").into()));
         }
         items
     }
@@ -106,18 +109,21 @@ impl Desk {
         ui.in_rect(("artist-beta", &p.uri), area.shrink(16.), |ui| {
             ui.spacing = 0.;
             let head = row(ui, head_h);
-            let hw = ui.ctx.measure("Artist information", 16.5, Weight::Bold).x;
+            let hw = ui
+                .ctx
+                .measure(tr("Artist information"), 16.5, Weight::Bold)
+                .x;
             text(
                 ui,
                 sub(head, 0., 0., hw + 4., head_h),
-                "Artist information",
+                tr("Artist information"),
                 16.5,
                 Weight::Bold,
                 WHITE,
             );
             let badge = sub(head, hw + 10., 7., 42., 20.);
             ui.painter().fill(badge, 7., Color::white(0.16));
-            center(ui, badge, "Beta", 11.5, Weight::Semibold, MUTED);
+            center(ui, badge, tr("Beta"), 11.5, Weight::Semibold, MUTED);
             ui.space(8.);
             let count = items.len();
             for (idx, ((kind, line), h)) in items.iter().zip(heights).enumerate() {
@@ -167,14 +173,14 @@ impl Desk {
         } else if !p.bio.is_empty() {
             ui.styled_text(&p.bio, TextStyle::new(14.).wrap(width), MUTED);
         }
-        if p.bio_type.eq_ignore_ascii_case("AUTOBIOGRAPHY") {
+        if p.bio_type.eq_ignore_ascii_case(tr("AUTOBIOGRAPHY")) {
             ui.space(6.);
             let b = row(ui, 28.);
             self.cover(ui, sub(b, 0., 2., 24., 24.), &p.art, true, Icon::User);
             text(
                 ui,
                 sub(b, 34., 0., (b.width() - 34.).max(40.), 28.),
-                &format!("Published by {}", p.name),
+                &tf("Published by {name}", &[("name", &p.name)]),
                 13.5,
                 Weight::Medium,
                 MUTED,
@@ -207,11 +213,11 @@ impl Desk {
         };
         ui.spacing = 0.;
         if p.followers > 0 {
-            num_big(ui, p.followers, "Followers");
+            num_big(ui, p.followers, tr("Followers"));
             ui.space(12.);
         }
         if p.monthly_listeners > 0 {
-            num_big(ui, p.monthly_listeners, "Monthly listeners");
+            num_big(ui, p.monthly_listeners, tr("Monthly listeners"));
             ui.space(14.);
         }
         if !p.top_cities.is_empty() {
@@ -233,7 +239,10 @@ impl Desk {
                 text(
                     ui,
                     sub(b, 0., 21., b.width(), 20.),
-                    &format!("{} listeners", format_count(city.listeners)),
+                    &tf(
+                        "{count} listeners",
+                        &[("count", &format_count(city.listeners))],
+                    ),
                     12.5,
                     Weight::Regular,
                     MUTED,
@@ -244,8 +253,8 @@ impl Desk {
         if !p.external_links.is_empty() {
             for link in &p.external_links {
                 let label = match link.name.to_ascii_uppercase().as_str() {
-                    "FACEBOOK" => "Facebook".to_string(),
-                    "INSTAGRAM" => "Instagram".to_string(),
+                    "FACEBOOK" => tr("Facebook").to_string(),
+                    "INSTAGRAM" => tr("Instagram").to_string(),
                     "TWITTER" | "X" => "X".to_string(),
                     other => {
                         let lower = other.to_lowercase();
@@ -291,7 +300,7 @@ impl Desk {
             ui,
             ("artist-report", &p.uri),
             sub(b, 0., 0., 112., 36.),
-            "Report",
+            tr("Report"),
             Some(Icon::Warning),
             false,
         ) {
@@ -394,7 +403,7 @@ impl Desk {
                     }
                 }
                 let xb = rect(full.right() - 46., full.top() + 9., 34., 34.);
-                let (xr, xh) = hit(ui, "artist-modal-close", xb, "Close");
+                let (xr, xh) = hit(ui, "artist-modal-close", xb, tr("Close"));
                 let xd = press(ui, &xr);
                 {
                     let mut p = ui.painter();
@@ -519,9 +528,9 @@ impl Desk {
                                     ("artist-gallery", i),
                                     b,
                                     if i == 0 {
-                                        "Previous photo"
+                                        tr("Previous photo")
                                     } else {
-                                        "Next photo"
+                                        tr("Next photo")
                                     },
                                 );
                                 r = Some(resp);

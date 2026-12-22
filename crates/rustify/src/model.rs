@@ -1,4 +1,5 @@
 use super::*;
+pub use crate::i18n::Language;
 pub use rustify_core::spclient::AudioQuality;
 
 pub const LIKED: &str = COLLECTION_TRACKS_URI;
@@ -113,8 +114,8 @@ impl Page {
             Self::Artist(p) => (&p.name, &p.uri, &p.top_tracks),
             Self::Show(p, ts) => (&p.show.name, &p.show.uri, ts),
             Self::Track(t) => (&t.title, &t.uri, std::slice::from_ref(t)),
-            Self::Files(ts) => ("Local Files", LOCAL, ts),
-            Self::Search(s, _) => ("Search", "", &s.tracks),
+            Self::Files(ts) => (tr("Local Files"), LOCAL, ts),
+            Self::Search(s, _) => (tr("Search"), "", &s.tracks),
             _ => return None,
         })
     }
@@ -223,6 +224,8 @@ pub struct Extras {
     pub plain: bool,
     pub output: Option<String>,
     pub audio_quality: AudioQuality,
+    #[serde(default)]
+    pub language: Option<Language>,
     pub no_keys: bool,
     pub no_connect: bool,
     pub custom_css: bool,
@@ -392,6 +395,8 @@ pub struct View {
     pub history_loading: bool,
     pub history_at: f64,
     pub search_filter: usize,
+    /// When the current UI language was picked, for the fade/slide swap.
+    pub lang_at: f64,
     /// Scroll position of each search page and filter. The state of a scroll
     /// area is forgotten when it is not drawn for a while.
     pub search_scroll: HashMap<(Route, usize), Place>,
@@ -516,23 +521,28 @@ pub struct RemoteVolume {
     pub sent_at: f64,
 }
 pub enum SleepTimer {
-    Minutes { until: std::time::Instant, minutes: u64 },
-    EndOfTrack { uri: String },
+    Minutes {
+        until: std::time::Instant,
+        minutes: u64,
+    },
+    EndOfTrack {
+        uri: String,
+    },
 }
 
 pub fn friendly(e: &str) -> &'static str {
     if e.contains("429") {
-        "Spotify rate limit reached. Wait a minute and try again."
+        tr("Spotify rate limit reached. Wait a minute and try again.")
     } else if e.contains("403") {
-        "Playback restricted. This title may require Premium or a separate purchase."
+        tr("Playback restricted. This title may require Premium or a separate purchase.")
     } else if e.contains("401") {
-        "Session expired. Sign in again from Settings."
+        tr("Session expired. Sign in again from Settings.")
     } else if e.contains("output") {
-        "Check your audio output device and try again."
+        tr("Check your audio output device and try again.")
     } else if e.contains("local file") {
-        "File unavailable. Rescan your music folders."
+        tr("File unavailable. Rescan your music folders.")
     } else {
-        "Couldn’t load this item. Check your connection and try again."
+        tr("Couldn’t load this item. Check your connection and try again.")
     }
 }
 pub fn sidebar_index(route: &Route) -> Option<usize> {
@@ -688,6 +698,7 @@ mod tests {
         assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
         assert_eq!(extras.close_behavior, CloseBehavior::MinimizeToTray);
         assert_eq!(extras.audio_quality, AudioQuality::Auto);
+        assert_eq!(extras.language, None);
         assert!(!extras.custom_css);
         assert_eq!(
             FpsLimit::Fps60.interval(),

@@ -64,7 +64,7 @@ impl Jobs {
         tokio::spawn(async move {
             let data = tokio::time::timeout(Duration::from_secs(40), j.fetch(&r))
                 .await
-                .map_err(|_| "Request timed out. Try again.")
+                .map_err(|_| tr("Request timed out. Try again."))
                 .and_then(|x| x.map(Arc::new).map_err(|e| friendly(&e.to_string())));
             j.send(Event::Page(r, id, data));
         });
@@ -78,7 +78,7 @@ impl Jobs {
                 load_search_page(&pf, &query, group, offset),
             )
             .await
-            .map_err(|_| "Request timed out. Try again.")
+            .map_err(|_| tr("Request timed out. Try again."))
             .and_then(|x| x.map_err(|e| friendly(&e.to_string())));
             j.send(Event::SearchMore(r, group, offset, data));
         });
@@ -280,7 +280,7 @@ impl Jobs {
             }
             let result = load_autoplay(&sp, &j.api, &context, &seed)
                 .await
-                .map_err(|_| "Couldn't start radio. Try again.");
+                .map_err(|_| tr("Couldn't start radio. Try again."));
             j.send(Event::Radio(label, context, result));
         });
     }
@@ -292,7 +292,7 @@ impl Jobs {
             let result = load_library_folder(&pf, user, Some(&folder))
                 .await
                 .map(|library| library.items)
-                .map_err(|_| "Couldn't load this folder.");
+                .map_err(|_| tr("Couldn't load this folder."));
             j.send(Event::LibraryFolder(folder, request, result));
         });
     }
@@ -302,7 +302,7 @@ impl Jobs {
             let pf = Pathfinder::new(j.api.clone());
             let result = load_track_credits(&pf, &uri)
                 .await
-                .map_err(|_| "Couldn't load credits.");
+                .map_err(|_| tr("Couldn't load credits."));
             j.send(Event::Credits(uri, result));
         });
     }
