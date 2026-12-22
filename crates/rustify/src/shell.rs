@@ -820,15 +820,26 @@ impl Desk {
         let step = if a.height() < 510. { 38. } else { 44. };
         let top = y + 64.;
         let active = links.iter().position(|v| v.3);
-        let pos = ui.ctx.animate(
-            ui.make_id("nav"),
-            active.unwrap_or(0) as f32,
-            Tuning::SMOOTH,
-        );
-        if active.is_some() {
+        let active_id = ui.make_id("nav-active");
+        let target = if let Some(i) = active {
+            let t = i as f32;
+            ui.ctx.set(active_id, t);
+            t
+        } else {
+            ui.ctx.get(active_id)
+        };
+        let pos = ui.ctx.animate(ui.make_id("nav"), target, Tuning::SMOOTH);
+        let pill = ui
+            .ctx
+            .animate_bool(ui.make_id("nav-pill"), active.is_some(), Tuning::SMOOTH)
+            .clamp(0., 1.);
+        if pill > 0.001 {
             let b = rect(x, top + pos * step, w, step - 3.);
+            let opacity = ui.opacity;
+            ui.opacity *= pill;
             surface(ui, b, 16., 0.8);
-            ui.painter().fill(b, 16., ACCENT.fade(0.11))
+            ui.painter().fill(b, 16., ACCENT.fade(0.11));
+            ui.opacity = opacity;
         }
         for (i, (ic, label, route, on)) in links.into_iter().enumerate() {
             let b = rect(x, top + i as f32 * step, w, step - 3.);
@@ -840,14 +851,23 @@ impl Desk {
             }
         }
         let b = rect(x, a.bottom() - 42., w, 42.);
-        if nav(
-            ui,
-            b,
-            "Settings",
-            Icon::Gear,
-            self.route == Route::Settings,
-            narrow,
-        ) {
+        let settings_on = self.route == Route::Settings;
+        let settings_pill = ui
+            .ctx
+            .animate_bool(
+                ui.make_id("nav-settings-pill"),
+                settings_on,
+                Tuning::SMOOTH,
+            )
+            .clamp(0., 1.);
+        if settings_pill > 0.001 {
+            let opacity = ui.opacity;
+            ui.opacity *= settings_pill;
+            surface(ui, b, 16., 0.8);
+            ui.painter().fill(b, 16., ACCENT.fade(0.11));
+            ui.opacity = opacity;
+        }
+        if nav(ui, b, "Settings", Icon::Gear, settings_on, narrow) {
             self.navigate_side(Route::Settings, 7)
         }
         let y = top + step * 6. + 14.;
@@ -897,10 +917,14 @@ impl Desk {
                             self.v.right_targets.push((b, menu.clone()));
                             let (r, h) = hit(ui, &item.uri, b, &item.name);
                             let on = self.route.uri() == item.uri;
+                            let on = ui
+                                .ctx
+                                .animate_bool(r.id.with("on"), on, Tuning::SMOOTH)
+                                .clamp(0., 1.);
                             ui.painter().fill(
                                 b,
                                 13.,
-                                Color::white(if on { 0.14 } else { h * 0.08 }),
+                                Color::white(0.14 * on + h * 0.08 * (1. - on)),
                             );
                             let cover = sub(b, 6., 6., 34., 34.);
                             if item.kind == LibraryKind::Folder {
@@ -921,7 +945,7 @@ impl Desk {
                                     &item.name,
                                     14.,
                                     Weight::Medium,
-                                    if on { WHITE } else { MUTED },
+                                    MUTED.lerp(WHITE, on),
                                 )
                             }
                             if r.clicked() {
@@ -951,8 +975,13 @@ impl Desk {
 }
 fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bool {
     let (r, h) = hit(ui, label, b, label);
+    let on = ui
+        .ctx
+        .animate_bool(r.id.with("on"), on, Tuning::SMOOTH)
+        .clamp(0., 1.);
     let d = press(ui, &r);
-    let c = if on { WHITE } else { MUTED.lerp(WHITE, h) };
+    let base = MUTED.lerp(WHITE, h);
+    let c = base.lerp(WHITE, on);
     let mut p = ui.painter();
     p.fill(b.shrink(d * 2.), 15., Color::white(h * 0.08));
     p.icon(
@@ -961,10 +990,8 @@ fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bo
         i,
         if i == Icon::Heart {
             PINK
-        } else if on {
-            ACCENT
         } else {
-            c
+            base.lerp(ACCENT, on)
         },
     );
     if narrow {
