@@ -32,7 +32,7 @@ mod ui_kit;
 mod updater;
 mod worker;
 
-use i18n::{tf, tr};
+use i18n::{format_count, format_duration_long, label, subtitle, tf, tr};
 use model::*;
 use rust_glass::{input::Key, prelude::*};
 use rustify_core::{
@@ -504,7 +504,7 @@ fn report_startup_error(error: &str) {
     {
         use windows::core::PCWSTR;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-        let body: Vec<u16> = format!("Rustify couldn’t start:\n\n{error}")
+        let body: Vec<u16> = format!("{}\n\n{error}", tr("Rustify couldn’t start:"))
             .encode_utf16()
             .chain(Some(0))
             .collect();

@@ -27,26 +27,26 @@ pub struct Undo {
 impl Change {
     fn message(&self) -> &'static str {
         match self {
-            Like(_, true) => "Added to Liked Songs",
-            Like(_, false) => "Removed from Liked Songs",
-            Save(i, true) if i.kind == LibraryKind::Artist => "Following",
-            Save(i, false) if i.kind == LibraryKind::Artist => "Unfollowed",
-            Save(_, true) => "Saved to Your Library",
-            Save(_, false) => "Removed from Your Library",
-            Follow(_, true) => "Following",
-            Follow(_, false) => "Unfollowed",
-            Pin(_, true) => "Pinned",
-            Pin(_, false) => "Unpinned",
-            Create(_, true) => "Folder created",
-            Create(_, false) => "Playlist created",
-            Edit(..) => "Changes saved",
-            Public(_, true) => "Made public",
-            Public(_, false) => "Made private",
-            Delete(_) => "Removed from library",
-            Add(..) => "Added to playlist",
-            Remove(..) => "Removed from playlist",
-            Move(..) => "Track moved",
-            Place(..) => "Playlist moved",
+            Like(_, true) => tr("Added to Liked Songs"),
+            Like(_, false) => tr("Removed from Liked Songs"),
+            Save(i, true) if i.kind == LibraryKind::Artist => tr("Following"),
+            Save(i, false) if i.kind == LibraryKind::Artist => tr("Unfollowed"),
+            Save(_, true) => tr("Saved to Your Library"),
+            Save(_, false) => tr("Removed from Your Library"),
+            Follow(_, true) => tr("Following"),
+            Follow(_, false) => tr("Unfollowed"),
+            Pin(_, true) => tr("Pinned"),
+            Pin(_, false) => tr("Unpinned"),
+            Create(_, true) => tr("Folder created"),
+            Create(_, false) => tr("Playlist created"),
+            Edit(..) => tr("Changes saved"),
+            Public(_, true) => tr("Made public"),
+            Public(_, false) => tr("Made private"),
+            Delete(_) => tr("Removed from library"),
+            Add(..) => tr("Added to playlist"),
+            Remove(..) => tr("Removed from playlist"),
+            Move(..) => tr("Track moved"),
+            Place(..) => tr("Playlist moved"),
         }
     }
     async fn apply(self, j: &Jobs) -> Result<Option<String>, SpotifyError> {
@@ -136,7 +136,7 @@ impl Change {
                             } else {
                                 LibraryKind::Playlist
                             },
-                            subtitle: "Saving…".into(),
+                            subtitle: tr("Saving…").into(),
                             ..Default::default()
                         },
                     ),
@@ -220,7 +220,7 @@ impl Change {
 impl Desk {
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
         if self.pending.is_some() {
-            ctx.toast(Some(Icon::Clock), "Wait for the current edit to finish");
+            ctx.toast(Some(Icon::Clock), tr("Wait for the current edit to finish"));
             return;
         }
         let mut keys = c.keys();
@@ -275,7 +275,7 @@ impl Desk {
             let result = c
                 .apply(&j)
                 .await
-                .map_err(|_| "Couldn’t save changes. Refreshing from Spotify.");
+                .map_err(|_| tr("Couldn’t save changes. Refreshing from Spotify."));
             j.send(Event::Changed(result));
         });
     }
@@ -341,7 +341,7 @@ impl Desk {
         } else if t.uri.starts_with("spotify:track:") {
             if !self.pages.contains_key(&Route::item(LIKED)) {
                 self.reload(Route::item(LIKED));
-                ctx.toast(Some(Icon::Clock), "Refreshing Liked Songs");
+                ctx.toast(Some(Icon::Clock), tr("Refreshing Liked Songs"));
                 return;
             }
             self.change(ctx, Like(t.clone(), !self.saved(&t.uri)))

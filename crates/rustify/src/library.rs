@@ -117,7 +117,7 @@ impl Desk {
             ui.opacity = base_alpha * vis.clamp(0., 1.);
             let interactive = visible && vis > 0.04;
             let (clicked, secondary, h) = if interactive {
-                let (r, h) = hit(ui, ("lib", &item.uri), b, &item.name);
+                let (r, h) = hit(ui, ("lib", &item.uri), b, item_title(&item.uri, &item.name));
                 (r.clicked(), r.secondary_clicked, h)
             } else {
                 (false, false, 0.)
@@ -137,7 +137,7 @@ impl Desk {
             text(
                 ui,
                 sub(b, 78., 8., w - 232., 27.),
-                &item.name,
+                item_title(&item.uri, &item.name),
                 16.,
                 Weight::Semibold,
                 WHITE,
@@ -145,7 +145,7 @@ impl Desk {
             let subtitle = if item.subtitle.is_empty() {
                 label.into()
             } else {
-                format!("{label}   ·   {}", item.subtitle)
+                format!("{label}   ·   {}", i18n::label(&item.subtitle))
             };
             text(
                 ui,
@@ -378,7 +378,7 @@ impl Desk {
             text(
                 ui,
                 sub(b, 102., 4., title_w, 26.),
-                &t.title,
+                item_title(&t.uri, &t.title),
                 15.5,
                 Weight::Semibold,
                 WHITE.lerp(ACCENT, active),
@@ -780,7 +780,7 @@ impl Desk {
             self.save();
         }
         if !self.extra.no_connect {
-            para(ui, &self.connect.status());
+            para(ui, tr(&self.connect.status()));
             para(
                 ui,
                 tr("Connect uses a private Spotify session, so Discord shows only Rustify."),

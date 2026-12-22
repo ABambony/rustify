@@ -61,11 +61,13 @@ impl Desk {
                 p.release_count.to_string()
             };
             let text = match year {
-                Some(y) => format!(
-                    "Releasing music since {y}, with {count} albums, EPs, singles or remixes on Spotify worldwide."
+                Some(y) => tf(
+                    "Releasing music since {year}, with {count} albums, EPs, singles or remixes on Spotify worldwide.",
+                    &[("year", &y.to_string()), ("count", &count)],
                 ),
-                None => format!(
-                    "With {count} albums, EPs, singles or remixes available on Spotify worldwide."
+                None => tf(
+                    "With {count} albums, EPs, singles or remixes available on Spotify worldwide.",
+                    &[("count", &count)],
                 ),
             };
             items.push((1, text));
@@ -173,7 +175,7 @@ impl Desk {
         } else if !p.bio.is_empty() {
             ui.styled_text(&p.bio, TextStyle::new(14.).wrap(width), MUTED);
         }
-        if p.bio_type.eq_ignore_ascii_case(tr("AUTOBIOGRAPHY")) {
+        if p.bio_type.eq_ignore_ascii_case("AUTOBIOGRAPHY") {
             ui.space(6.);
             let b = row(ui, 28.);
             self.cover(ui, sub(b, 0., 2., 24., 24.), &p.art, true, Icon::User);

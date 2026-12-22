@@ -406,7 +406,7 @@ fn device_view(id: &str, d: &DeviceInfo, active: &str, local_id: &str) -> Device
     DeviceView {
         id: id.into(),
         name: if d.name.is_empty() {
-            "Device".into()
+            tr("Device").into()
         } else {
             d.name.clone()
         },

@@ -886,7 +886,7 @@ impl Desk {
                             Menu::Details(item.uri.clone(), item.title.clone(), false)
                         };
                         self.v.right_targets.push((b, menu.clone()));
-                        let (r, h) = hit(ui, ("recent", n), b, &item.title);
+                        let (r, h) = hit(ui, ("recent", n), b, item_title(&item.uri, &item.title));
                         ui.painter().fill(b, 14., Color::white(h * 0.08));
                         self.cover(
                             ui,
@@ -898,7 +898,7 @@ impl Desk {
                         text(
                             ui,
                             sub(b, 60., 3., b.width() - 65., 25.),
-                            &item.title,
+                            item_title(&item.uri, &item.title),
                             15.,
                             Weight::Semibold,
                             WHITE,
@@ -906,7 +906,7 @@ impl Desk {
                         text(
                             ui,
                             sub(b, 60., 28., b.width() - 65., 21.),
-                            &item.subtitle,
+                            &subtitle(&item.subtitle),
                             13.,
                             Weight::Regular,
                             MUTED,
@@ -1067,7 +1067,7 @@ impl Desk {
                 if snap.status.is_empty() {
                     tr("Connecting…")
                 } else {
-                    &snap.status
+                    tr(&snap.status)
                 },
                 14.,
                 Weight::Medium,
@@ -1148,7 +1148,7 @@ impl Desk {
                             if snap.status.is_empty() {
                                 tr("Reconnecting to Connect…")
                             } else {
-                                &snap.status
+                                tr(&snap.status)
                             },
                             12.5,
                             Weight::Medium,

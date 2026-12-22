@@ -255,7 +255,7 @@ pub fn artist_links(
     targets: &mut Vec<(Rect, ArtistRef)>,
 ) -> Option<ArtistHit> {
     if artists.is_empty() {
-        text(ui, a, fallback, size, weight, base);
+        text(ui, a, label(fallback), size, weight, base);
         return None;
     }
     let mut clicked = None;
