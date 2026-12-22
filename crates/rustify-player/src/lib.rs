@@ -6,7 +6,7 @@ use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
 use rustify_core::catalog::{self, Track};
-use rustify_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
+use rustify_core::{ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError};
 
 /// How many consecutive license-restricted tracks auto-advance may skip before
 /// stopping with the last error.
@@ -16,9 +16,34 @@ fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
 }
 
-fn clean_alternatives() -> &'static Mutex<HashMap<String, Track>> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, Track>>> = std::sync::OnceLock::new();
+fn relinked_uris() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn resolve_track_uri(sp: &SpClient, uri: &str) -> String {
+    if let Ok(guard) = relinked_uris().lock() {
+        if let Some(resolved) = guard.get(uri) {
+            return resolved.clone();
+        }
+    }
+    let resolved = sp
+        .resolved_track_uri(uri)
+        .await
+        .unwrap_or_else(|| uri.to_string());
+    if let Ok(mut guard) = relinked_uris().lock() {
+        guard.insert(uri.to_string(), resolved.clone());
+        guard.insert(resolved.clone(), resolved.clone());
+    }
+    resolved
+}
+
+async fn load_replacement_track(sp: &SpClient, uri: &str) -> Option<Track> {
+    let pf = Pathfinder::new(sp.api().clone());
+    let v = pf.get_track(uri).await.ok()?;
+    let t = v.pointer("/data/trackUnion").unwrap_or(&v);
+    let track = catalog::parse_track(t, uri);
+    (!track.uri.is_empty()).then_some(track)
 }
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -663,6 +688,15 @@ impl QueueModel {
         Some(track)
     }
 
+    pub fn replace_current(&mut self, track: Track) {
+        if let Some(slot) = self.context_tracks.get_mut(self.context_index) {
+            *slot = track.clone();
+        }
+        if !track.uri.is_empty() {
+            self.seen_uris.insert(track.uri);
+        }
+    }
+
     pub fn add_to_queue(&mut self, track: Track) {
         self.up_next.push(track);
     }
@@ -956,8 +990,9 @@ impl Engine {
                     let Ok(permit) = permits.acquire_owned().await else {
                         return;
                     };
-                    if job.cache.open(&job.uri).is_none() {
-                        let _ = sp.fetch_decrypted_ogg_cached(&job.uri, Some(&job.cache)).await;
+                    let resolved = resolve_track_uri(&sp, &job.uri).await;
+                    if job.cache.open(&resolved).is_none() {
+                        let _ = sp.fetch_decrypted_ogg_cached(&resolved, Some(&job.cache)).await;
                     }
                     drop(permit);
                     if let Ok(mut guard) = job.prefetching.lock() {
@@ -1310,13 +1345,35 @@ impl Engine {
         }
     }
 
+    fn relink_track(&mut self, mut track: Track) -> Track {
+        if !track.uri.starts_with("spotify:track:") {
+            return track;
+        }
+        let original = track.uri.clone();
+        let resolved = self.rt.block_on(resolve_track_uri(&self.sp, &original));
+        if resolved == original {
+            return track;
+        }
+        if let Some(replacement) = self
+            .rt
+            .block_on(load_replacement_track(&self.sp, &resolved))
+        {
+            track = replacement;
+        } else {
+            track.uri = resolved;
+            track.explicit = false;
+        }
+        self.queue.replace_current(track.clone());
+        self.sync_queue_state();
+        track
+    }
+
     fn start_pending(&mut self, mut track: Track) {
         // Load/decrypt/decode with command draining between blocking stages.
         let mut auto = self.pending_auto;
         self.pending_auto = false;
-        let mut clean_attempted = false;
-        let mut play_uri = track.uri.clone();
         'load: loop {
+            track = self.relink_track(track);
             track = self.begin_track(track);
             if let Some(clip) = &track.narration {
                 match clip.decode() {
@@ -1332,7 +1389,6 @@ impl Engine {
                         if let Some(next) = self.queue.next_track(true) {
                             self.sync_queue_state();
                             track = next;
-                            play_uri = track.uri.clone();
                             continue 'load;
                         }
                         self.fail("DJ voice unavailable".into());
@@ -1349,7 +1405,6 @@ impl Engine {
                 };
                 if self.drain_during_load() {
                     if self.take_loaded_pending(&mut track, &mut auto) {
-                        play_uri = track.uri.clone();
                         continue 'load;
                     }
                     return;
@@ -1360,15 +1415,15 @@ impl Engine {
                 }
                 return;
             }
-            let fetched = if let Some((format, file)) = self.cache.open(&play_uri) {
+            let fetched = if let Some((format, file)) = self.cache.open(&track.uri) {
                 Ok((format, StreamDecoder::cached(file)))
             } else {
                 self.rt
-                    .block_on(self.sp.fetch_decrypted_ogg_cached(&play_uri, Some(&self.cache)))
+                    .block_on(self.sp.fetch_decrypted_ogg_cached(&track.uri, Some(&self.cache)))
                     .map(|(format, data)| {
                         // On a cache miss the download has just been written to disk.
                         // Release its buffer before starting a long playback session.
-                        let decoder = match self.cache.open(&play_uri) {
+                        let decoder = match self.cache.open(&track.uri) {
                             Some((f, file)) if f == format => StreamDecoder::cached(file),
                             _ => StreamDecoder::audio(data),
                         };
@@ -1377,7 +1432,6 @@ impl Engine {
             };
             if self.drain_during_load() {
                 if self.take_loaded_pending(&mut track, &mut auto) {
-                    play_uri = track.uri.clone();
                     continue 'load;
                 }
                 return;
@@ -1385,28 +1439,6 @@ impl Engine {
             let (format, decoded) = match fetched {
                 Ok(v) => v,
                 Err(e) => {
-                    if license_restricted(&e) && track.explicit && !clean_attempted {
-                        clean_attempted = true;
-                        let cached = clean_alternatives()
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.get(&track.uri).cloned());
-                        let clean = cached.or_else(|| {
-                            let pf = rustify_core::Pathfinder::new(self.sp.api().clone());
-                            let found =
-                                self.rt.block_on(catalog::find_clean_alternative(&pf, &track));
-                            if let Some(c) = &found {
-                                if let Ok(mut g) = clean_alternatives().lock() {
-                                    g.insert(track.uri.clone(), c.clone());
-                                }
-                            }
-                            found
-                        });
-                        if let Some(clean) = clean {
-                            play_uri = clean.uri;
-                            continue 'load;
-                        }
-                    }
                     // A license-restricted track must not halt auto-advance:
                     // skip it and try the following queue/autoplay entry.
                     if auto
@@ -1418,7 +1450,6 @@ impl Engine {
                             self.auto_skips = self.auto_skips.saturating_add(1);
                             self.sync_queue_state();
                             track = next;
-                            play_uri = track.uri.clone();
                             continue 'load;
                         }
                     }

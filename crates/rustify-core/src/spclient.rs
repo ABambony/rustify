@@ -810,6 +810,28 @@ impl SpClient {
         }
         Ok((format, data))
     }
+
+    /// Official track relinking. Returns the playable track URI when Spotify
+    /// maps a track to another edition (e.g. explicit release -> clean release).
+    pub async fn resolved_track_uri(&self, uri: &str) -> Option<String> {
+        if !uri.starts_with("spotify:track:") {
+            return None;
+        }
+        let url = format!(
+            "{SPCLIENT_BASE}{PATH_TRACK_PLAYBACK_MEDIA}{}?manifestFileFormat=file_ids_mp3",
+            encode_segment(uri)
+        );
+        let v = self.api.get_json(&url).await.ok()?;
+        let media = v.get("media")?.as_object()?;
+        let (key, item) = media.iter().next()?;
+        let meta = item.pointer("/item/metadata")?;
+        let resolved = meta
+            .get("uri")
+            .and_then(|u| u.as_str())
+            .filter(|u| !u.is_empty())
+            .unwrap_or(key.as_str());
+        (resolved != uri).then(|| resolved.to_string())
+    }
 }
 
 /// Parses the JSON returned by `/context-resolve/v1/autoplay`.
