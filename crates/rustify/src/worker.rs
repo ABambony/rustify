@@ -12,7 +12,7 @@ pub enum Event {
     Art(String, Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>),
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
-    History(Option<Vec<RecentItem>>),
+    History(u64, Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
     Scanned(bool),
@@ -238,12 +238,12 @@ impl Jobs {
             j.send(Event::Cache(res.ok()))
         });
     }
-    pub fn history(&self) {
+    pub fn history(&self, request: u64) {
         let j = self.clone();
         tokio::spawn(async move {
             let pf = Pathfinder::new(j.api.clone());
             let searches = load_recent_searches(&pf).await.ok();
-            j.send(Event::History(searches));
+            j.send(Event::History(request, searches));
         });
     }
     pub fn remove_recent_searches(&self, uris: Vec<String>) {

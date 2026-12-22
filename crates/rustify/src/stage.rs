@@ -90,6 +90,86 @@ impl Default for ArtFx {
         }
     }
 }
+impl View {
+    fn show_stage_mode(&mut self, mode: usize, now: f64) {
+        if mode != self.stage.mode {
+            self.stage.mode_since = now;
+            self.stage.mode = mode
+        }
+        if self.pane == Pane::Lyrics {
+            self.pane = Pane::None
+        }
+    }
+    pub(crate) fn toggle_fullscreen(&mut self, now: f64) {
+        self.fullscreen ^= true;
+        if self.fullscreen {
+            if self.pane == Pane::Lyrics {
+                self.show_stage_mode(1, now)
+            }
+            self.pane = Pane::None;
+            self.expanded = true;
+            self.stage.reset = true;
+            self.stage.jump = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod fullscreen_state_tests {
+    use super::*;
+
+    #[test]
+    fn enter_from_now_playing_with_queue_resets_stage_and_closes_drawer() {
+        let mut v = View { expanded: true, pane: Pane::Queue, ..Default::default() };
+        v.stage.jump = true;
+        v.stage.mode = 1;
+        v.stage.mode_since = 5.;
+        v.toggle_fullscreen(8.);
+        assert!(v.fullscreen && v.expanded);
+        assert!(v.pane == Pane::None);
+        assert!(v.stage.reset && !v.stage.jump);
+        assert_eq!(v.stage.mode, 1);
+        assert_eq!(v.stage.mode_since, 5.);
+    }
+
+    #[test]
+    fn enter_from_lyrics_drawer_moves_lyrics_to_stage() {
+        let mut v = View { pane: Pane::Lyrics, ..Default::default() };
+        v.stage.jump = true;
+        v.toggle_fullscreen(8.);
+        assert!(v.fullscreen && v.expanded);
+        assert!(v.pane == Pane::None);
+        assert!(v.stage.reset && !v.stage.jump);
+        assert_eq!(v.stage.mode, 1);
+        assert_eq!(v.stage.mode_since, 8.);
+    }
+
+    #[test]
+    fn enter_from_already_expanded_lyrics_preserves_lyrics_mode() {
+        let mut v = View { expanded: true, ..Default::default() };
+        v.stage.mode = 1;
+        v.stage.mode_since = 5.;
+        v.toggle_fullscreen(8.);
+        assert!(v.fullscreen && v.expanded);
+        assert_eq!(v.stage.mode, 1);
+        assert_eq!(v.stage.mode_since, 5.);
+    }
+
+    #[test]
+    fn exit_returns_to_windowed_now_playing_without_resets() {
+        let mut v = View { fullscreen: true, expanded: true, pane: Pane::Queue, ..Default::default() };
+        v.stage.mode = 1;
+        v.stage.mode_since = 5.;
+        v.stage.jump = true;
+        v.toggle_fullscreen(8.);
+        assert!(!v.fullscreen && v.expanded);
+        assert!(v.pane == Pane::Queue);
+        assert!(!v.stage.reset && v.stage.jump);
+        assert_eq!(v.stage.mode, 1);
+        assert_eq!(v.stage.mode_since, 5.);
+    }
+}
+
 impl Desk {
     pub fn skip(&mut self, step: i8) {
         self.v.stage.requested = step;
@@ -102,13 +182,7 @@ impl Desk {
         }
     }
     pub fn show_mode(&mut self, mode: usize, now: f64) {
-        if mode != self.v.stage.mode {
-            self.v.stage.mode_since = now;
-            self.v.stage.mode = mode
-        }
-        if self.v.pane == Pane::Lyrics {
-            self.v.pane = Pane::None
-        }
+        self.v.show_stage_mode(mode, now)
     }
     pub fn track_transition(&mut self, ctx: &Context, next: &PlayerState) {
         if let Some(media) = &self.media {
@@ -174,15 +248,16 @@ impl Desk {
             )
             .clamp(0., 1.);
         {
+            let corner = if self.v.fullscreen { 0. } else { 32. };
             let mut p = ui.painter();
             p.gradient(
                 aperture,
-                32.,
+                corner,
                 left.lerp(Color::black(0.38), lyrics_dim),
                 right.lerp(Color::black(0.42), lyrics_dim),
                 vec2(1., 0.26),
             );
-            p.stroke(aperture, 32., 1., Color::white(0.14));
+            p.stroke(aperture, corner, 1., Color::white(0.14));
         }
         let top = area.shrink(12.);
         if icon(
@@ -267,7 +342,7 @@ impl Desk {
                     }
                     3 => self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }, ui.ctx.time),
                     4 => self.popup(ui.ctx, Menu::track(song.clone(), None)),
-                    _ => self.v.fullscreen ^= true,
+                    _ => self.v.toggle_fullscreen(ui.ctx.time),
                 }
             }
         }

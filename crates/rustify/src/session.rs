@@ -3,6 +3,20 @@ fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
 
+fn save_interface_to(path: &std::path::Path, extra: &Extras) -> std::io::Result<()> {
+    use std::io::Write;
+    let bytes = serde_json::to_vec(extra).map_err(std::io::Error::other)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(tmp, path)
+}
+
 fn restore_for_account(saved: &str, current: &str) -> bool {
     saved.is_empty() || current.is_empty() || saved.eq_ignore_ascii_case(current)
 }
@@ -26,6 +40,18 @@ fn merge_search_history(
     }
     out.truncate(80);
     out
+}
+
+fn search_delete_uris(server: &[RecentItem], local: &[RecentItem]) -> Vec<String> {
+    let mut uris: Vec<_> = server
+        .iter()
+        .chain(local)
+        .map(|item| item.uri.clone())
+        .filter(|uri| !uri.is_empty())
+        .collect();
+    uris.sort();
+    uris.dedup();
+    uris
 }
 
 fn now_ms() -> u64 {
@@ -126,11 +152,6 @@ impl Desk {
                 ..Default::default()
             });
         let discord_migrated = extra.migrate_discord_default();
-        let search_history_migrated = !extra.search_history_v2;
-        if search_history_migrated {
-            extra.local_recent.clear();
-            extra.search_history_v2 = true;
-        }
         extra.validate_eq();
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
@@ -205,7 +226,7 @@ impl Desk {
             v: View::default(),
         };
         d.v.connect = d.connect.snapshot();
-        if discord_migrated || new_id || search_history_migrated {
+        if discord_migrated || new_id {
             d.save();
         }
         if !cfg!(test) {
@@ -236,52 +257,68 @@ impl Desk {
                 d.v.restore = Some(r)
             }
         }
-        d.v.history_loading = true;
         d.v.transition = Transition::Reveal;
         d.v.transition_at = -1.;
         d.v.entered = -1.;
-        d.jobs.history();
         d.updater.check(false);
         d
     }
     pub fn history_items(&self) -> Vec<RecentItem> {
-        merge_search_history(
-            &self.extra.local_recent,
-            &self.v.history_searches,
-            &self.extra.hidden_recent,
-        )
+        let Some(owner) = self.v.history_scope.owner() else {
+            return Vec::new();
+        };
+        let (local, hidden): (&[RecentItem], &[String]) = self.extra
+            .search_history(owner)
+            .map(|history| (history.local.as_slice(), history.hidden.as_slice()))
+            .unwrap_or((&[], &[]));
+        merge_search_history(local, &self.v.history_searches, hidden)
     }
     pub fn refresh_history(&mut self, now: f64, force: bool) {
         if self.v.history_loading || (!force && now - self.v.history_at < 30.) {
             return;
         }
+        let Some(request) = self.v.history_scope.request() else {
+            return;
+        };
         self.v.history_loading = true;
         self.v.history_at = now;
-        self.jobs.history();
+        self.jobs.history(request);
     }
     pub fn remember_history(&mut self, item: RecentItem) {
         if item.uri.is_empty() || local_files::is_local_uri(&item.uri) {
             return;
         }
-        self.extra.hidden_recent.retain(|u| u != &item.uri);
-        self.extra.local_recent.retain(|x| x.uri != item.uri);
-        self.extra.local_recent.insert(0, item.clone());
-        self.extra.local_recent.truncate(80);
+        let Some(owner) = self.v.history_scope.owner() else {
+            return;
+        };
+        let Some(history) = self.extra.search_history_mut(owner) else {
+            return;
+        };
+        history.hidden.retain(|u| u != &item.uri);
+        history.local.retain(|x| x.uri != item.uri);
+        history.local.insert(0, item.clone());
+        history.local.truncate(80);
         self.jobs.save_recent_search(item.uri);
         self.save();
     }
     pub fn remove_history_item(&mut self, uri: &str) {
+        let Some(owner) = self.v.history_scope.owner() else {
+            return;
+        };
+        let Some(history) = self.extra.search_history_mut(owner) else {
+            return;
+        };
         let mut was_search = false;
         if let Some(pos) = self.v.history_searches.iter().position(|x| x.uri == uri) {
             self.v.history_searches.remove(pos);
             was_search = true;
         }
-        if let Some(pos) = self.extra.local_recent.iter().position(|x| x.uri == uri) {
-            self.extra.local_recent.remove(pos);
+        if let Some(pos) = history.local.iter().position(|x| x.uri == uri) {
+            history.local.remove(pos);
             was_search = true;
         }
-        if !self.extra.hidden_recent.iter().any(|u| u == uri) {
-            self.extra.hidden_recent.push(uri.to_string());
+        if !history.hidden.iter().any(|u| u == uri) {
+            history.hidden.push(uri.to_string());
         }
         self.save();
         if was_search {
@@ -289,24 +326,25 @@ impl Desk {
         }
     }
     pub fn clear_history(&mut self) {
-        let mut search_uris: Vec<String> = self
-            .v
-            .history_searches
-            .iter()
-            .chain(&self.extra.local_recent)
-            .map(|it| it.uri.clone())
-            .collect();
-        search_uris.sort();
-        search_uris.dedup();
-        for it in self.history_items() {
-            if !self.extra.hidden_recent.iter().any(|u| u == &it.uri) {
-                self.extra.hidden_recent.push(it.uri);
+        let visible = self.history_items();
+        let Some(owner) = self.v.history_scope.owner() else {
+            return;
+        };
+        let Some(history) = self.extra.search_history_mut(owner) else {
+            return;
+        };
+        let search_uris = search_delete_uris(&self.v.history_searches, &history.local);
+        for it in visible {
+            if !history.hidden.iter().any(|u| u == &it.uri) {
+                history.hidden.push(it.uri);
             }
         }
-        self.extra.hidden_recent.truncate(500);
-        self.extra.local_recent.clear();
+        history.hidden.truncate(500);
+        history.local.clear();
         self.extra.history.clear();
         self.v.history_searches.clear();
+        self.v.history_scope.invalidate();
+        self.v.history_loading = false;
         self.save();
         if !search_uris.is_empty() {
             self.jobs.remove_recent_searches(search_uris);
@@ -345,17 +383,12 @@ impl Desk {
             };
         }
         user_data::save_preferences(p);
-        if let Ok(bytes) = serde_json::to_vec(&self.extra) {
-            let path = extras_path();
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
-        }
+        let _ = save_interface_to(&extras_path(), &self.extra);
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
         // Signing out stops playback but keeps the listening position for the
         // same account, just like closing and reopening the app.
+        self.extra.history.clear();
         self.save();
         self.connect.close();
         self.player.stop();
@@ -364,10 +397,6 @@ impl Desk {
         }
         self.movie.clear(ctx);
         self.art.clear(ctx);
-        self.extra.history.clear();
-        if let Ok(b) = serde_json::to_vec(&self.extra) {
-            let _ = std::fs::write(extras_path(), b);
-        }
     }
     pub fn reload(&mut self, r: Route) {
         if r == Route::Settings {
@@ -1305,10 +1334,21 @@ impl Desk {
                                 }
                             }
                             if let Page::Profile(user) = p.as_ref() {
+                                // Only a current Profile response can rebind account-owned data.
+                                let Some(owner_changed) =
+                                    self.v.history_scope.observe_profile(id, &user.username)
+                                else {
+                                    continue;
+                                };
                                 self.art.preload_avatar(&self.jobs, &user.avatar, ctx.time);
-                                if self.jobs.user != user.username && !user.username.is_empty() {
+                                if self.jobs.user != user.username && !user.username.trim().is_empty() {
                                     self.jobs.user = user.username.clone();
-                                    self.reload(Route::library())
+                                    self.reload(Route::library());
+                                }
+                                if owner_changed {
+                                    self.v.history_searches.clear();
+                                    self.v.history_loading = false;
+                                    self.refresh_history(ctx.time, true);
                                 }
                             }
                             if r.uri() == LIKED {
@@ -1426,7 +1466,10 @@ impl Desk {
                         }
                     }
                 }
-                Event::History(searches) => {
+                Event::History(request, searches) => {
+                    if !self.v.history_scope.accepts(request) {
+                        continue;
+                    }
                     if let Some(s) = searches {
                         self.v.history_searches = s;
                     }
@@ -1636,7 +1679,11 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_search_history, restore_for_account, RecentItem};
+    use super::{
+        merge_search_history, restore_for_account, save_interface_to, search_delete_uris, Extras,
+        RecentItem,
+        SearchHistoryScope,
+    };
 
     fn recent(uri: &str) -> RecentItem {
         RecentItem {
@@ -1653,6 +1700,102 @@ mod tests {
         assert!(restore_for_account("", "listener"));
         assert!(restore_for_account("listener", ""));
         assert!(!restore_for_account("first", "second"));
+    }
+
+    #[test]
+    fn search_history_isolated_after_serializing_two_accounts() {
+        let mut extra = Extras::default();
+        let alpha = extra.search_history_mut("alpha").unwrap();
+        alpha.local.push(recent("qa:alpha-only"));
+        alpha.hidden.push("qa:shared".into());
+
+        assert!(extra.search_history("beta").is_none());
+        assert!(extra.search_history_mut("").is_none());
+        assert!(extra.search_history("ALPHA").is_none());
+
+        let beta = extra.search_history_mut("beta").unwrap();
+        beta.local.push(recent("qa:beta-only"));
+        let encoded = serde_json::to_vec(&extra).unwrap();
+        let extra: Extras = serde_json::from_slice(&encoded).unwrap();
+        let beta = extra.search_history("beta").unwrap();
+        let remote = [recent("qa:shared"), recent("qa:beta-only")];
+        let visible: Vec<_> = merge_search_history(&beta.local, &remote, &beta.hidden)
+            .into_iter().map(|item| item.uri).collect();
+        assert_eq!(visible, ["qa:beta-only", "qa:shared"]);
+        assert_eq!(
+            search_delete_uris(&remote, &beta.local),
+            ["qa:beta-only", "qa:shared"]
+        );
+        let alpha = extra.search_history("alpha").unwrap();
+        assert_eq!(alpha.local[0].uri, "qa:alpha-only");
+        assert_eq!(alpha.hidden, ["qa:shared"]);
+    }
+
+    #[test]
+    fn stale_search_replies_cannot_cross_verified_ownership_generations() {
+        let mut scope = SearchHistoryScope::default();
+        assert!(scope.request().is_none());
+        assert_eq!(scope.observe_profile(1, "alpha"), Some(true));
+        let first = scope.request().unwrap();
+        assert!(scope.accepts(first));
+        assert_eq!(scope.observe_profile(3, "beta"), Some(true));
+        let second = scope.request().unwrap();
+        assert!(!scope.accepts(first));
+        assert_eq!(scope.observe_profile(2, "alpha"), None);
+        assert_eq!(scope.owner(), Some("beta"));
+        assert!(scope.accepts(second));
+        assert_eq!(scope.observe_profile(4, "alpha"), Some(true));
+        let current = scope.request().unwrap();
+        assert!(!scope.accepts(first));
+        assert!(!scope.accepts(second));
+        assert!(scope.accepts(current));
+        scope.invalidate();
+        assert!(!scope.accepts(current));
+        assert_eq!(scope.observe_profile(5, "alpha"), Some(false));
+        assert_eq!(scope.observe_profile(6, ""), Some(true));
+        assert!(scope.request().is_none());
+    }
+
+    #[test]
+    fn unowned_legacy_history_is_retained_but_not_assigned() {
+        let original = serde_json::json!({
+            "compact": true,
+            "search_history_v2": true,
+            "local_recent": [recent("qa:legacy")],
+            "hidden_recent": ["qa:old"]
+        });
+        let mut extra: Extras = serde_json::from_value(original.clone()).unwrap();
+        assert!(extra.compact);
+        assert!(extra.search_history("new-account").is_none());
+        assert!(extra.search_history_mut(" ").is_none());
+        assert!(extra.search_history_mut("new-account").unwrap().hidden.is_empty());
+        let saved = serde_json::to_value(extra).unwrap();
+        assert_eq!(saved["local_recent"], original["local_recent"]);
+        assert_eq!(saved["hidden_recent"], original["hidden_recent"]);
+        assert_eq!(saved["search_history_v2"], original["search_history_v2"]);
+    }
+
+    #[test]
+    fn failed_interface_staging_preserves_committed_settings() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rustify-interface-test-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("interface.json");
+        let mut extra = Extras::default();
+        assert!(save_interface_to(&path, &extra).is_ok());
+        let original = fs::read(&path).unwrap();
+        fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        extra.compact = true;
+        let blocked = save_interface_to(&path, &extra);
+        let after = fs::read(&path).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(blocked.is_err());
+        assert_eq!(after, original);
     }
 
     #[test]

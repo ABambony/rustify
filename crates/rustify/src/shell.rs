@@ -1,21 +1,101 @@
 use super::*;
 use menus::Menu;
+
+// Fullscreen uses the whole logical client area, with the player occupying
+// the last 94 points. Keep the floating glass layout for windowed mode.
+fn player_layout(w: f32, h: f32, fullscreen: bool) -> (f32, Rect, Rect) {
+    if fullscreen {
+        let bar_h = 94.0f32.min(h.max(0.));
+        let bar = rect(0., h - bar_h, w, bar_h);
+        (0., bar, rect(0., 0., w, bar.top()))
+    } else {
+        let top = 42.;
+        let bw = (w - 32.).min(1610.);
+        let bar = rect((w - bw) * 0.5, h - 108., bw, 94.);
+        (top, bar, rect(16., top, w - 32., bar.top() - top - 14.))
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_covers_logical_viewport_across_resolutions_and_dpi() {
+        for (px_w, px_h, dpi) in [
+            (1280., 720., 2.),
+            (1920., 1080., 1.),
+            (1920., 1080., 1.5),
+            (2560., 1440., 1.),
+            (3440., 1440., 1.25),
+            (3840., 2160., 1.),
+            (3840., 2160., 2.),
+        ] {
+            let (w, h) = (px_w / dpi, px_h / dpi);
+            let (top, bar, stage) = player_layout(w, h, true);
+            assert_eq!(top, 0.);
+            assert_eq!(stage.left(), 0.);
+            assert_eq!(stage.top(), 0.);
+            assert_eq!(stage.right(), w);
+            assert_eq!(stage.bottom(), bar.top());
+            assert_eq!(bar.left(), 0.);
+            assert_eq!(bar.right(), w);
+            assert_eq!(bar.bottom(), h);
+        }
+    }
+
+    #[test]
+    fn randomized_viewports() {
+        for pw in [640., 800., 1280., 1920., 2560., 3440., 3840., 7680.] {
+            for ph in [360., 540., 720., 1080., 1440., 2160., 4320.] {
+                for dpi in [1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
+                    let (w, h) = (pw / dpi, ph / dpi);
+                    let (_, bar, stage) = player_layout(w, h, true);
+                    assert!(bar.is_positive());
+                    assert!(stage.is_positive());
+                    assert_eq!(stage.left(), 0.);
+                    assert_eq!(stage.right(), w);
+                    assert_eq!(stage.top(), 0.);
+                    assert!((bar.bottom() - h).abs() <= 0.001);
+                    assert_eq!(stage.bottom(), bar.top());
+                    assert!(!stage.intersects(&bar));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn windowed_geometry_matches_original_at_common_sizes() {
+        for (w, h) in [(760., 540.), (1340., 844.), (1920., 1080.), (3840., 2160.)] {
+            let (top, bar, stage) = player_layout(w, h, false);
+            let expected_width = (w - 32.0_f32).min(1610.);
+            let expected_bar = rect((w - expected_width) * 0.5, h - 108., expected_width, 94.);
+            assert_eq!(top, 42.);
+            assert_eq!(bar, expected_bar);
+            assert_eq!(stage, rect(16., top, w - 32., expected_bar.top() - top - 14.));
+        }
+    }
+
+    #[test]
+    fn windowed_player_keeps_floating_insets_and_width_cap() {
+        let (top, bar, stage) = player_layout(2560., 1440., false);
+        assert_eq!(top, 42.);
+        assert_eq!(bar.width(), 1610.);
+        assert_eq!(bar.left(), 475.);
+        assert_eq!(bar.bottom(), 1426.);
+        assert_eq!(stage.left(), 16.);
+        assert_eq!(stage.right(), 2544.);
+        assert_eq!(stage.bottom() + 14., bar.top());
+    }
+}
+
 impl Desk {
     fn keys(&mut self, ctx: &mut Context) {
         if !ctx.input.keys.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
         if ctx.input.take_key(Key::F11) {
-            self.v.fullscreen ^= true;
-            if self.v.fullscreen {
-                if self.v.pane == Pane::Lyrics {
-                    self.show_mode(1, ctx.time)
-                }
-                self.v.pane = Pane::None;
-                self.v.expanded = true;
-                self.v.stage.reset = true;
-                self.v.stage.jump = false;
-            }
+            self.v.toggle_fullscreen(ctx.time);
         }
         if ctx.input.take_back() {
             self.history_back();
@@ -41,6 +121,8 @@ impl Desk {
                     self.close_artist_modal(now);
                 }
                 ctx.set_focus(None)
+            } else if self.v.volume_popup_anchor.take().is_some() {
+                ctx.set_focus(None);
             } else if self.dj.open {
                 self.dj_escape(ctx);
             } else if self.v.search_history_open {
@@ -173,7 +255,7 @@ impl Desk {
             g,
             hint.or(color).unwrap_or(0x9a60ac),
         );
-        let top = if self.v.fullscreen { 12. } else { 42. };
+        let (top, bar, full) = player_layout(w, h, self.v.fullscreen);
         let compact_target = w < 1010. || self.extra.compact;
         let fold = ctx
             .animate_bool(Id::new("side-fold"), compact_target, Tuning::new(0.22, 1.0))
@@ -181,8 +263,6 @@ impl Desk {
         let wide_sw = (w * 0.184).clamp(216., 284.);
         let sw = wide_sw + (68. - wide_sw) * fold;
         let narrow = fold > 0.5;
-        let bw = (w - 32.).min(1610.);
-        let bar = rect((w - bw) * 0.5, h - 108., bw, 94.);
         let pane = ctx
             .animate_bool(Id::new("drawer"), self.v.pane != Pane::None, Tuning::SMOOTH)
             .clamp(0., 1.);
@@ -377,7 +457,6 @@ impl Desk {
             self.toolbar(ctx, rect(left, top, main.width(), 52.), chrome);
         }
         if expand > 0.001 {
-            let full = rect(16., top, w - 32., side.height());
             self.full(ctx, full, expand);
         }
         if pane > 0.001 {
@@ -388,8 +467,9 @@ impl Desk {
         self.search_history(ctx, bar.top());
         Panel::new("player", bar)
             .padding(0.)
-            .corner(33.)
+            .corner(if self.v.fullscreen { 0. } else { 33. })
             .show(ctx, |ui| self.bar(ui, bar));
+        self.volume_popup(ctx);
         self.dj_panel(ctx);
         self.menu(ctx);
         self.credits_modal(ctx);

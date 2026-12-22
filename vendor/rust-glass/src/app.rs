@@ -245,6 +245,35 @@ struct Live {
     ime: Option<Rect>,
 }
 
+// F11 is a toggle, so holding it should not oscillate fullscreen.
+fn should_queue_key(key: Key, repeat: bool) -> bool {
+    key != Key::F11 || !repeat
+}
+
+#[test]
+fn f11_repeats_do_not_toggle_window_mode() {
+    assert!(should_queue_key(Key::F11, false));
+    assert!(!should_queue_key(Key::F11, true));
+    assert!(should_queue_key(Key::Left, true));
+}
+
+#[test]
+fn f11_distinct_presses_toggle_but_holding_does_not() {
+    for initial in [false, true] {
+        let mut fullscreen = initial;
+        for repeat in [false, true, true, true] {
+            if should_queue_key(Key::F11, repeat) {
+                fullscreen = !fullscreen;
+            }
+        }
+        assert_ne!(fullscreen, initial);
+        if should_queue_key(Key::F11, false) {
+            fullscreen = !fullscreen;
+        }
+        assert_eq!(fullscreen, initial);
+    }
+}
+
 /// Shortest time between frames that the GPU surface does not pace.
 const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
 
@@ -838,7 +867,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                         if let Some(t) = self.clipboard.as_mut().and_then(|c| c.get_text().ok()) {
                             self.events.push(Event::Paste(t));
                         }
-                    } else {
+                    } else if should_queue_key(k, event.repeat) {
                         self.events.push(Event::Key(k));
                     }
                 }

@@ -259,6 +259,22 @@ impl StreamDecoder {
     }
 }
 
+/// Check that at least one packet of an ordinary local file decodes. A
+/// playable stream can lack duration metadata (e.g. raw AAC), so it reports
+/// zero in that case rather than being mistaken for a corrupt file.
+pub fn probe_local_audio(path: &Path) -> std::io::Result<Option<u64>> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    Ok(StreamDecoder::open(Box::new(file), &extension_of(path))
+        .ok()
+        .map(|stream| stream.duration_ms))
+}
+
 /// Cheaply probes a local audio file for its duration in milliseconds.
 pub fn probe_duration_ms(path: &Path) -> Option<u64> {
     let file = File::open(path).ok()?;

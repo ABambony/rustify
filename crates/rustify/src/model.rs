@@ -209,6 +209,13 @@ pub enum CloseBehavior {
 }
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
+pub struct AccountSearchHistory {
+    pub local: Vec<RecentItem>,
+    pub hidden: Vec<String>,
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Extras {
     pub last_volume: Option<f32>,
     pub history: Vec<String>,
@@ -234,13 +241,16 @@ pub struct Extras {
     pub lyric_size: usize,
     pub offset: i32,
     pub no_sweep: bool,
-    /// Offline cache of search-history entities; listening history is separate.
-    #[serde(default)]
-    pub local_recent: Vec<RecentItem>,
-    #[serde(default)]
-    pub search_history_v2: bool,
-    #[serde(default)]
-    pub hidden_recent: Vec<String>,
+    /// Search history and removal markers belong to an exact account.
+    pub search_history_by_account: HashMap<String, AccountSearchHistory>,
+    // Preserve ownerless legacy records on disk for rollback, but never use
+    // them in a signed-in account's search history or remote removal list.
+    #[serde(default, rename = "local_recent", skip_serializing_if = "Vec::is_empty")]
+    pub legacy_local_recent: Vec<RecentItem>,
+    #[serde(default, rename = "hidden_recent", skip_serializing_if = "Vec::is_empty")]
+    pub legacy_hidden_recent: Vec<String>,
+    #[serde(default, rename = "search_history_v2", skip_serializing_if = "Option::is_none")]
+    pub legacy_search_history_v2: Option<bool>,
     #[serde(default)]
     pub blocked_artists: Vec<String>,
     pub eq_enabled: bool,
@@ -261,6 +271,22 @@ pub struct Extras {
     pub eq_devices: HashMap<String, equalizer::Profile>,
     pub eq_name: Option<String>,
 }
+impl Extras {
+    pub fn search_history(&self, account: &str) -> Option<&AccountSearchHistory> {
+        if account.trim().is_empty() {
+            return None;
+        }
+        self.search_history_by_account.get(account)
+    }
+
+    pub fn search_history_mut(&mut self, account: &str) -> Option<&mut AccountSearchHistory> {
+        if account.trim().is_empty() {
+            return None;
+        }
+        Some(self.search_history_by_account.entry(account.to_owned()).or_default())
+    }
+}
+
 fn normal_size() -> usize {
     1
 }
@@ -322,6 +348,49 @@ impl Extras {
         self.history.truncate(10)
     }
 }
+#[derive(Default)]
+pub struct SearchHistoryScope {
+    owner: Option<String>,
+    generation: u64,
+    last_profile_serial: Option<u64>,
+}
+
+impl SearchHistoryScope {
+    pub fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
+
+    /// None means a stale profile response; Some means current (and whether
+    /// its owner changed). Callers must not rebind other account data on None.
+    pub fn observe_profile(&mut self, serial: u64, name: &str) -> Option<bool> {
+        if self.last_profile_serial.is_some_and(|last| serial <= last) {
+            return None;
+        }
+        self.last_profile_serial = Some(serial);
+        let owner = (!name.trim().is_empty()).then_some(name);
+        if self.owner() == owner {
+            return Some(false);
+        }
+        self.owner = owner.map(str::to_owned);
+        self.invalidate();
+        Some(true)
+    }
+
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub fn request(&mut self) -> Option<u64> {
+        self.owner.as_ref()?;
+        self.invalidate();
+        Some(self.generation)
+    }
+
+    pub fn accepts(&self, generation: u64) -> bool {
+        self.owner.is_some() && self.generation == generation
+    }
+}
+
 pub type Pages = HashMap<Route, Arc<Page>>;
 #[derive(Default)]
 pub struct View {
@@ -375,6 +444,7 @@ pub struct View {
     pub outputs: Option<Vec<(String, String)>>,
     pub history_tab: usize,
     pub fullscreen: bool,
+    pub volume_popup_anchor: Option<Rect>,
     pub media_tried: bool,
     pub media_error: bool,
     pub stage: stage::Stage,
@@ -389,6 +459,7 @@ pub struct View {
     pub search_history_open: bool,
     pub search_rect: Rect,
     pub history_searches: Vec<RecentItem>,
+    pub history_scope: SearchHistoryScope,
     pub history_loading: bool,
     pub history_at: f64,
     pub search_filter: usize,
