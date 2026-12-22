@@ -389,6 +389,11 @@ pub struct View {
     pub history_loading: bool,
     pub history_at: f64,
     pub search_filter: usize,
+    /// Scroll position of each search page and filter. The state of a scroll
+    /// area is forgotten when it is not drawn for a while.
+    pub search_scroll: HashMap<(Route, usize), f32>,
+    pub search_loading: HashSet<(Route, SearchGroup)>,
+    pub search_errors: HashMap<(Route, SearchGroup), &'static str>,
     pub transition: Transition,
     pub transition_at: f64,
     pub next_transition: Option<Transition>,

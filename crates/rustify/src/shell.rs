@@ -316,27 +316,14 @@ impl Desk {
                                 let base_opacity = (1. - t) * chrome;
                                 ui.add_enabled(false, |ui| {
                                     ui.opacity = (base_opacity * old_a).clamp(0., 1.);
-                                    ui.in_rect(
+                                    self.v.rendering_old = true;
+                                    self.page_view(
+                                        ui,
                                         &old_route,
+                                        old_page.as_deref(),
                                         body.translate(vec2(old_dx, old_dy)),
-                                        |ui| {
-                                            self.v.rendering_old = true;
-                                            ScrollArea::new()
-                                                .id("page")
-                                                .height(body.height())
-                                                .fade(14., 36.)
-                                                .insets(26., 40.)
-                                                .show(ui, |ui| {
-                                                    ui.spacing = 10.;
-                                                    self.page(
-                                                        ui,
-                                                        &old_route,
-                                                        old_page.as_deref(),
-                                                    )
-                                                });
-                                            self.v.rendering_old = false;
-                                        },
-                                    )
+                                    );
+                                    self.v.rendering_old = false;
                                 });
                             }
                         }
@@ -348,24 +335,8 @@ impl Desk {
                 }
                 ui.opacity = (1. - t) * chrome * slide_a * page_in;
                 let route = self.route.clone();
-                let mut page_scroll = 0.;
-                ui.in_rect(
-                    &route,
-                    body.translate(vec2(new_dx, new_dy)),
-                    |ui| {
-                        ScrollArea::new()
-                            .id("page")
-                            .height(body.height())
-                            .fade(14., 36.)
-                            .insets(26., 40.)
-                            .show(ui, |ui| {
-                                ui.spacing = 10.;
-                                self.page(ui, &route, p.as_deref())
-                            });
-                        page_scroll =
-                            rust_glass::widgets::scroll::scroll_position(ui, "page").y;
-                    },
-                );
+                let area = body.translate(vec2(new_dx, new_dy));
+                let page_scroll = self.page_view(ui, &route, p.as_deref(), area);
                 ui.opacity = 1.;
                 self.draw_cover_morph(ui, body, p.is_some(), page_scroll);
             });

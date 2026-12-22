@@ -1257,6 +1257,27 @@ impl Desk {
                         self.v.membership.insert(u, value);
                     }
                 }
+                Event::SearchMore(r, group, offset, result) => {
+                    let key = (r, group);
+                    self.v.search_loading.remove(&key);
+                    match result {
+                        Ok(more) => {
+                            // Skip a reply for a page that was loaded again since.
+                            if let Some(page) = self.pages.get_mut(&key.0).filter(|p| {
+                                matches!(p.as_ref(), Page::Search(s, _)
+                                    if s.next.get(&group) == Some(&offset))
+                            }) {
+                                if let Page::Search(s, _) = Arc::make_mut(page) {
+                                    s.extend(group, more)
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            self.v.search_errors.insert(key, e);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
                 Event::Page(r, id, result) => {
                     if self.loading.get(&r) != Some(&id) {
                         continue;
@@ -1300,6 +1321,9 @@ impl Desk {
                                         || *k == Route::Profile
                                         || matches!(k, Route::Home(_) | Route::Library(_))
                                         || k.uri() == LIKED
+                                        || (matches!(k, Route::Search(_))
+                                            && (self.v.past.contains(k)
+                                                || self.v.forward.contains(k)))
                                         || Some(k) == self.v.restore.as_ref()
                                         || Some(k) == self.v.pending_play.as_ref()
                                 });
@@ -1523,6 +1547,7 @@ impl Desk {
         let busy = self.movie.busy()
             || self.dj.busy()
             || !self.loading.is_empty()
+            || !self.v.search_loading.is_empty()
             || self.pending.is_some()
             || !self.art.idle()
             || self.v.pending_play.is_some()

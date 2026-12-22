@@ -204,7 +204,12 @@ impl ScrollArea {
             axis.content = height;
             s.view_height = h;
         }
-        let max = [0, 1].map(|a| (s.axes[a].content - size[a]).max(0.0));
+        let max = [0, 1].map(|a| {
+            let ax = &s.axes[a];
+            // Before the first layout the length is unknown. Trust an offset
+            // that was set for it instead of clamping it to the start.
+            if ax.content == 0.0 { ax.target.max(0.0) } else { (ax.content - size[a]).max(0.0) }
+        });
         let wheel = ui.ctx.scroll_area_axes(id, view.intersect(ui.clip), ui.layer, self.x, self.y);
         let wheel = [wheel.x, wheel.y];
         let limit = if ui.ctx.theme.reduce_motion { 0.5 } else { 46.0 };
@@ -433,6 +438,27 @@ mod tests {
                 });
             });
             ctx.end_frame();
+        }
+    }
+
+    #[test]
+    fn an_offset_set_before_the_first_layout_is_kept() {
+        let mut ctx = Context::new();
+        let (mut top, mut offset) = (0.0, 0.0);
+        for t in 0..4 {
+            ctx.begin_frame(vec2(400.0, 300.0), 1.0, t as f64 / 60.0, &[]);
+            region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 300.0), |ui| {
+                if t == 0 {
+                    set_scroll_offset(ui, "scroll", vec2(0.0, 500.0));
+                }
+                ScrollArea::new().show(ui, |ui| {
+                    top = ui.next_pos().y;
+                    ui.space(2000.0);
+                });
+                offset = scroll_offset(ui, "scroll").y;
+            });
+            ctx.end_frame();
+            assert_eq!((top, offset), (-500.0, 500.0), "frame {t}");
         }
     }
 
