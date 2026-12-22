@@ -5,6 +5,12 @@
 <h1 align="center">Rustify</h1>
 
 <p align="center">
+  <strong>English</strong>
+  &nbsp;·&nbsp;
+  <a href="README_RU.md">Русский</a>
+</p>
+
+<p align="center">
   <strong>An independent native Spotify client written in Rust — its own playback engine, catalog, and Liquid Glass UI.</strong>
 </p>
 
