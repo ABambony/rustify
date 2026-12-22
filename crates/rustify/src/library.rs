@@ -726,6 +726,16 @@ impl Desk {
         if self.setting_switch(ui, "Energy saver · 30 fps", self.extra.eco) {
             self.extra.eco ^= true
         }
+        let close_to_tray = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
+        if self.setting_switch(ui, "Close to tray", close_to_tray) {
+            self.extra.close_behavior = if close_to_tray {
+                CloseBehavior::Quit
+            } else {
+                CloseBehavior::MinimizeToTray
+            };
+            self.save();
+        }
+        para(ui, "Keep Rustify in the tray when the window is closed. Turn off to quit immediately.");
         if self.setting_switch(ui, "Reduce motion", self.extra.reduce) {
             self.extra.reduce ^= true
         }

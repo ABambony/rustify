@@ -199,6 +199,12 @@ impl FpsLimit {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CloseBehavior {
+    #[default]
+    MinimizeToTray,
+    Quit,
+}
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
@@ -211,6 +217,7 @@ pub struct Extras {
     pub compact: bool,
     pub eco: bool,
     pub fps_limit: FpsLimit,
+    pub close_behavior: CloseBehavior,
     pub plain: bool,
     pub output: Option<String>,
     pub no_keys: bool,
@@ -561,6 +568,7 @@ mod tests {
     fn frame_rate_limit_defaults_to_monitor() {
         let extras: Extras = serde_json::from_str("{}").unwrap();
         assert_eq!(extras.fps_limit, FpsLimit::Monitor);
+        assert_eq!(extras.close_behavior, CloseBehavior::MinimizeToTray);
         assert_eq!(
             FpsLimit::Fps60.interval(),
             Some(std::time::Duration::from_micros(16_666))
