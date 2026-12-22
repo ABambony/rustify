@@ -371,7 +371,7 @@ impl App for Rustify {
         true
     }
 }
-fn main() -> Result<(), String> {
+fn run_app() -> Result<(), String> {
     #[cfg(windows)]
     if let Some(result) = setup::startup() {
         return result;
@@ -410,6 +410,38 @@ fn main() -> Result<(), String> {
     );
     drop(instance);
     result
+}
+
+fn report_startup_error(error: &str) {
+    let dir = user_data::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("startup-error.log"), format!("{error}\n"));
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let body: Vec<u16> = format!("Rustify couldn’t start:\n\n{error}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let title: Vec<u16> = "Rustify".encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(body.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("Rustify couldn’t start: {error}");
+}
+
+fn main() {
+    if let Err(error) = run_app() {
+        report_startup_error(&error);
+    }
 }
 
 struct Desk {

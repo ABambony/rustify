@@ -325,24 +325,49 @@ impl<A: App> Host<A> {
         // Must exist before the window is shown.
         let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
         fit_on_screen(&window);
-        let open = |instance: wgpu::Instance| {
+        let open = |instance: wgpu::Instance, software: bool| {
             let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-            let gpu = Gpu::new(instance, Some(&surface), o.low_power)?;
+            let gpu = if software {
+                Gpu::new_software(instance, Some(&surface), o.low_power)?
+            } else {
+                Gpu::new(instance, Some(&surface), o.low_power)?
+            };
             Ok::<_, String>((gpu, surface))
         };
-        // Avoid initializing a second graphics stack when hardware Vulkan works.
-        // Keep explicit backend choices and try DX12 before accepting a software adapter.
+        // Prefer the native DX12 stack on Windows, then Vulkan, then WARP.
+        // Some third-party Vulkan drivers crash while creating the device even
+        // though DX12 works, so DX12 is the safer default.
         let (gpu, surface) = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-            let vk = open(Gpu::instance_for(wgpu::Backends::VULKAN));
-            match vk {
+            let dx = open(Gpu::instance_for(wgpu::Backends::DX12), false);
+            match dx {
                 Ok((gpu, surface)) if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu => {
                     (gpu, surface)
                 }
-                Ok(software) => open(Gpu::instance_for(wgpu::Backends::DX12)).unwrap_or(software),
-                Err(_) => open(Gpu::instance_for(wgpu::Backends::DX12))?,
+                dx_soft => {
+                    let vk = open(Gpu::instance_for(wgpu::Backends::VULKAN), false);
+                    match vk {
+                        Ok((gpu, surface))
+                            if gpu.adapter.get_info().device_type != wgpu::DeviceType::Cpu =>
+                        {
+                            (gpu, surface)
+                        }
+                        vk_soft => dx_soft
+                            .ok()
+                            .or(vk_soft.ok())
+                            .or_else(|| open(Gpu::instance_for(wgpu::Backends::DX12), true).ok())
+                            .or_else(|| open(Gpu::instance_for(wgpu::Backends::VULKAN), true).ok())
+                            .ok_or_else(|| {
+                                "no usable Windows graphics adapter (DX12/Vulkan/WARP failed)"
+                                    .to_string()
+                            })?,
+                    }
+                }
             }
         } else {
-            open(Gpu::instance())?
+            match open(Gpu::instance(), false) {
+                Ok(gpu) => gpu,
+                Err(_) => open(Gpu::instance(), true)?,
+            }
         };
         let info = gpu.adapter.get_info();
         self.ctx.paint.software = info.device_type == wgpu::DeviceType::Cpu

@@ -66,6 +66,23 @@ impl Gpu {
         surface: Option<&wgpu::Surface<'_>>,
         low_power: bool,
     ) -> Result<Self, String> {
+        Self::new_adapter(instance, surface, low_power, false)
+    }
+
+    pub fn new_software(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        low_power: bool,
+    ) -> Result<Self, String> {
+        Self::new_adapter(instance, surface, low_power, true)
+    }
+
+    fn new_adapter(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        low_power: bool,
+        force_fallback_adapter: bool,
+    ) -> Result<Self, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: if low_power {
                 wgpu::PowerPreference::LowPower
@@ -73,6 +90,7 @@ impl Gpu {
                 wgpu::PowerPreference::HighPerformance
             },
             compatible_surface: surface,
+            force_fallback_adapter,
             ..Default::default()
         }))
         .map_err(|e| format!("no graphics adapter: {e}"))?;
