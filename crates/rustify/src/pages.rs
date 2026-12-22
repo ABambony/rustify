@@ -1293,27 +1293,21 @@ impl Desk {
             let x = x.clamp(0., 1.);
             1. - (1. - x).powi(3)
         };
-        // Let the outgoing content dissolve before the new one starts fading
-        // in, so the two layouts barely ever overlap.
-        let out_k = ease_out(t / 0.26);
-        let in_k = ease_out((t - 0.20) / 0.80);
-        let old_alpha = if switching && !reduce && !fade_only {
-            1. - out_k
-        } else {
-            0.
-        };
+        let eased = ease_out(t);
+        // Never draw the previous facet body under the new facet header:
+        // a cached facet swaps immediately (with a slight slide), while a
+        // facet that had to load fades in only after the spinner finishes.
         let new_alpha = if switching && !reduce {
             if fade_only {
                 ease_out(t)
             } else {
-                in_k
+                0.84 + 0.16 * eased
             }
         } else {
             1.
         };
-        let old_off = 0.;
         let new_off = if switching && !reduce && !fade_only {
-            dir * 12. * (1. - in_k)
+            dir * 12. * (1. - eased)
         } else {
             0.
         };
@@ -1322,20 +1316,9 @@ impl Desk {
             // The whole facet animates; skip the per-card page reveal on top.
             self.v.entered = f64::NEG_INFINITY;
         }
-        let prev = if old_alpha > 0. {
-            self.v.home_prev.clone()
-        } else {
-            None
-        };
-        let mut max_h = 0f32;
-        if let Some(old) = &prev {
-            let old_h = self.home_layer(ui, old, vec2(old_off, 0.), old_alpha, top, w, 0);
-            max_h = max_h.max(old_h);
-        }
         let new_h = self.home_layer(ui, h, vec2(new_off, 0.), new_alpha, top, w, 1);
         self.v.entered = entered;
-        max_h = max_h.max(new_h);
-        ui.allocate(vec2(w, max_h));
+        ui.allocate(vec2(w, new_h));
         if t >= 1. {
             self.v.home_prev = None;
             self.v.home_fade_only = false;

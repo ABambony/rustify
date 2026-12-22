@@ -421,18 +421,17 @@ impl Desk {
         let old_route = self.route.clone();
         let old_page = self.pages.get(&old_route).cloned();
         let keep_home_nav = matches!(r, Route::Home(_)) && matches!(old_route, Route::Home(_));
+        let leave_home = matches!(old_route, Route::Home(_)) && !matches!(r, Route::Home(_));
         if !keep_home_nav {
             self.v.home_prev = None;
             self.v.home_pending = false;
             self.v.home_fade_only = false;
         }
-        let transition = self.v.next_transition.take().unwrap_or_else(|| {
-            if self.pages.contains_key(&r) {
-                Transition::Slide(1.0)
-            } else {
-                Transition::Reveal
-            }
-        });
+        let transition = self
+            .v
+            .next_transition
+            .take()
+            .unwrap_or(Transition::Reveal);
         self.v.transition = transition;
         self.v.transition_at = -1.;
         self.v.loading_since = None;
@@ -440,11 +439,13 @@ impl Desk {
         self.v.page_in_at = 0.;
         self.v.hero_current = None;
         self.v.rendering_old = false;
-        if matches!(
-            transition,
-            Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
-        ) {
-            self.v.prev_route = Some(old_route);
+        if !keep_home_nav
+            && matches!(
+                transition,
+                Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
+            )
+        {
+            self.v.prev_route = Some(old_route.clone());
             self.v.prev_page = old_page;
         } else {
             self.v.prev_route = None;
@@ -465,6 +466,15 @@ impl Desk {
         }
         self.ensure(&r);
         self.route = r;
+        // Refresh Home in the background while the user is on another page,
+        // so returning to it never swaps the visible feed in place.
+        if leave_home
+            && self.pages.contains_key(&old_route)
+            && !self.loading.contains_key(&old_route)
+            && !self.errors.contains_key(&old_route)
+        {
+            self.reload(old_route);
+        }
     }
     /// Switching from the sidebar moves the page vertically in the direction
     /// of the sidebar item (`1.0` from below, `-1.0` from above).
@@ -474,8 +484,11 @@ impl Desk {
             self.go(r);
             return;
         }
-        if matches!(r, Route::Home(_)) && self.pages.contains_key(&r) {
-            self.reload(r.clone());
+        let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
+        if same_home {
+            self.v.home_prev = None;
+            self.v.home_pending = false;
+            self.v.home_fade_only = false;
         }
         let old = self.v.side_index;
         let dir = if index > old {
@@ -486,7 +499,11 @@ impl Desk {
             1.
         };
         self.v.side_index = index;
-        self.v.next_transition = Some(Transition::Slide(dir));
+        self.v.next_transition = Some(if same_home {
+            Transition::None
+        } else {
+            Transition::Slide(dir)
+        });
         self.go(r);
     }
     fn reverse_morph_for(&self, target: &Route, old: &Route) -> Option<CoverMorph> {
@@ -542,16 +559,16 @@ impl Desk {
         if let Some(index) = target {
             self.v.side_index = index;
         }
-        if matches!(r, Route::Home(_)) && self.pages.contains_key(&r) {
-            self.reload(r.clone());
-        }
         let dir = match target {
             Some(index) if index < old => -1.,
             Some(index) if index > old => 1.,
             _ => -1.,
         };
-        let reverse = self.reverse_morph_for(&r, &self.route);
-        self.v.next_transition = Some(if let Some(m) = reverse {
+        let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
+        let reverse = self.reverse_morph_for(&r, &self.route).filter(|_| !same_home);
+        self.v.next_transition = Some(if same_home {
+            Transition::None
+        } else if let Some(m) = reverse {
             self.v.cover_morph = Some(m);
             Transition::Morph
         } else {
@@ -574,8 +591,11 @@ impl Desk {
             Some(index) if index > old => 1.,
             _ => 1.,
         };
-        let forward = self.forward_morph_for(&r, &self.route);
-        self.v.next_transition = Some(if let Some(m) = forward {
+        let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
+        let forward = self.forward_morph_for(&r, &self.route).filter(|_| !same_home);
+        self.v.next_transition = Some(if same_home {
+            Transition::None
+        } else if let Some(m) = forward {
             self.v.cover_morph = Some(m);
             Transition::Morph
         } else {
@@ -1244,6 +1264,10 @@ impl Desk {
                     self.loading.remove(&r);
                     match result {
                         Ok(p) => {
+                            if r == self.route && self.pages.contains_key(&r) && matches!(r, Route::Home(_)) {
+                                self.v.loading_since = None;
+                                continue;
+                            }
                             if matches!(
                                 p.as_ref(),
                                 Page::Artist(_)
