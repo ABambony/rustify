@@ -208,13 +208,13 @@ impl Desk {
                 if self.v.transition_at < 0. {
                     self.v.transition_at = ctx.time;
                 }
-                let x = ((ctx.time - self.v.transition_at).max(0.) as f32 / 0.30).clamp(0., 1.);
-                let smooth = |v: f32| {
+                let x = ((ctx.time - self.v.transition_at).max(0.) as f32 / 0.24).clamp(0., 1.);
+                let ease_out = |v: f32| {
                     let v = v.clamp(0., 1.);
-                    v * v * (3. - 2. * v)
+                    1. - (1. - v).powi(3)
                 };
-                let out = smooth(x / 0.38);
-                let inn = smooth((x - 0.34) / 0.66);
+                let out = ease_out(x / 0.26);
+                let inn = ease_out((x - 0.20) / 0.80);
                 if x < 1. {
                     ctx.request_repaint();
                 }

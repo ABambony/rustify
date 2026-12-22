@@ -1112,7 +1112,7 @@ impl Desk {
         let switching = self.v.home_prev.is_some();
         let fade_only = switching && self.v.home_fade_only;
         let t = if switching && !reduce {
-            ((ui.ctx.time - self.v.home_at) / 0.30).clamp(0., 1.) as f32
+            ((ui.ctx.time - self.v.home_at) / 0.24).clamp(0., 1.) as f32
         } else {
             1.
         };
@@ -1124,14 +1124,14 @@ impl Desk {
         } else {
             self.v.home_dir
         };
-        let smooth = |x: f32| {
+        let ease_out = |x: f32| {
             let x = x.clamp(0., 1.);
-            x * x * (3. - 2. * x)
+            1. - (1. - x).powi(3)
         };
-        // Let the outgoing content dissolve almost completely before the new
-        // one starts fading in, so the two layouts barely ever overlap.
-        let out_k = smooth(t / 0.38);
-        let in_k = smooth((t - 0.34) / 0.66);
+        // Let the outgoing content dissolve before the new one starts fading
+        // in, so the two layouts barely ever overlap.
+        let out_k = ease_out(t / 0.26);
+        let in_k = ease_out((t - 0.20) / 0.80);
         let old_alpha = if switching && !reduce && !fade_only {
             1. - out_k
         } else {
@@ -1139,7 +1139,7 @@ impl Desk {
         };
         let new_alpha = if switching && !reduce {
             if fade_only {
-                smooth(t)
+                ease_out(t)
             } else {
                 in_k
             }
