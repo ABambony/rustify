@@ -78,7 +78,7 @@ impl Desk {
                 .id("page")
                 .height(ui.available_height())
                 .fade(14., 36.)
-                .insets(top, 40.)
+                .insets(top, 128.)
                 .show(ui, |ui| {
                     ui.spacing = 10.;
                     self.page(ui, route, p)

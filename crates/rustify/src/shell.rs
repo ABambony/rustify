@@ -189,7 +189,7 @@ impl Desk {
         let pw = (w * 0.28).clamp(314., 460.);
         let side = rect(16., top, sw, bar.top() - top - 14.);
         let left = side.right() + 24.;
-        let main = rect(left, top + 59., w - left - 26., bar.top() - top - 68.);
+        let main = rect(left, top + 59., w - left - 26., h - top - 59.);
         let body = rect(left, main.top(), main.width(), main.height());
         if let Some(m) = self.v.cover_morph.clone() {
             let ready = p.is_some();
