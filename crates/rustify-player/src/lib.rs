@@ -12,6 +12,14 @@ use rustify_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
 /// stopping with the last error.
 const MAX_AUTO_SKIPS: u8 = 8;
 
+/// What mixers show next to the volume of the stream.
+fn stream_title(track: &Track) -> String {
+    match track.artist_names.as_str() {
+        "" => track.title.clone(),
+        artists => format!("{artists} - {}", track.title),
+    }
+}
+
 fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
 }
@@ -1331,7 +1339,7 @@ impl Engine {
     fn play_stream(&mut self, track: Track, format: u32, audio: StreamDecoder) {
         let sample_rate = audio.sample_rate();
         let output = AudioOutput::play_decoder(
-            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume,
+            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume, &stream_title(&track),
         );
         self.start_output(output, track.duration_ms, format, sample_rate);
     }
@@ -1713,7 +1721,7 @@ impl Engine {
     fn play_audio(&mut self, track: Track, format: u32, audio: DecodedAudio) {
         // DJ narration is already mastered speech; keep it out of music EQ/effects.
         let output = AudioOutput::play_owned(audio.samples, audio.sample_rate, audio.channels,
-            self.output.as_deref(), Arc::new(EqShared::new()), self.state.volume);
+            self.output.as_deref(), Arc::new(EqShared::new()), self.state.volume, &stream_title(&track));
         self.start_output(output, track.duration_ms, format, audio.sample_rate);
     }
 
@@ -1838,6 +1846,18 @@ impl Engine {
                 return;
             };
             let pos = player.position_ms();
+            // Open the output again at the same place: now, or on the next press of play.
+            if player.is_lost() {
+                self.player = None;
+                self.pending_seek = Some(pos);
+                if self.state.playing {
+                    // Mostly it was a restart, which takes the server a moment.
+                    std::thread::sleep(Duration::from_secs(1));
+                    self.pending = self.state.now_playing.clone();
+                    self.pending_auto = false;
+                }
+                return;
+            }
             let finished = player.is_finished();
             if finished {
                 if let Some(error) = player.stream_error() {

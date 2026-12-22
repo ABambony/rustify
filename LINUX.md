@@ -41,7 +41,9 @@ Login uses the in-app OAuth device flow; the Windows Spotify session and
 
 - catalog, search, library, playlists, likes, queue, autoplay, and lyrics;
 - Spotify Connect (beta): control playback and switch devices from the player bar;
-- Ogg/FLAC/local file playback via ALSA (`cpal`);
+- Ogg/FLAC/local file playback through PipeWire or PulseAudio, and straight through ALSA (`cpal`) where neither runs.
+  Mixers and visualizers find the stream by `application.name` and `node.name` (`Rustify`) and `media.role` (`music`);
+  `media.name` is the song;
 - Basic/Pro equalizer and effects Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
 - glass UI (Vulkan via wgpu, Wayland/X11 via winit);
 - media keys and headphone controls via MPRIS2 (`org.mpris.MediaPlayer2.rustify`):

@@ -1,4 +1,6 @@
 use crate::eq::{EqRuntime, EqShared, EQ_BANDS};
+#[cfg(target_os = "linux")]
+use crate::pulse;
 use crate::StreamDecoder;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
@@ -19,8 +21,7 @@ enum PlayerInner {
 }
 
 struct FullInner {
-    _stream: cpal::Stream,
-    _device: cpal::Device,
+    stream: Stream,
     out_rate: u32,
     src_frames: u64,
     src_rate: u32,
@@ -54,8 +55,7 @@ struct StreamShared {
 }
 
 struct StreamInner {
-    _stream: cpal::Stream,
-    _device: cpal::Device,
+    stream: Stream,
     shared: Arc<StreamShared>,
     out_rate: u32,
     duration_ms: u64,
@@ -142,18 +142,94 @@ fn run_stream_producer(
     }
 }
 
-fn output(id: Option<&str>) -> Result<cpal::Device, String> {
-    let host = cpal::default_host();
-    match id {
-        Some(raw) => raw.parse().ok().and_then(|id| host.device_by_id(&id)),
-        None => host.default_output_device(),
+/// Something that can take the sound.
+enum Output {
+    #[cfg(target_os = "linux")]
+    Server(pulseaudio::Client, Option<String>),
+    Device(cpal::Device, cpal::StreamConfig),
+}
+
+/// Keeps an output playing until it is dropped.
+enum Stream {
+    #[cfg(target_os = "linux")]
+    Server(pulse::Stream),
+    Device {
+        _stream: cpal::Stream,
+        _device: cpal::Device,
+    },
+}
+
+// Only a sound server resamples for us and wants to know what plays.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+impl Output {
+    fn find(id: Option<&str>) -> Result<Self, String> {
+        #[cfg(target_os = "linux")]
+        if id.is_none_or(|id| id.starts_with(pulse::SCHEME)) {
+            if let Some(server) = pulse::connect() {
+                let sink = id.and_then(|id| id.strip_prefix(pulse::SCHEME));
+                return Ok(Self::Server(server, sink.map(str::to_owned)));
+            }
+        }
+        let host = cpal::default_host();
+        let device = match id {
+            Some(raw) => raw.parse().ok().and_then(|id| host.device_by_id(&id)),
+            None => host.default_output_device(),
+        }
+        .ok_or("audio output device unavailable")?;
+        let config = device
+            .default_output_config()
+            .map_err(|e| format!("default output config: {e}"))?
+            .config();
+        Ok(Self::Device(device, config))
     }
-    .ok_or_else(|| "audio output device unavailable".into())
+
+    /// Sample rate and channels to play music of `rate` in.
+    fn format(&self, rate: u32) -> (u32, u16) {
+        match self {
+            // The equalizer is made for 44.1 kHz and more.
+            #[cfg(target_os = "linux")]
+            Self::Server(..) => (rate.max(44_100), pulse::CHANNELS),
+            Self::Device(_, config) => (config.sample_rate, config.channels),
+        }
+    }
+
+    fn play(
+        self,
+        rate: u32,
+        title: &str,
+        mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    ) -> Result<Stream, String> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Server(server, sink) => {
+                pulse::play(&server, sink.as_deref(), rate, title, fill).map(Stream::Server)
+            }
+            Self::Device(device, config) => {
+                let stream = device
+                    .build_output_stream(
+                        config,
+                        move |output: &mut [f32], _| fill(output),
+                        |err| eprintln!("audio stream error: {err}"),
+                        None,
+                    )
+                    .map_err(|e| format!("build output stream: {e}"))?;
+                stream.play().map_err(|e| format!("play stream: {e}"))?;
+                Ok(Stream::Device {
+                    _stream: stream,
+                    _device: device,
+                })
+            }
+        }
+    }
 }
 
 impl Player {
     /// Stable host ID and user-facing name of each local audio output.
     pub fn outputs() -> Vec<(String, String)> {
+        #[cfg(target_os = "linux")]
+        if let Some(server) = pulse::connect() {
+            return pulse::outputs(&server);
+        }
         let host = cpal::default_host();
         let Ok(devices) = host.output_devices() else {
             return Vec::new();
@@ -194,9 +270,18 @@ impl Player {
         id: Option<&str>,
         eq: Arc<EqShared>,
     ) -> Result<Self, String> {
-        Self::play_owned(samples.to_vec(), sample_rate, channels, id, eq, 1.)
+        Self::play_owned(
+            samples.to_vec(),
+            sample_rate,
+            channels,
+            id,
+            eq,
+            1.,
+            "Rustify",
+        )
     }
 
+    /// `title` is what mixers call the stream.
     pub fn play_owned(
         source: Vec<f32>,
         sample_rate: u32,
@@ -204,16 +289,12 @@ impl Player {
         id: Option<&str>,
         eq: Arc<EqShared>,
         initial_volume: f32,
+        title: &str,
     ) -> Result<Self, String> {
-        let device = output(id)?;
-        let supported = device
-            .default_output_config()
-            .map_err(|e| format!("default output config: {e}"))?;
-        let config: cpal::StreamConfig = supported.config();
-        let out_rate = config.sample_rate;
-        let out_channels = config.channels;
+        let output = Output::find(id)?;
         let src_channels = channels.max(1) as usize;
         let src_rate = sample_rate.max(1);
+        let (out_rate, out_channels) = output.format(src_rate);
         let src_frames = (source.len() / src_channels) as u64;
         let total_out_frames = src_frames as u64 * out_rate as u64 / src_rate as u64;
         let ratio = src_rate as f64 / out_rate as f64;
@@ -230,78 +311,69 @@ impl Player {
         let eq_rt = eq.clone();
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_channels as usize);
-        let stream = device
-            .build_output_stream(
-                config,
-                move |output: &mut [f32], _| {
-                    fx.begin_buffer();
-                    let frames = output.len() / out_channels as usize;
-                    let out_ch = out_channels as usize;
-                    let playing_now = plying.load(Ordering::Relaxed);
-                    let mut fade = f32::from_bits(gain_state.load(Ordering::Relaxed));
-                    if !playing_now && fade <= 0.0001 {
-                        gain_state.store(0f32.to_bits(), Ordering::Relaxed);
-                        for x in output.iter_mut() {
-                            *x = 0.0;
-                        }
-                        return;
+        let stream = output.play(out_rate, title, move |output: &mut [f32]| {
+            fx.begin_buffer();
+            let frames = output.len() / out_channels as usize;
+            let out_ch = out_channels as usize;
+            let playing_now = plying.load(Ordering::Relaxed);
+            let mut fade = f32::from_bits(gain_state.load(Ordering::Relaxed));
+            if !playing_now && fade <= 0.0001 {
+                gain_state.store(0f32.to_bits(), Ordering::Relaxed);
+                for x in output.iter_mut() {
+                    *x = 0.0;
+                }
+                return;
+            }
+            let target = if playing_now { 1.0 } else { 0.0 };
+            let volume = f32::from_bits(vol.load(Ordering::Relaxed));
+            let mut frame = pos.load(Ordering::Relaxed);
+            for i in 0..frames {
+                if !playing_now && fade <= 0.0001 {
+                    for x in &mut output[i * out_ch..] {
+                        *x = 0.0;
                     }
-                    let target = if playing_now { 1.0 } else { 0.0 };
-                    let volume = f32::from_bits(vol.load(Ordering::Relaxed));
-                    let mut frame = pos.load(Ordering::Relaxed);
-                    for i in 0..frames {
-                        if !playing_now && fade <= 0.0001 {
-                            for x in &mut output[i * out_ch..] {
-                                *x = 0.0;
-                            }
-                            break;
-                        }
-                        if fade < target {
-                            fade = (fade + fade_step).min(target);
-                        } else if fade > target {
-                            fade = (fade - fade_step).max(target);
-                        }
-                        if !playing_now && fade <= 0.0001 {
-                            for x in &mut output[i * out_ch..] {
-                                *x = 0.0;
-                            }
-                            break;
-                        }
-                        if frame >= total_out_frames {
-                            fin.store(true, Ordering::Relaxed);
-                            for x in &mut output[i * out_ch..] {
-                                *x = 0.0;
-                            }
-                            break;
-                        }
-                        let src_pos = frame as f64 * ratio;
-                        let i0 = src_pos.floor() as u64;
-                        let frac = (src_pos - i0 as f64) as f32;
-                        let i1 = (i0 + 1).min(src_frames.saturating_sub(1));
-                        let base0 = i0 as usize * src_channels;
-                        let base1 = i1 as usize * src_channels;
-                        let effective = volume * fade;
-                        for c in 0..out_ch {
-                            let sc = c % src_channels;
-                            let s0 = *source.get(base0 + sc).unwrap_or(&0.0);
-                            let s1 = *source.get(base1 + sc).unwrap_or(&s0);
-                            output[i * out_ch + c] = s0 + (s1 - s0) * frac;
-                        }
-                        fx.frame(&mut output[i * out_ch..(i + 1) * out_ch], effective);
-                        frame += 1;
+                    break;
+                }
+                if fade < target {
+                    fade = (fade + fade_step).min(target);
+                } else if fade > target {
+                    fade = (fade - fade_step).max(target);
+                }
+                if !playing_now && fade <= 0.0001 {
+                    for x in &mut output[i * out_ch..] {
+                        *x = 0.0;
                     }
-                    pos.store(frame, Ordering::Relaxed);
-                    gain_state.store(fade.to_bits(), Ordering::Relaxed);
-                },
-                |err| eprintln!("audio stream error: {err}"),
-                None,
-            )
-            .map_err(|e| format!("build output stream: {e}"))?;
-        stream.play().map_err(|e| format!("play stream: {e}"))?;
+                    break;
+                }
+                if frame >= total_out_frames {
+                    fin.store(true, Ordering::Relaxed);
+                    for x in &mut output[i * out_ch..] {
+                        *x = 0.0;
+                    }
+                    break;
+                }
+                let src_pos = frame as f64 * ratio;
+                let i0 = src_pos.floor() as u64;
+                let frac = (src_pos - i0 as f64) as f32;
+                let i1 = (i0 + 1).min(src_frames.saturating_sub(1));
+                let base0 = i0 as usize * src_channels;
+                let base1 = i1 as usize * src_channels;
+                let effective = volume * fade;
+                for c in 0..out_ch {
+                    let sc = c % src_channels;
+                    let s0 = *source.get(base0 + sc).unwrap_or(&0.0);
+                    let s1 = *source.get(base1 + sc).unwrap_or(&s0);
+                    output[i * out_ch + c] = s0 + (s1 - s0) * frac;
+                }
+                fx.frame(&mut output[i * out_ch..(i + 1) * out_ch], effective);
+                frame += 1;
+            }
+            pos.store(frame, Ordering::Relaxed);
+            gain_state.store(fade.to_bits(), Ordering::Relaxed);
+        })?;
         Ok(Self {
             inner: PlayerInner::Full(FullInner {
-                _stream: stream,
-                _device: device,
+                stream,
                 out_rate,
                 src_frames,
                 src_rate,
@@ -334,28 +406,32 @@ impl Player {
         id: Option<&str>,
         eq: Arc<EqShared>,
     ) -> Result<Self, String> {
-        Self::play_decoder(StreamDecoder::audio(data)?, duration_ms, id, eq, 1.)
+        Self::play_decoder(
+            StreamDecoder::audio(data)?,
+            duration_ms,
+            id,
+            eq,
+            1.,
+            "Rustify",
+        )
     }
 
+    /// `title` is what mixers call the stream.
     pub fn play_decoder(
         reader: StreamDecoder,
         duration_ms: u64,
         id: Option<&str>,
         eq: Arc<EqShared>,
         initial_volume: f32,
+        title: &str,
     ) -> Result<Self, String> {
         let duration_ms = if duration_ms == 0 {
             reader.duration_ms
         } else {
             duration_ms
         };
-        let device = output(id)?;
-        let supported = device
-            .default_output_config()
-            .map_err(|e| format!("default output config: {e}"))?;
-        let config: cpal::StreamConfig = supported.config();
-        let out_rate = config.sample_rate;
-        let out_channels = config.channels;
+        let output = Output::find(id)?;
+        let (out_rate, out_channels) = output.format(reader.rate);
         let shared = Arc::new(StreamShared {
             queue: Mutex::new(StreamQueue {
                 samples: VecDeque::with_capacity(
@@ -376,74 +452,65 @@ impl Player {
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let eq_rt = shared.eq.clone();
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_ch);
-        let stream = device
-            .build_output_stream(
-                config,
-                move |output: &mut [f32], _| {
-                    fx.begin_buffer();
-                    let frames = output.len() / out_ch;
-                    let playing_now = sh.playing.load(Ordering::Relaxed);
-                    let mut fade = f32::from_bits(sh.gain.load(Ordering::Relaxed));
-                    if !playing_now && fade <= 0.0001 {
-                        sh.gain.store(0f32.to_bits(), Ordering::Relaxed);
-                        for x in output.iter_mut() {
-                            *x = 0.0;
-                        }
-                        return;
-                    }
-                    let target = if playing_now { 1.0 } else { 0.0 };
-                    let volume = f32::from_bits(sh.volume.load(Ordering::Relaxed));
-                    let wanted = if playing_now {
-                        frames
-                    } else {
-                        frames.min((fade / fade_step).ceil() as usize)
-                    };
-                    let Ok(mut q) = sh.queue.lock() else {
-                        output.fill(0.);
-                        return;
-                    };
-                    let before = q.samples.len();
-                    let count = before.min(wanted * out_ch);
-                    let (a, b) = q.samples.as_slices();
-                    let first = a.len().min(count);
-                    output[..first].copy_from_slice(&a[..first]);
-                    output[first..count].copy_from_slice(&b[..count - first]);
-                    q.samples.drain(..count);
-                    sh.position_out
-                        .fetch_add((count / out_ch) as u64, Ordering::Relaxed);
-                    if q.eof && q.samples.is_empty() && playing_now {
-                        sh.finished.store(true, Ordering::Relaxed);
-                    }
-                    let low = (out_rate as usize / 8) * out_ch;
-                    if before > low && q.samples.len() <= low {
-                        sh.wake.notify_one();
-                    }
-                    drop(q);
-                    output[count..].fill(0.);
-                    for frame in output[..count].chunks_exact_mut(out_ch) {
-                        fade = if playing_now {
-                            (fade + fade_step).min(target)
-                        } else {
-                            (fade - fade_step).max(target)
-                        };
-                        fx.frame(frame, volume * fade);
-                    }
-                    if !playing_now && count < wanted * out_ch {
-                        fade = 0.;
-                    }
-                    sh.gain.store(fade.to_bits(), Ordering::Relaxed);
-                },
-                |err| eprintln!("audio stream error: {err}"),
-                None,
-            )
-            .map_err(|e| format!("build output stream: {e}"))?;
-        stream.play().map_err(|e| format!("play stream: {e}"))?;
+        let stream = output.play(out_rate, title, move |output: &mut [f32]| {
+            fx.begin_buffer();
+            let frames = output.len() / out_ch;
+            let playing_now = sh.playing.load(Ordering::Relaxed);
+            let mut fade = f32::from_bits(sh.gain.load(Ordering::Relaxed));
+            if !playing_now && fade <= 0.0001 {
+                sh.gain.store(0f32.to_bits(), Ordering::Relaxed);
+                for x in output.iter_mut() {
+                    *x = 0.0;
+                }
+                return;
+            }
+            let target = if playing_now { 1.0 } else { 0.0 };
+            let volume = f32::from_bits(sh.volume.load(Ordering::Relaxed));
+            let wanted = if playing_now {
+                frames
+            } else {
+                frames.min((fade / fade_step).ceil() as usize)
+            };
+            let Ok(mut q) = sh.queue.lock() else {
+                output.fill(0.);
+                return;
+            };
+            let before = q.samples.len();
+            let count = before.min(wanted * out_ch);
+            let (a, b) = q.samples.as_slices();
+            let first = a.len().min(count);
+            output[..first].copy_from_slice(&a[..first]);
+            output[first..count].copy_from_slice(&b[..count - first]);
+            q.samples.drain(..count);
+            sh.position_out
+                .fetch_add((count / out_ch) as u64, Ordering::Relaxed);
+            if q.eof && q.samples.is_empty() && playing_now {
+                sh.finished.store(true, Ordering::Relaxed);
+            }
+            let low = (out_rate as usize / 8) * out_ch;
+            if before > low && q.samples.len() <= low {
+                sh.wake.notify_one();
+            }
+            drop(q);
+            output[count..].fill(0.);
+            for frame in output[..count].chunks_exact_mut(out_ch) {
+                fade = if playing_now {
+                    (fade + fade_step).min(target)
+                } else {
+                    (fade - fade_step).max(target)
+                };
+                fx.frame(frame, volume * fade);
+            }
+            if !playing_now && count < wanted * out_ch {
+                fade = 0.;
+            }
+            sh.gain.store(fade.to_bits(), Ordering::Relaxed);
+        })?;
         let producer_shared = shared.clone();
         thread::spawn(move || run_stream_producer(reader, producer_shared, out_rate, out_channels));
         Ok(Self {
             inner: PlayerInner::Stream(StreamInner {
-                _stream: stream,
-                _device: device,
+                stream,
                 shared,
                 out_rate,
                 duration_ms,
@@ -498,6 +565,19 @@ impl Player {
         match &self.inner {
             PlayerInner::Full(f) => f.finished.load(Ordering::Relaxed),
             PlayerInner::Stream(s) => s.shared.finished.load(Ordering::Relaxed),
+        }
+    }
+
+    /// The sound server went away, as when PipeWire restarts. Only a new player will be heard.
+    pub fn is_lost(&self) -> bool {
+        let stream = match &self.inner {
+            PlayerInner::Full(f) => &f.stream,
+            PlayerInner::Stream(s) => &s.stream,
+        };
+        match stream {
+            #[cfg(target_os = "linux")]
+            Stream::Server(stream) => stream.is_lost(),
+            Stream::Device { .. } => false,
         }
     }
 

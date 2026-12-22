@@ -9,3 +9,7 @@ lewton = "0.10"
 cpal = "0.18"
 claxon = "0.4"
 symphonia = { version = "0.5.4", default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+futures = "0.3"
+pulseaudio = "0.3"
