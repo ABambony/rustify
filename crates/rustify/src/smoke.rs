@@ -617,7 +617,7 @@ async fn live_search_scroll() {
     };
     let offset = |app: &Demo| {
         let key = (route.clone(), app.0.v.search_filter);
-        app.0.v.search_scroll.get(&key).copied().unwrap_or(0.)
+        app.0.v.search_scroll.get(&key).map_or(0., |p| p.y)
     };
     host.step(&mut app, 0.02, &[E::Focus(true), E::PointerMoved(vec2(800., 600.))]);
     let start = Instant::now();
@@ -652,6 +652,16 @@ async fn live_search_scroll() {
     assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len(), "duplicates");
     assert!(y > 2000., "{y}");
 
+    // Folding the sidebar fits more cards in a row. The same ones stay in view.
+    let item = |app: &Demo| app.0.v.search_scroll[&(route.clone(), 3)].item;
+    let first = item(&app);
+    app.0.extra.compact = true;
+    host.settle(&mut app, 1.);
+    save(&host, "search-folded.png");
+    assert!(offset(&app) < y - 500. && item(&app) == first);
+    app.0.extra.compact = false;
+    host.settle(&mut app, 1.);
+    assert!((offset(&app) - y).abs() < 1. && item(&app) == first);
     // Another filter starts at its own top, and this one stays where it was.
     app.0.v.search_filter = 2;
     host.settle(&mut app, 0.5);

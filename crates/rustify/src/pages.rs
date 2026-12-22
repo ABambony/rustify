@@ -1,7 +1,7 @@
 use super::*;
 use changes::Change;
 use menus::Menu;
-use rust_glass::widgets::scroll::{scroll_offset, scroll_position, set_scroll_offset};
+use rust_glass::widgets::scroll::{restore_scroll_offset, scroll_offset, scroll_position};
 const SEARCH_FILTERS: &[&str] = &[
     "All",
     "Tracks",
@@ -66,12 +66,14 @@ impl Desk {
                 ui.space(top - ui.spacing);
                 self.search_filters(ui);
                 top = 6.;
-                if p.is_some() && scroll_offset(ui, "page").y == 0. {
-                    if let Some(y) = self.v.search_scroll.get(&key) {
-                        set_scroll_offset(ui, "page", vec2(0., *y));
+                if let Some(place) = self.v.search_scroll.get_mut(&key).filter(|_| p.is_some()) {
+                    if place.resized(area.width()) || scroll_offset(ui, "page").y == 0. {
+                        restore_scroll_offset(ui, "page", vec2(0., place.y));
                     }
                 }
+                self.v.search_list = None;
             }
+            let view_top = ui.next_pos().y;
             ScrollArea::new()
                 .id("page")
                 .height(ui.available_height())
@@ -81,15 +83,22 @@ impl Desk {
                     ui.spacing = 10.;
                     self.page(ui, route, p)
                 });
+            position = scroll_position(ui, "page").y;
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
                 if y > 0.5 {
-                    self.v.search_scroll.insert(key.clone(), y);
+                    let list = self.v.search_list.map(|(k, top)| (k, top - view_top + position));
+                    let place = self.v.search_scroll.entry(key.clone()).or_default();
+                    place.scrolled(y);
+                    if place.laid_out(list, area.width()) {
+                        // Something above the list changed its height.
+                        restore_scroll_offset(ui, "page", vec2(0., place.y));
+                        ui.ctx.request_repaint();
+                    }
                 } else {
                     self.v.search_scroll.remove(&key);
                 }
             }
-            position = scroll_position(ui, "page").y;
         });
         position
     }
@@ -194,6 +203,7 @@ impl Desk {
                         }
                         if s.tracks.len() > 5 {
                             heading(ui, "All songs");
+                            self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
                             self.tracks(ui, "Search", "", &s.tracks, None, None);
                             self.search_more(ui, route, s, SearchGroup::Tracks)
                         }
@@ -209,6 +219,7 @@ impl Desk {
                         } else {
                             any = true;
                             heading(ui, "Tracks");
+                            self.v.search_list = Some((ListKind::Tracks, ui.next_pos().y));
                             self.tracks(ui, "Search", "", &s.tracks, None, None);
                             self.search_more(ui, route, s, SearchGroup::Tracks)
                         }
@@ -1632,6 +1643,7 @@ impl Desk {
         let stride = w + 59. + gap;
         let rows = cards.len().div_ceil(count);
         let area = row(ui, rows as f32 * stride - gap);
+        self.v.search_list = Some((ListKind::Cards, area.top()));
         // Covers cast a shadow past their row.
         let first = ((ui.clip.top() - 30. - area.top()) / stride).floor().max(0.) as usize;
         let last = ((ui.clip.bottom() + 30. - area.top()) / stride).ceil().max(0.) as usize;
@@ -1729,12 +1741,6 @@ impl Desk {
             self.card_menu(ui.ctx, c)
         }
     }
-}
-/// Number of cards in a row of this width, the gap and the width of a card.
-fn card_columns(width: f32) -> (usize, f32, f32) {
-    let count = (width / 166.).floor().clamp(3., 10.) as usize;
-    let gap = 18.;
-    (count, gap, (width + gap) / count as f32 - gap)
 }
 fn card_hover(ui: &mut Ui, r: &Response) -> f32 {
     let inside = ui
