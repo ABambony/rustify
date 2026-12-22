@@ -303,6 +303,72 @@ pub fn probe_duration_ms(path: &Path) -> Option<u64> {
     }
 }
 
+fn embedded_cover_path_allowed(path: &Path) -> bool {
+    use std::path::Component;
+    let Some(text) = path.to_str() else { return false };
+    if !path.is_absolute()
+        || text.len() > 32_768
+        || text.starts_with("//")
+        || text.starts_with("\\\\")
+        || text.contains(['\0', '\n', '\r'])
+        || path.components().any(|part| part == Component::ParentDir)
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        matches!(path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+            && !text.as_bytes().get(2..).is_some_and(|rest| rest.contains(&b':'))
+    }
+    #[cfg(not(windows))]
+    {
+        !text.contains(':')
+    }
+}
+
+fn is_plain_cover_entry(metadata: &std::fs::Metadata, file: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    if file { metadata.is_file() } else { metadata.is_dir() }
+}
+
+fn open_embedded_cover_file(path: &Path) -> Option<File> {
+    if !embedded_cover_path_allowed(path) {
+        return None;
+    }
+    // Walk root-to-leaf without following links before opening the optional
+    // artwork. This deliberately doesn't classify OS-mounted filesystems.
+    let ancestors: Vec<_> = path.ancestors().take_while(|p| p.has_root()).collect();
+    for entry in ancestors.into_iter().rev() {
+        let metadata = std::fs::symlink_metadata(entry).ok()?;
+        if !is_plain_cover_entry(&metadata, entry == path) {
+            return None;
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Avoid following a replaced leaf or blocking on a swapped-in FIFO.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = options.open(path).ok()?;
+    is_plain_cover_entry(&file.metadata().ok()?, true).then_some(file)
+}
+
 /// Read a bounded embedded JPEG/PNG cover from a user-selected local file.
 /// This probes metadata only: no audio decode, provider or network request.
 pub fn probe_embedded_cover(path: &Path) -> Option<Vec<u8>> {
@@ -314,7 +380,7 @@ pub fn probe_embedded_cover(path: &Path) -> Option<Vec<u8>> {
             .min_by_key(|v| v.usage != Some(StandardVisualKey::FrontCover))
             .map(|v| v.data.to_vec())
     }
-    let file = File::open(path).ok()?;
+    let file = open_embedded_cover_file(path)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     let ext = extension_of(path);
@@ -346,7 +412,10 @@ mod tests {
         let n=tag.len() as u32;
         let size=[(n>>21) as u8&127,(n>>14) as u8&127,(n>>7) as u8&127,n as u8&127];
         let bytes=[b"ID3\x03\0\0".as_slice(),&size,&tag,&wav()].concat();
-        let path=std::env::temp_dir().join(format!("rustify-cover-{}-{}.wav", std::process::id(),
+        let tmp = std::env::temp_dir();
+        #[cfg(unix)]
+        let tmp = tmp.canonicalize().unwrap();
+        let path=tmp.join(format!("rustify-cover-{}-{}.wav", std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::write(&path,&bytes).unwrap();
         let found=probe_embedded_cover(&path);
@@ -355,6 +424,59 @@ mod tests {
         let _=std::fs::remove_file(&path);
         assert_eq!(found.as_deref(),Some(b"synthetic-cover".as_slice()));
         assert!(missing.is_none());
+    }
+
+    #[test]
+    fn artwork_lexical_checks_reject_remote_and_device_paths_without_io() {
+        for text in [
+            "https://example.invalid/audio.wav",
+            "file:///tmp/audio.wav",
+            "//example.invalid/share/audio.wav",
+            r"\\example.invalid\share\audio.wav",
+            r"\\?\UNC\example.invalid\share\audio.wav",
+            r"\\.\PIPE\audio.wav",
+            "relative/audio.wav",
+        ] {
+            // Check this predicate directly: this test must never access any
+            // UNC path or network share, including if the predicate regresses.
+            assert!(!embedded_cover_path_allowed(Path::new(text)), "{text:?}");
+        }
+        #[cfg(windows)]
+        {
+            assert!(embedded_cover_path_allowed(Path::new(r"C:\music\audio.wav")));
+            assert!(!embedded_cover_path_allowed(Path::new(r"C:\music\audio.wav:stream")));
+        }
+        #[cfg(unix)]
+        assert!(embedded_cover_path_allowed(Path::new("/tmp/music/audio.wav")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn artwork_rejects_directories_and_symbolic_leaf_or_parent() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "rustify-cover-links-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        std::fs::create_dir(&tmp).unwrap();
+        let fixture = Fixture(tmp);
+        let real = fixture.0.join("real");
+        let regular = real.join("audio.wav");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(&regular, wav()).unwrap();
+        let leaf = fixture.0.join("leaf.wav");
+        let parent = fixture.0.join("parent");
+        symlink(&regular, &leaf).unwrap();
+        symlink(&real, &parent).unwrap();
+        assert!(open_embedded_cover_file(&regular).is_some());
+        assert!(open_embedded_cover_file(&leaf).is_none());
+        assert!(open_embedded_cover_file(&parent.join("audio.wav")).is_none());
+        assert!(open_embedded_cover_file(&real).is_none());
     }
 
     fn wav() -> Vec<u8> {

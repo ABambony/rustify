@@ -3086,6 +3086,7 @@ dependencies = [
  "claxon",
  "cpal",
  "lewton",
+ "libc",
  "symphonia",
 ]
 

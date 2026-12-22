@@ -9,3 +9,6 @@ lewton = "0.10"
 cpal = "0.18"
 claxon = "0.4"
 symphonia = { version = "0.5.4", default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
