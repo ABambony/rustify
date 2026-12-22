@@ -134,8 +134,8 @@ fn draw_text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color,
     let style = TextStyle::new(size).weight(weight);
     let s = s.lines().next().unwrap_or("");
     let mut l = ui.layout_text(s, &style);
-    if l.size.x > a.width() {
-        let id = Id::new(("fit", s, size.to_bits(), weight, a.width() as i32));
+    if l.size.x > a.width() + 0.05 {
+        let id = Id::new(("fit", s, size.to_bits(), weight, a.width().to_bits()));
         let short = ui
             .ctx
             .try_get::<std::rc::Rc<String>>(id)
