@@ -4,21 +4,105 @@
 use crate::ogg::DecodedAudio;
 use std::fs::File;
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions};
-use symphonia::core::errors::Error as SymError;
+use symphonia::core::errors::{decode_error, Error as SymError};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::{MediaSource, MediaSourceStream};
+use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes};
 use symphonia::core::meta::{Limit, MetadataOptions, MetadataRevision, StandardVisualKey};
-use symphonia::core::probe::Hint;
+use symphonia::core::probe::{Descriptor, Hint, Instantiate, Probe, QueryDescriptor};
+use symphonia::default::formats::IsoMp4Reader;
 
 fn extension_of(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+
+/// Symphonia panics on some damaged files. One of them must not stop a scan or the player.
+fn guarded<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|_| Err("damaged audio file".into()))
+}
+
+fn formats() -> &'static Probe {
+    static PROBE: OnceLock<Probe> = OnceLock::new();
+    PROBE.get_or_init(|| {
+        let mut probe = Probe::default();
+        // The first match wins, so this one replaces the default MP4 reader.
+        for format in IsoMp4Reader::query() {
+            probe.register(&Descriptor { inst: Instantiate::Format(open_mp4), ..*format });
+        }
+        symphonia::default::register_enabled_formats(&mut probe);
+        probe
+    })
+}
+
+/// Symphonia 0.5 believes an MP4 that claims billions of table entries. It reserves up to 64 GB for
+/// them, which ends the process, or counts through them for many seconds.
+fn open_mp4(
+    mut source: MediaSourceStream,
+    options: &FormatOptions,
+) -> symphonia::core::errors::Result<Box<dyn FormatReader>> {
+    // The probe stops at "ftyp", which comes after the size of the atom.
+    let (Some(start), Some(len)) = (source.pos().checked_sub(4), source.byte_len()) else {
+        return decode_error("mp4: no start");
+    };
+    if !mp4_tables_fit(&mut source, start..len, len, 0)? {
+        return decode_error("mp4: table is longer than the file");
+    }
+    source.seek(SeekFrom::Start(start))?;
+    source.read_exact(&mut [0; 4])?;
+    Ok(Box::new(IsoMp4Reader::try_new(source, options)?))
+}
+
+fn mp4_tables_fit(
+    source: &mut MediaSourceStream,
+    atoms: std::ops::Range<u64>,
+    len: u64,
+    depth: u8,
+) -> std::io::Result<bool> {
+    let mut at = atoms.start;
+    while at + 8 <= atoms.end {
+        source.seek(SeekFrom::Start(at))?;
+        let mut size = source.read_be_u32()? as u64;
+        let kind = source.read_quad_bytes()?;
+        let mut data = at + 8;
+        if size == 1 {
+            size = source.read_be_u64()?;
+            data += 8;
+        }
+        let end = if size == 0 { atoms.end } else { at.saturating_add(size) };
+        // Only the outer level may be cut off, as in an unfinished download.
+        if end < data || end > atoms.end && depth > 0 {
+            return Ok(false);
+        }
+        let entry = match &kind {
+            // The samples of a fragment take at least a byte each.
+            b"trun" => 1,
+            b"stco" | b"stsz" => 4,
+            b"stts" | b"co64" => 8,
+            b"stsc" => 12,
+            _ => 0,
+        };
+        if entry > 0 {
+            source.read_be_u32()?;
+            let same_size = &kind == b"stsz" && source.read_be_u32()? != 0;
+            if !same_size && source.read_be_u32()? as u64 * entry > len - data {
+                return Ok(false);
+            }
+        } else if depth < 5
+            && matches!(&kind, b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"moof" | b"traf")
+            && !mp4_tables_fit(source, data..end.min(len), len, depth + 1)?
+        {
+            return Ok(false);
+        }
+        at = end;
+    }
+    Ok(true)
 }
 
 pub fn decode_file(path: &Path) -> Result<DecodedAudio, String> {
@@ -114,6 +198,10 @@ impl StreamDecoder {
     }
 
     fn probe(mss: MediaSourceStream, ext: &str) -> Result<Self, String> {
+        guarded(|| Self::probe_format(mss, ext))
+    }
+
+    fn probe_format(mss: MediaSourceStream, ext: &str) -> Result<Self, String> {
         let mut hint = Hint::new();
         if !ext.is_empty() {
             hint.with_extension(ext);
@@ -122,7 +210,7 @@ impl StreamDecoder {
             enable_gapless: true,
             ..Default::default()
         };
-        let probed = symphonia::default::get_probe()
+        let probed = formats()
             .format(&hint, mss, &format_opts, &MetadataOptions::default())
             .map_err(|e| format!("probe: {e}"))?;
         let format = probed.format;
@@ -162,6 +250,10 @@ impl StreamDecoder {
     }
 
     pub(crate) fn seek(&mut self, frame: u64) -> Result<bool, String> {
+        guarded(|| self.seek_frame(frame))
+    }
+
+    fn seek_frame(&mut self, frame: u64) -> Result<bool, String> {
         // Let codecs with overlap (Vorbis, MP3) rebuild their history before
         // the requested frame. Discard the preroll, including the packet prefix.
         let start = frame.saturating_sub(self.rate as u64 / 10);
@@ -197,6 +289,10 @@ impl StreamDecoder {
     }
 
     pub(crate) fn advance(&mut self) -> Result<bool, String> {
+        guarded(|| self.next_packet())
+    }
+
+    fn next_packet(&mut self) -> Result<bool, String> {
         self.skip = 0;
         loop {
             let packet = match self.format.next_packet() {
@@ -261,6 +357,10 @@ impl StreamDecoder {
 
 /// Cheaply probes a local audio file for its duration in milliseconds.
 pub fn probe_duration_ms(path: &Path) -> Option<u64> {
+    guarded(|| Ok(read_duration_ms(path))).ok()?
+}
+
+fn read_duration_ms(path: &Path) -> Option<u64> {
     let file = File::open(path).ok()?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -268,7 +368,7 @@ pub fn probe_duration_ms(path: &Path) -> Option<u64> {
     if !ext.is_empty() {
         hint.with_extension(&ext);
     }
-    let probed = symphonia::default::get_probe()
+    let probed = formats()
         .format(
             &hint,
             mss,
@@ -378,6 +478,10 @@ pub fn read_lyric_sidecar(audio: &Path) -> Option<(bool, Vec<u8>)> {
 /// Read a bounded embedded JPEG/PNG cover from a user-selected local file.
 /// This probes metadata only: no audio decode, provider or network request.
 pub fn probe_embedded_cover(path: &Path) -> Option<Vec<u8>> {
+    guarded(|| Ok(read_embedded_cover(path))).ok()?
+}
+
+fn read_embedded_cover(path: &Path) -> Option<Vec<u8>> {
     const MAX: usize = 8 * 1024 * 1024;
     fn select(rev: &MetadataRevision) -> Option<Vec<u8>> {
         rev.visuals().iter()
@@ -395,7 +499,7 @@ pub fn probe_embedded_cover(path: &Path) -> Option<Vec<u8>> {
         limit_metadata_bytes: Limit::Maximum(MAX),
         limit_visual_bytes: Limit::Maximum(MAX),
     };
-    let mut probed = symphonia::default::get_probe()
+    let mut probed = formats()
         .format(&hint, mss, &FormatOptions::default(), &limits).ok()?;
     if let Some(cover) = probed.metadata.get().as_mut()
         .and_then(|m| m.skip_to_latest()).and_then(select) { return Some(cover); }
@@ -538,6 +642,44 @@ mod tests {
             }
         }
         assert!(peaks > 100, "{peaks} samples above full scale: the rest was cut off, which crackles at any volume");
+    }
+
+    fn atom(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        [&(data.len() as u32 + 8).to_be_bytes()[..], kind, data].concat()
+    }
+
+    #[test]
+    fn mp4_tables_must_fit_in_the_file() {
+        let fits = |kind: &[u8; 4], head: &[u32], entries: usize| {
+            let mut data: Vec<u8> = head.iter().flat_map(|n| n.to_be_bytes()).collect();
+            data.resize(data.len() + entries, 0);
+            let mut file = atom(kind, &data);
+            for outer in [b"stbl", b"minf", b"mdia", b"trak", b"moov"] {
+                file = atom(outer, &file);
+            }
+            let file = [atom(b"ftyp", b"M4A \0\0\0\0"), file].concat();
+            let len = file.len() as u64;
+            let mut source = MediaSourceStream::new(Box::new(Cursor::new(file)), Default::default());
+            mp4_tables_fit(&mut source, 0..len, len, 0).unwrap()
+        };
+        for (kind, entry) in [(b"stts", 8), (b"stsc", 12), (b"stco", 4), (b"co64", 8), (b"trun", 1)] {
+            assert!(fits(kind, &[0, 3], 3 * entry));
+            assert!(!fits(kind, &[0, u32::MAX], 3 * entry));
+        }
+        assert!(fits(b"stsz", &[0, 0, 3], 12));
+        assert!(!fits(b"stsz", &[0, 0, u32::MAX], 12));
+        assert!(fits(b"stsz", &[0, 512, u32::MAX], 0), "one size for all has no table");
+    }
+
+    #[test]
+    fn damaged_file_is_an_error() {
+        let mut bytes = wav();
+        bytes[24..28].fill(0); // sample rate
+        let path = std::env::temp_dir().join(format!("rustify-damaged-{}.wav", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(probe_duration_ms(&path), None);
+        assert!(decode_file(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
