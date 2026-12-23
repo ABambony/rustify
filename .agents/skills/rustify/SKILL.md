@@ -34,8 +34,8 @@ Runtime data lives in `%LOCALAPPDATA%\rustify` on Windows and
 
 - `rustify-player::Player` is the single audio engine; do not add another playback path or
   shell out to ffmpeg/ffprobe.
-- Keep user-facing strings in all five i18n catalogs (`crates/rustify/src/i18n/*_a.json`,
-  `*_b.json`: English is the key, plus Russian, Polish, German, Spanish). Use `tr("...")`
+- Keep user-facing strings in all six i18n catalogs (`crates/rustify/src/i18n/*_a.json`,
+  `*_b.json`: English is the key, plus Russian, Polish, German, Spanish, French). Use `tr("...")`
   with the exact English key.
 - UI uses `rust-glass` widgets and helpers in `crates/rustify/src/ui_kit.rs`; match the
   surrounding module style (`use super::*`) and avoid unrelated reformatting.

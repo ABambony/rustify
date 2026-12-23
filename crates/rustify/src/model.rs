@@ -946,7 +946,7 @@ pub fn format_added_at(iso: &str) -> String {
             ];
             return format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y);
         }
-        if lang == Language::Spanish {
+        if matches!(lang, Language::Spanish | Language::French) {
             return format!("{d:02}/{m:02}/{y}");
         }
         return format!("{d:02}.{m:02}.{y}");

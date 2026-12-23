@@ -147,7 +147,7 @@ fn day(stamp: &str, year: bool) -> String {
         return String::new();
     }
     if i18n::current() != Language::English {
-        return if i18n::current() == Language::Spanish {
+        return if matches!(i18n::current(), Language::Spanish | Language::French) {
             if year {
                 format!("{d:02}/{m:02}/{y}")
             } else {
