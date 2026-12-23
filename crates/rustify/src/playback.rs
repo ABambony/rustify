@@ -276,7 +276,7 @@ impl Desk {
         if mute {
             self.mute()
         }
-        if a.width() <= 81. {
+        if a.width() <= 60. {
             return;
         }
         let b = sub(a, 36., 1., a.width() - 36., 32.);
@@ -340,7 +340,7 @@ impl Desk {
     pub fn bar(&mut self, ui: &mut Ui, a: Rect) {
         let audio = self.audio.clone();
         let w = a.width();
-        let small = w < 930.;
+        let small = w < 1120.;
         let x = a.center().x - if small { 13. } else { 0. };
         let width = (w * 0.37).clamp(267., 600.);
         let edge = x - width * 0.5;
