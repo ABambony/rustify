@@ -143,6 +143,23 @@ impl Jobs {
         })
     }
     pub fn image(&self, url: String, avatar: bool) {
+        fn local_cover_bytes(url: &str) -> Option<Vec<u8>> {
+            use std::path::Component;
+            let raw = url.strip_prefix("rustify-cover:")?;
+            let path = PathBuf::from(raw);
+            let covers = rustify_core::user_data::data_dir().join("covers");
+            if !path.is_absolute()
+                || !path.starts_with(&covers)
+                || path.components().any(|c| c == Component::ParentDir)
+            {
+                return None;
+            }
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            if !meta.file_type().is_file() || meta.len() > 8 * 1024 * 1024 {
+                return None;
+            }
+            std::fs::read(&path).ok()
+        }
         let j = self.clone();
         tokio::spawn(async move {
             // The profile photo has its own slot, even while Home is fetching covers.
@@ -154,16 +171,21 @@ impl Jobs {
                 };
                 Some(slot)
             };
-            let data = tokio::time::timeout(
-                Duration::from_secs(14),
-                j.api
-                    .get_public_bytes(&url, &[("User-Agent", "Spotify/1.3.14.3042")]),
-            )
-            .await;
-            let gone = matches!(data, Ok(Err(SpotifyError::Status { status: 404, .. })));
-            let data = data.ok().and_then(Result::ok);
-            #[cfg(feature = "lab")]
-            let data = data.or_else(|| lab::fixture::image(&url));
+            let (data, gone) = if let Some(bytes) = local_cover_bytes(&url) {
+                (Some(bytes), false)
+            } else {
+                let data = tokio::time::timeout(
+                    Duration::from_secs(14),
+                    j.api
+                        .get_public_bytes(&url, &[("User-Agent", "Spotify/1.3.14.3042")]),
+                )
+                .await;
+                let gone = matches!(&data, Ok(Err(SpotifyError::Status { status: 404, .. })));
+                let data = data.ok().and_then(Result::ok);
+                #[cfg(feature = "lab")]
+                let data = data.or_else(|| lab::fixture::image(&url));
+                (data, gone)
+            };
             let img = tokio::task::spawn_blocking(move || {
                 let data = data?;
                 let img = image::load_from_memory(&data).ok()?;

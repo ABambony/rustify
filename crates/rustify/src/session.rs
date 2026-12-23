@@ -1374,6 +1374,92 @@ impl Desk {
         self.v.restore = None;
         self.player.play_track(t.clone())
     }
+    pub fn choose_playlist_cover(&mut self, ctx: &mut Context, uri: &str) {
+        if let Some(path) = native::pick_image() {
+            self.set_playlist_cover(ctx, uri, Some(&path));
+        }
+    }
+
+    pub fn set_playlist_cover(&mut self, ctx: &mut Context, uri: &str, source: Option<&str>) {
+        if !uri.starts_with("spotify:") {
+            return;
+        }
+        let covers = user_data::data_dir().join("covers");
+        let remove_old = |old: String, covers: &std::path::Path| {
+            use std::path::Component;
+            let path = PathBuf::from(old);
+            if path.starts_with(covers)
+                && path.components().all(|c| !matches!(c, Component::ParentDir))
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        };
+        if let Some(source) = source {
+            use std::hash::{Hash, Hasher};
+            use std::io::Cursor;
+            use std::time::{SystemTime, UNIX_EPOCH};
+            let bytes = match std::fs::read(source) {
+                Ok(bytes) if !bytes.is_empty() && bytes.len() <= 8 * 1024 * 1024 => bytes,
+                _ => {
+                    ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
+                    return;
+                }
+            };
+            let valid = image::ImageReader::new(Cursor::new(&bytes))
+                .with_guessed_format()
+                .ok()
+                .is_some_and(|mut reader| {
+                    let mut limits = image::Limits::default();
+                    limits.max_image_width = Some(4096);
+                    limits.max_image_height = Some(4096);
+                    limits.max_alloc = Some(64 * 1024 * 1024);
+                    reader.limits(limits);
+                    reader.decode().is_ok()
+                });
+            if !valid {
+                ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
+                return;
+            }
+            if std::fs::create_dir_all(&covers).is_err() {
+                ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
+                return;
+            }
+            if let Some(old) = self.extra.playlist_covers.remove(uri) {
+                remove_old(old, &covers);
+            }
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            uri.hash(&mut hasher);
+            let path = covers.join(format!("{:016x}-{stamp}.img", hasher.finish()));
+            if std::fs::write(&path, &bytes).is_err() {
+                ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
+                return;
+            }
+            self.extra
+                .playlist_covers
+                .insert(uri.to_owned(), path.to_string_lossy().into_owned());
+        } else if let Some(old) = self.extra.playlist_covers.remove(uri) {
+            remove_old(old, &covers);
+        }
+        let had_library = self.pages.contains_key(&Route::library());
+        self.v.found = Default::default();
+        self.pages.clear();
+        self.loading.clear();
+        self.errors.clear();
+        if had_library {
+            self.reload(Route::library());
+        }
+        let current = self.route.clone();
+        if current != Route::Settings {
+            self.ensure(&current);
+        }
+        self.save();
+        ctx.request_repaint();
+    }
+
     pub fn play_route(&mut self, ctx: &mut Context, r: Route) {
         if r.uri() == rustify_core::dj::URI {
             self.open_dj();
@@ -1643,6 +1729,10 @@ impl Desk {
                                     self.v.loading_out_from = out;
                                 }
                                 self.v.loading_since = None;
+                            }
+                            let mut p = p;
+                            if !self.extra.playlist_covers.is_empty() {
+                                apply_playlist_covers(Arc::make_mut(&mut p), &self.extra.playlist_covers);
                             }
                             let facets = if let Page::Home(h) = p.as_ref() {
                                 h.chips

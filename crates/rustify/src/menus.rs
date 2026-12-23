@@ -189,6 +189,8 @@ enum Do {
         blocked: bool,
     },
     Credits(Box<Track>),
+    Cover(String),
+    CoverReset(String),
 }
 use Menu::*;
 
@@ -564,6 +566,23 @@ impl Desk {
                         )
                         .danger(),
                     );
+                }
+                if u.starts_with("spotify:playlist:")
+                    || u == LIKED
+                    || matches!(item.map(|i| i.kind), Some(LibraryKind::LikedSongs))
+                {
+                    list.push(Entry::new(
+                        Icon::Photo,
+                        tr("Set custom cover"),
+                        Do::Cover(u.clone()),
+                    ));
+                    if self.extra.playlist_covers.contains_key(&u) {
+                        list.push(Entry::new(
+                            Icon::Trash,
+                            tr("Remove custom cover"),
+                            Do::CoverReset(u.clone()),
+                        ));
+                    }
                 }
                 list.push(Entry::new(Icon::Link, tr("Copy link"), Do::Copy(u)));
             }
@@ -1307,6 +1326,8 @@ impl Desk {
                     self.save();
                 }
                 Do::Credits(track) => self.open_credits(ctx, *track),
+                Do::Cover(u) => self.choose_playlist_cover(ctx, &u),
+                Do::CoverReset(u) => self.set_playlist_cover(ctx, &u, None),
             }
         } else if close {
             self.v.submenu = None;

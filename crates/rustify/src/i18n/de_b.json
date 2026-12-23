@@ -514,5 +514,8 @@
  "Local lyrics": "Lokaler Songtext",
  "Add a .lrc or .txt lyrics file beside the audio file.": "Lege eine .lrc- oder .txt-Datei neben die Audiodatei.",
  "Lyrics are only shown when already loaded in the main player.": "Songtexte werden nur angezeigt, wenn sie im Hauptplayer bereits geladen wurden.",
- "Load local lyrics": "Lokalen Songtext laden"
+ "Load local lyrics": "Lokalen Songtext laden",
+ "Set custom cover": "Eigenes Cover w?hlen",
+ "Remove custom cover": "Eigenes Cover entfernen",
+ "Couldn't use this image": "Dieses Bild konnte nicht verwendet werden"
 }

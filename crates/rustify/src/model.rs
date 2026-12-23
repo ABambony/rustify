@@ -133,6 +133,65 @@ impl Page {
     }
 }
 
+/// Local playlist cover art, keyed by the playlist URI. The image is copied
+/// into the app's data dir and loaded by the worker without network requests.
+pub fn playlist_cover_art(path: &str) -> ImageSet {
+    ImageSet {
+        sources: vec![ImageSource {
+            url: format!("rustify-cover:{path}"),
+            width: Some(640),
+            height: Some(640),
+        }],
+    }
+}
+
+pub fn apply_playlist_covers(page: &mut Page, covers: &HashMap<String, String>) {
+    let mut card = |c: &mut Card| {
+        if let Some(path) = covers.get(&c.uri) {
+            c.art = playlist_cover_art(path);
+        }
+    };
+    match page {
+        Page::List(l) => {
+            if let Some(path) = covers.get(&l.uri) {
+                l.art = playlist_cover_art(path);
+            }
+        }
+        Page::Library(l) => {
+            for item in &mut l.items {
+                if item.kind == LibraryKind::Playlist {
+                    if let Some(path) = covers.get(&item.uri) {
+                        item.art = playlist_cover_art(path);
+                    }
+                }
+            }
+        }
+        Page::Home(h) => {
+            for section in &mut h.sections {
+                for c in &mut section.cards {
+                    card(c);
+                }
+            }
+        }
+        Page::Search(s) => {
+            if let Some(TopResult::Card(c)) = s.top.as_mut() {
+                card(c);
+            }
+            for c in &mut s.playlists {
+                card(c);
+            }
+        }
+        Page::Recent(r) => {
+            for item in &mut r.items {
+                if let Some(path) = covers.get(&item.uri) {
+                    item.art = playlist_cover_art(path);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Pane {
     #[default]
@@ -428,6 +487,9 @@ pub struct Extras {
     pub eq_name: Option<String>,
     #[serde(default)]
     pub playlist_sort: HashMap<String, PlaylistSortSetting>,
+    /// Local cover images (playlist URI -> file path inside the data dir).
+    #[serde(default)]
+    pub playlist_covers: HashMap<String, String>,
 }
 fn normal_size() -> usize {
     1
