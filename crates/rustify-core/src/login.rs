@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 mod dpapi;
+#[cfg(target_os = "macos")]
+mod keychain;
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const DEVICE_AUTHORIZE_URL: &str = "https://accounts.spotify.com/oauth2/device/authorize";
@@ -70,7 +72,7 @@ pub fn session_path() -> PathBuf {
 }
 
 pub fn load_stored_session() -> Option<StoredSession> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     read_session(&session_path())
 }
@@ -79,12 +81,14 @@ fn read_session(path: &Path) -> Option<StoredSession> {
     let bytes = fs::read(path).ok()?;
     #[cfg(windows)]
     let (session, legacy) = dpapi::decode(bytes).ok()?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let (session, legacy) = keychain::decode(bytes).ok()?;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let session: StoredSession = serde_json::from_slice(&bytes).ok()?;
     if session.refresh_token.is_empty() {
         return None;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if legacy {
         write_session(path, &session).ok()?;
     }
@@ -104,7 +108,9 @@ fn write_session(path: &Path, session: &StoredSession) -> Result<(), SpotifyErro
     }
     #[cfg(windows)]
     let data = dpapi::encode(session)?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let data = keychain::encode(session)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let data = serde_json::to_vec_pretty(session)?;
     let tmp = path.with_extension("json.tmp");
     #[cfg(unix)]

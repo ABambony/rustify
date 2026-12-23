@@ -3110,6 +3110,7 @@ dependencies = [
  "ring",
  "rustify-audio",
  "rustify-proto",
+ "security-framework",
  "serde",
  "serde_json",
  "tempfile",
