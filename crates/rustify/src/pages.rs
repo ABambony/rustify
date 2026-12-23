@@ -760,82 +760,18 @@ impl Desk {
         let labels: Vec<_> = chips.iter().map(|c| c.1.as_str()).collect();
         let active = chips.iter().position(|c| c.0 == id).unwrap_or(0);
         if let Some(n) = self.choices(ui, "facets", &labels, active) {
-            let target_id = chips[n].0.clone();
-            let target = Route::Home(target_id);
-            if let Some(h) = h {
-                let wait_for_load = !self.pages.contains_key(&target);
-                self.v.home_prev = Some(h.clone());
-                self.v.home_dir = if n >= active { 1. } else { -1. };
-                self.v.home_fade_only = wait_for_load;
-                self.v.home_at = ui.ctx.time;
-                self.v.home_pending = true;
-            }
-            self.v.next_transition = Some(Transition::None);
+            let target = Route::Home(chips[n].0.clone());
+            self.v.next_transition = Some(Transition::SlideX(if n >= active { 1. } else { -1. }));
             self.go(target);
             return;
         }
         ui.space(16.);
         let Some(h) = h else { return self.pending(ui, route) };
         if h.sections.is_empty() {
-            self.v.home_prev = None;
             state(ui, Icon::Music, tr("Nothing in this category yet"), tr("Choose another one above"), None);
             return;
         }
-        if self.v.home_pending {
-            self.v.home_at = if self.v.home_fade_only {
-                self.v.loading_done.unwrap_or(ui.ctx.time)
-            } else {
-                ui.ctx.time
-            };
-            self.v.home_pending = false;
-        }
-        let w = ui.available_width();
-        let top = ui.next_pos().y;
-        let reduce = self.extra.reduce;
-        let switching = self.v.home_prev.is_some();
-        let fade_only = switching && self.v.home_fade_only;
-        let t = if switching && !reduce {
-            ((ui.ctx.time - self.v.home_at) / 0.24).clamp(0., 1.) as f32
-        } else {
-            1.
-        };
-        if t < 1. {
-            ui.ctx.request_repaint();
-        }
-        let dir = if self.v.home_dir == 0. { 1. } else { self.v.home_dir };
-        let eased = 1. - (1. - t).powi(3);
-        let new_alpha = if switching && !reduce {
-            if fade_only {
-                eased
-            } else {
-                0.84 + 0.16 * eased
-            }
-        } else {
-            1.
-        };
-        let new_off = if switching && !reduce && !fade_only {
-            dir * 12. * (1. - eased)
-        } else {
-            0.
-        };
-        let old_alpha = if switching && !reduce && t < 1. { 1. - t } else { 0. };
-        let entered = self.v.entered;
-        if switching {
-            self.v.entered = f64::NEG_INFINITY;
-        }
-        let mut old_h = 0.;
-        if old_alpha > 0.001 {
-            if let Some(prev) = self.v.home_prev.clone() {
-                old_h = self.home_layer(ui, &prev, vec2(-dir * 8. * eased, 0.), old_alpha, top, w, 0);
-            }
-        }
-        let new_h = self.home_layer(ui, h, vec2(new_off, 0.), new_alpha, top, w, 1);
-        self.v.entered = entered;
-        ui.allocate(vec2(w, new_h.max(old_h)));
-        if t >= 1. {
-            self.v.home_prev = None;
-            self.v.home_fade_only = false;
-        }
+        self.home_body(ui, h);
     }
     fn home_body(&mut self, ui: &mut Ui, h: &HomeData) {
         let Some(first) = h.sections.first() else {
@@ -851,38 +787,6 @@ impl Desk {
         for s in &h.sections[1..] {
             self.shelf_strip(ui, &s.title, &s.cards);
         }
-    }
-    fn home_layer(
-        &mut self,
-        ui: &mut Ui,
-        h: &HomeData,
-        off: Vec2,
-        alpha: f32,
-        top: f32,
-        w: f32,
-        tag: u8,
-    ) -> f32 {
-        let (layer, id, clip, mask, opacity, surface) =
-            (ui.layer, ui.id, ui.clip, ui.mask, ui.opacity, ui.surface);
-        let mut dui = Ui::new(
-            ui.ctx,
-            layer,
-            id.with(("home-layer", tag)),
-            rect(ui.max_rect.min.x + off.x, top + off.y, w, 6000.),
-        );
-        dui.clip = clip;
-        dui.mask = mask;
-        dui.opacity = opacity * alpha;
-        dui.surface = surface;
-        dui.spacing = 0.;
-        dui.enabled = tag == 1;
-        let entered = self.v.entered;
-        if tag == 0 {
-            self.v.entered = f64::NEG_INFINITY;
-        }
-        self.home_body(&mut dui, h);
-        self.v.entered = entered;
-        dui.used().height()
     }
     /// A line of choices, one of them taken. Returns another one when it is pressed.
     fn choices(&mut self, ui: &mut Ui, key: &'static str, labels: &[&str], on: usize) -> Option<usize> {

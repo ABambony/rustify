@@ -164,9 +164,6 @@ impl Rustify {
                 d.v.prev_page = None;
                 d.v.loading_done = None;
                 d.v.loading_since = None;
-                d.v.home_prev = None;
-                d.v.home_pending = false;
-                d.v.home_fade_only = false;
             } else {
                 self.login_since = None;
             }
