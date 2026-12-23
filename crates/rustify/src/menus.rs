@@ -194,6 +194,12 @@ enum Do {
     Download(String),
     DownloadCancel(String),
     DownloadRemove(String),
+    Export {
+        tracks: Vec<Track>,
+        source: String,
+        pick: bool,
+    },
+    SelectTracks(String),
 }
 use Menu::*;
 
@@ -292,6 +298,26 @@ impl Desk {
                         Icon::Queue,
                         tr("Add to queue"),
                         Do::Queue(false),
+                    ));
+                }
+                if !local && offline::can_download(&track) {
+                    list.push(Entry::new(
+                        Icon::Download,
+                        tr("Download"),
+                        Do::Export {
+                            tracks: vec![track.clone()],
+                            source: String::new(),
+                            pick: false,
+                        },
+                    ));
+                    list.push(Entry::new(
+                        Icon::Folder,
+                        tr("Download to…"),
+                        Do::Export {
+                            tracks: vec![track.clone()],
+                            source: String::new(),
+                            pick: true,
+                        },
                     ));
                 }
                 let sleep =
@@ -608,6 +634,35 @@ impl Desk {
                             tr("Download for offline listening"),
                             Do::Download(u.clone()),
                         ));
+                    }
+                }
+                if matches!(m, Details(..)) {
+                    if let Some(tracks) = self.export_tracks_for(&u) {
+                        list.push(Entry::new(
+                            Icon::Download,
+                            tr("Download all tracks"),
+                            Do::Export {
+                                tracks: tracks.clone(),
+                                source: u.clone(),
+                                pick: false,
+                            },
+                        ));
+                        list.push(Entry::new(
+                            Icon::Folder,
+                            tr("Download all to…"),
+                            Do::Export {
+                                tracks: tracks.clone(),
+                                source: u.clone(),
+                                pick: true,
+                            },
+                        ));
+                        if tracks.len() > 1 {
+                            list.push(Entry::new(
+                                Icon::CheckCircle,
+                                tr("Select tracks"),
+                                Do::SelectTracks(u.clone()),
+                            ));
+                        }
                     }
                 }
                 list.push(Entry::new(Icon::Link, tr("Copy link"), Do::Copy(u)));
@@ -1357,6 +1412,27 @@ impl Desk {
                 Do::Download(u) => self.start_download(ctx, &u),
                 Do::DownloadCancel(u) => self.cancel_download(ctx, &u),
                 Do::DownloadRemove(u) => self.remove_download(ctx, &u),
+                Do::Export {
+                    tracks,
+                    source,
+                    pick,
+                } => {
+                    if pick {
+                        self.pick_download_folder(
+                            ctx,
+                            Some(offline::ExportPick { tracks, source }),
+                        );
+                    } else {
+                        self.start_export(ctx, tracks, source, None);
+                    }
+                }
+                Do::SelectTracks(uri) => {
+                    self.v.selecting = true;
+                    self.v.selection_uri = canonical_uri(&uri);
+                    self.v.selected_tracks.clear();
+                    self.v.selection_anchor = None;
+                    ctx.request_repaint();
+                }
             }
         } else if close {
             self.v.submenu = None;

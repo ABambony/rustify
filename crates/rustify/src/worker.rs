@@ -10,6 +10,19 @@ pub enum DownloadOutcome {
     Failed(String),
 }
 
+#[derive(Clone, Debug)]
+pub struct ExportSummary {
+    pub saved: usize,
+    pub failed: usize,
+    pub last: String,
+}
+
+pub enum ExportOutcome {
+    Done(ExportSummary),
+    Cancelled,
+    Failed(String),
+}
+
 pub enum Event {
     Outputs(Vec<(String, String)>),
     Account(String, String),
@@ -34,6 +47,9 @@ pub enum Event {
     ConnectTracks(Vec<String>, Vec<Track>),
     DownloadProgress(String, String, usize, usize),
     DownloadDone(String, DownloadOutcome),
+    ExportProgress(u64, String, usize, usize),
+    ExportDone(u64, ExportOutcome),
+    PickedDownloadFolder(Option<String>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -303,6 +319,23 @@ impl Jobs {
     pub fn pick_folder(&self) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Picked(native::pick_folder())));
+    }
+    pub fn pick_download_folder(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::PickedDownloadFolder(native::pick_folder())));
+    }
+    pub fn export_tracks(
+        &self,
+        id: u64,
+        tracks: Vec<Track>,
+        folder: String,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let result = export_tracks_job(&j, id, tracks, &folder, &cancel).await;
+            j.send(Event::ExportDone(id, result));
+        });
     }
     pub fn cache(&self, clear: bool) {
         let j = self.clone();
@@ -588,6 +621,114 @@ async fn download_playlist_job(
         return DownloadOutcome::Cancelled;
     }
     DownloadOutcome::Done(Box::new(playlist))
+}
+
+async fn export_tracks_job(
+    j: &Jobs,
+    id: u64,
+    tracks: Vec<Track>,
+    folder: &str,
+    cancel: &AtomicBool,
+) -> ExportOutcome {
+    let dir = PathBuf::from(folder);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return ExportOutcome::Failed(tf(
+            "Couldn't create the download folder: {error}",
+            &[("error", &e.to_string())],
+        ));
+    }
+    let sp = SpClient::new(j.api.clone());
+    let cache = AudioCache::default_dir();
+    let total = tracks.len();
+    let mut saved = 0usize;
+    let mut failed = 0usize;
+    let mut last_error = None;
+    let mut last_saved = String::new();
+    let first = tracks.first().map_or_else(String::new, |t| t.title.clone());
+    j.send(Event::ExportProgress(id, first, 0, total));
+    for (idx, track) in tracks.into_iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return ExportOutcome::Cancelled;
+        }
+        let title = track.title.clone();
+        if idx > 0 {
+            j.send(Event::ExportProgress(id, title.clone(), idx, total));
+        }
+        match wait_or_cancel(export_track(&sp, &cache, &track, &dir), cancel).await {
+            None => return ExportOutcome::Cancelled,
+            Some(Ok(_)) => {
+                saved += 1;
+                last_saved = title.clone();
+            }
+            Some(Err(e)) => {
+                failed += 1;
+                if last_error.is_none() {
+                    last_error = Some(export_error(&e));
+                }
+            }
+        }
+        j.send(Event::ExportProgress(id, title, idx + 1, total));
+    }
+    if saved == 0 && failed > 0 {
+        ExportOutcome::Failed(last_error.unwrap_or_else(|| {
+            tr("Couldn't download this track. Check your connection and try again.").into()
+        }))
+    } else {
+        ExportOutcome::Done(ExportSummary {
+            saved,
+            failed,
+            last: last_saved,
+        })
+    }
+}
+
+async fn export_track(
+    sp: &SpClient,
+    cache: &AudioCache,
+    track: &Track,
+    dir: &std::path::Path,
+) -> Result<PathBuf, SpotifyError> {
+    if !track.playable
+        || track.uri.is_empty()
+        || !track.uri.starts_with("spotify:")
+        || rustify_core::local_files::is_local_uri(&track.uri)
+    {
+        return Err(SpotifyError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "track is not downloadable",
+        )));
+    }
+    let resolved = sp
+        .resolved_track_uri(&track.uri)
+        .await
+        .unwrap_or_else(|| track.uri.clone());
+    let cached = cache
+        .get(&track.uri)
+        .or_else(|| (resolved != track.uri).then(|| cache.get(&resolved)).flatten());
+    let (format, data) = match cached {
+        Some(v) => v,
+        None => sp.fetch_decrypted_ogg(&resolved).await?,
+    };
+    let path = rustify_core::downloads::export_file_path(dir, track, format);
+    let ext = rustify_core::downloads::audio_extension(format);
+    let tmp = path.with_extension(format!("{ext}.part"));
+    std::fs::write(&tmp, &data)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(path)
+}
+
+fn export_error(e: &SpotifyError) -> String {
+    let s = e.to_string();
+    if s.contains("http status 429") || s.contains("rate-limited") {
+        tr("Spotify rate limit reached. Wait a minute and try again.").into()
+    } else if s.contains("http status 403") {
+        tr("Some tracks can't be downloaded on your account.").into()
+    } else {
+        tr("Couldn't download this track. Check your connection and try again.").into()
+    }
 }
 
 async fn download_track(

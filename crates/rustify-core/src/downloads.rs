@@ -99,6 +99,68 @@ impl OfflinePlaylist {
     }
 }
 
+/// File extension of decrypted Spotify audio for an export.
+pub fn audio_extension(format: u32) -> &'static str {
+    match format {
+        16 | 22 => "flac",
+        _ => "ogg",
+    }
+}
+
+/// Filesystem-safe base name for a downloaded track: `Artist - Title`.
+pub fn export_file_base(track: &Track) -> String {
+    let title = track.title.trim();
+    let title = if title.is_empty() { "Track" } else { title };
+    let artists = track.artist_names.trim();
+    let raw = if artists.is_empty() {
+        title.to_string()
+    } else {
+        format!("{artists} - {title}")
+    };
+    let mut clean = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let ch = if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            '_'
+        } else {
+            ch
+        };
+        clean.push(ch);
+    }
+    let clean = clean.trim().trim_end_matches(['.', ' ']).trim();
+    let clean: String = clean.chars().take(120).collect();
+    let clean = clean.trim_end_matches(['.', ' ']).trim();
+    let clean = if clean.is_empty() { "Track" } else { clean };
+    let stem = clean.split('.').next().unwrap_or(clean).to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        format!("_{clean}")
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Path for an exported track in `dir`, numbering duplicates instead of overwriting.
+pub fn export_file_path(dir: &Path, track: &Track, format: u32) -> PathBuf {
+    let base = export_file_base(track);
+    let ext = audio_extension(format);
+    let mut number = 1u32;
+    loop {
+        let name = if number == 1 {
+            format!("{base}.{ext}")
+        } else {
+            format!("{base} ({number}).{ext}")
+        };
+        let path = dir.join(name);
+        if !path.exists() {
+            return path;
+        }
+        number += 1;
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OfflineManifest {
@@ -390,6 +452,28 @@ mod tests {
         assert!(manifest.prune_missing(&cache));
         assert!(manifest.get("spotify:playlist:good").is_some());
         assert!(manifest.get("spotify:playlist:bad").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_names_are_safe_and_never_overwrite() {
+        let dir = temp("export");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut t = track("a", "A/B:C?");
+        t.artist_names = "AC/DC".into();
+        assert_eq!(export_file_base(&t), "AC_DC - A_B_C_");
+        assert_eq!(audio_extension(16), "flac");
+        assert_eq!(audio_extension(22), "flac");
+        assert_eq!(audio_extension(2), "ogg");
+        let first = export_file_path(&dir, &t, 2);
+        assert_eq!(first.file_name().unwrap(), "AC_DC - A_B_C_.ogg");
+        std::fs::write(&first, b"x").unwrap();
+        let second = export_file_path(&dir, &t, 2);
+        assert_eq!(second.file_name().unwrap(), "AC_DC - A_B_C_ (2).ogg");
+        assert!(!second.exists());
+        t.title = "CON".into();
+        t.artist_names.clear();
+        assert_eq!(export_file_base(&t), "_CON");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

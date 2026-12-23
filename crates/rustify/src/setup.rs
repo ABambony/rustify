@@ -11,7 +11,7 @@ use updater::{update_primary, update_secondary, CURRENT_VERSION};
 
 mod drives;
 mod install;
-pub(crate) use install::same_target;
+pub(crate) use install::{downloads_dir, same_target};
 
 static INSTALLED: OnceLock<bool> = OnceLock::new();
 

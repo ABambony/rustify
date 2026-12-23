@@ -672,5 +672,22 @@
  "If you turn Mix off now, you'll lose your changes.": "Jeśli wyłączysz miks, utracisz niezapisane zmiany.",
  "If you go back now, you'll lose your changes.": "Jeśli teraz wrócisz, utracisz niezapisane zmiany.",
  "Keep editing": "Edytuj dalej",
- "Discard": "Odrzuć"
+ "Discard": "Odrzuć",
+ "Download folder": "Folder pobierania",
+ "Change…": "Zmień…",
+ "Download to…": "Pobierz do…",
+ "Download all tracks": "Pobierz wszystkie utwory",
+ "Download all to…": "Pobierz wszystko do…",
+ "Select tracks": "Wybierz utwory",
+ "{count} selected": "Wybrano: {count}",
+ "{count} tracks": "{count} utworów",
+ "Added to download queue": "Dodano do kolejki pobierania",
+ "No playable tracks to download.": "Brak utworów do pobrania.",
+ "Downloaded {count} tracks": "Pobrano utwory: {count}",
+ "Downloaded {saved} of {total} tracks": "Pobrano {saved} z {total} utworów",
+ "Couldn't download this track. Check your connection and try again.": "Nie udało się pobrać tego utworu. Sprawdź połączenie i spróbuj ponownie.",
+ "Couldn't create the download folder: {error}": "Nie udało się utworzyć folderu pobierania: {error}",
+ "Cancel": "Anuluj",
+ "Downloads": "Pobrane",
+ "Some tracks can't be downloaded on your account.": "Niektórych utworów nie można pobrać na Twoim koncie."
 }
