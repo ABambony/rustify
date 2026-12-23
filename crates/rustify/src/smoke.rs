@@ -344,7 +344,7 @@ fn memory_playback() {
                 self.0.insert(
                     ctx,
                     self.1.to_string(),
-                    Some((
+                    Ok((
                         600,
                         600,
                         vec![160; 600 * 600 * 4],

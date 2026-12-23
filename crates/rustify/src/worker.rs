@@ -8,7 +8,8 @@ pub enum Event {
     Account(String, String),
     Saved(String, u64, bool),
     Page(Route, u64, Result<Arc<Page>, &'static str>),
-    Art(String, Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>),
+    /// `Err(true)` if the server does not have the picture.
+    Art(String, Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>),
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
@@ -143,9 +144,9 @@ impl Jobs {
                 j.api
                     .get_public_bytes(&url, &[("User-Agent", "Spotify/1.3.14.3042")]),
             )
-            .await
-            .ok()
-            .and_then(Result::ok);
+            .await;
+            let gone = matches!(data, Ok(Err(SpotifyError::Status { status: 404, .. })));
+            let data = data.ok().and_then(Result::ok);
             #[cfg(feature = "lab")]
             let data = data.or_else(|| lab::fixture::image(&url));
             let img = tokio::task::spawn_blocking(move || {
@@ -161,17 +162,16 @@ impl Jobs {
                         *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
                     }
                 }
-                let (w, h, rgba) = if img.width().max(img.height()) > 600 {
-                    let thumb = img.thumbnail(600, 600);
-                    drop(img);
-                    (thumb.width(), thumb.height(), thumb.into_rgba8().into_raw())
+                // The big player at a scale of 2. Larger originals only cost memory.
+                let img = if img.width().max(img.height()) > 1280 {
+                    img.resize(1280, 1280, image::imageops::FilterType::Lanczos3)
                 } else {
-                    (img.width(), img.height(), img.into_rgba8().into_raw())
+                    img
                 };
                 Some((
-                    w,
-                    h,
-                    rgba,
+                    img.width(),
+                    img.height(),
+                    img.into_rgba8().into_raw(),
                     u32::from_be_bytes([0, avg[0], avg[1], avg[2]]),
                     backdrop,
                 ))
@@ -179,7 +179,7 @@ impl Jobs {
             .await
             .ok()
             .flatten();
-            j.send(Event::Art(url, img));
+            j.send(Event::Art(url, img.ok_or(gone)));
         });
     }
     pub fn outputs(&self) {

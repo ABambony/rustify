@@ -203,6 +203,24 @@ impl FpsLimit {
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ArtworkQuality {
+    Low,
+    #[default]
+    Default,
+    Highest,
+}
+impl ArtworkQuality {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Default, Self::Highest];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Default => "Default",
+            Self::Highest => "Highest",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloseBehavior {
     #[default]
     MinimizeToTray,
@@ -266,6 +284,8 @@ pub struct Extras {
     pub plain: bool,
     pub output: Option<String>,
     pub audio_quality: AudioQuality,
+    /// Change it with [`Desk::set_artwork`].
+    pub artwork: ArtworkQuality,
     pub no_keys: bool,
     pub no_connect: bool,
     pub skip_dj_speech: bool,
@@ -642,6 +662,7 @@ mod tests {
         assert_eq!(extras.fps_limit, FpsLimit::Adaptive);
         assert_eq!(extras.close_behavior, CloseBehavior::MinimizeToTray);
         assert_eq!(extras.audio_quality, AudioQuality::Auto);
+        assert_eq!(extras.artwork, ArtworkQuality::Default);
         assert_eq!(
             FpsLimit::Fps60.interval(),
             Some(std::time::Duration::from_micros(16_666))

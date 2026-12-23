@@ -34,6 +34,26 @@ impl ImageSet {
         best.or_else(|| self.sources.iter().max_by_key(|s| w(s)))
             .map(|s| s.url.clone())
     }
+
+    /// The largest file Spotify has of this picture, which responses do not list. Only for
+    /// addresses whose sizes are known. The file can still be missing.
+    pub fn best_url(&self) -> Option<String> {
+        let url = self.pick(u32::MAX)?;
+        let (host, id) = url.strip_prefix("https://")?.split_once("/image/")?;
+        let known = ["i.scdn.co", "image-cdn-ak.spotifycdn.com", "image-cdn-fa.spotifycdn.com"].contains(&host);
+        if !known || id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        // 16 digits for kind and size, then 24 that name the picture.
+        let size = match &id[..12] {
+            "ab67616d0000" => "82c1", // album, up to 2000
+            "ab6761610000" => "e5eb", // artist, 640
+            "ab67706c0000" => "bebb", // playlist of a listener, 640
+            "ab67706f0000" => "0004", // playlist by Spotify, 1280
+            _ => return None,
+        };
+        Some(format!("https://{host}/image/{}{size}{}", &id[..12], &id[16..]))
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -3155,6 +3175,32 @@ pub async fn load_autoplay(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn best_url_only_rewrites_known_addresses() {
+        let best = |url: &str| ImageSet { sources: vec![ImageSource { url: url.into(), width: None, height: None }] }.best_url();
+        let hash = "2c5b24ecfa39523a75c993c4";
+        for (listed, wanted) in [
+            ("i.scdn.co/image/ab67616d0000b273", "i.scdn.co/image/ab67616d000082c1"),
+            ("i.scdn.co/image/ab6761610000f178", "i.scdn.co/image/ab6761610000e5eb"),
+            ("image-cdn-ak.spotifycdn.com/image/ab67706c0000da84", "image-cdn-ak.spotifycdn.com/image/ab67706c0000bebb"),
+            ("image-cdn-fa.spotifycdn.com/image/ab67706f00000002", "image-cdn-fa.spotifycdn.com/image/ab67706f00000004"),
+        ] {
+            assert_eq!(best(&format!("https://{listed}{hash}")), Some(format!("https://{wanted}{hash}")));
+        }
+        for url in [
+            format!("https://example.com/image/ab67616d0000b273{hash}"),
+            format!("http://i.scdn.co/image/ab67616d0000b273{hash}"),
+            format!("https://i.scdn.co/image/ab6765630000ba8a{hash}"),
+            format!("https://i.scdn.co/image/ab67616d0000b273{hash}00"),
+            format!("https://mosaic.scdn.co/640/ab67616d0000b273{hash}"),
+            "https://i.scdn.co/image/ääääääääääääääääääää".into(),
+            hash.into(),
+        ] {
+            assert_eq!(best(&url), None, "{url}");
+        }
+        assert_eq!(ImageSet::default().best_url(), None);
+    }
 
     #[test]
     fn parses_home_sections_and_cards() {

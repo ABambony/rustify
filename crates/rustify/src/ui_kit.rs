@@ -1,5 +1,5 @@
 use super::*;
-use std::hash::Hash;
+use std::{borrow::Cow, hash::Hash};
 pub const WHITE: Color = Color::hex(0xfaf9ff);
 pub const MUTED: Color = Color::hex(0xb9b7cb);
 pub const FAINT: Color = Color::hex(0x9896af);
@@ -828,9 +828,12 @@ struct ImageEntry {
     aspect: f32,
     blur: ImageId,
     light: f32,
+    /// Loaded for another artwork quality, and not asked for since.
+    old: bool,
 }
-// Base RGBA surfaces, before GPU mipmaps. Keep visible covers through transitions.
-const ART_BUDGET: usize = 48 * 1024 * 1024;
+// Base RGBA surfaces, before GPU mipmaps, which add a third. Holds about 80 covers of 640 px: at a
+// scale of 2 that is a page of cards next to the library as a grid, and some to scroll back to.
+const ART_BUDGET: usize = 128 * 1024 * 1024;
 const MAX_PENDING_ART: usize = 24;
 
 #[derive(Default)]
@@ -838,36 +841,79 @@ pub struct Art {
     images: HashMap<String, ImageEntry>,
     bytes: usize,
     pending: HashSet<String>,
-    failed: HashMap<String, f64>,
+    /// When, and whether the server said that there is no such picture.
+    failed: HashMap<String, (f64, bool)>,
     wall: Option<ImageId>,
     previous: Option<ImageId>,
     since: f64,
 }
+/// Every address a picture may be loaded under.
+fn urls(art: &ImageSet) -> impl Iterator<Item = Cow<'_, str>> {
+    art.sources.iter().map(|s| Cow::Borrowed(s.url.as_str())).chain(art.best_url().map(Cow::Owned))
+}
 impl Art {
+    /// The file for a cover whose longer side is `side` points.
+    fn source(&self, art: &ImageSet, side: f32, ppp: f32, quality: ArtworkQuality, now: f64) -> Option<String> {
+        let px = side * ppp;
+        match quality {
+            // At least 1, so that a source of unknown size does not pass for the smallest.
+            ArtworkQuality::Low => art.pick((px / 2.5).ceil().max(1.) as u32),
+            ArtworkQuality::Highest if side > 230. => art
+                .best_url()
+                .filter(|u| self.failed.get(u).is_none_or(|(t, gone)| !gone && now - t > 60.))
+                .or_else(|| art.pick(u32::MAX)),
+            ArtworkQuality::Highest if side > 90. => art.pick(u32::MAX),
+            // A picture drawn at nearly its own size turns soft, so it has to be a bit larger.
+            _ => art.pick((px * 1.3).max(80.) as u32),
+        }
+    }
+
     fn reserve(&mut self, url: &str, now: f64, avatar: bool) -> bool {
         !url.is_empty()
             && self.pending.len() < MAX_PENDING_ART + usize::from(avatar)
             && !self.images.contains_key(url)
             && !self.pending.contains(url)
-            && self.failed.get(url).is_none_or(|t| now - t > 60.)
+            && self.failed.get(url).is_none_or(|(t, _)| now - t > 60.)
             && self.pending.insert(url.to_owned())
     }
 
-    pub fn preload_avatar(&mut self, jobs: &Jobs, art: &ImageSet, now: f64) {
-        if let Some(url) = art.pick(80).filter(|url| self.reserve(url, now, true)) {
+    pub fn preload_avatar(&mut self, ctx: &Context, jobs: &Jobs, art: &ImageSet, quality: ArtworkQuality) {
+        // 30 is how large `Desk::me` draws it.
+        let url = self.source(art, 30., ctx.pixels_per_point, quality, ctx.time);
+        if let Some(url) = url.filter(|url| self.reserve(url, ctx.time, true)) {
             jobs.image(url, true);
         }
     }
 
-    fn lookup(&mut self, ctx: &Context, jobs: &Jobs, url: String) -> Option<(ImageId, f64, f32)> {
-        if let Some(e) = self.images.get_mut(&url) {
-            e.seen = ctx.frame;
-            return Some((e.id, e.born, e.aspect));
-        }
+    fn request(&mut self, ctx: &Context, jobs: &Jobs, url: String) {
         if self.reserve(&url, ctx.time, false) {
             jobs.image(url, false);
         }
-        None
+    }
+
+    /// Image, time it appeared and aspect of a cover whose longer side is `side` points. Until the
+    /// right file is there, the largest loaded one stands in. A cover that was already visible in
+    /// another size appeared at minus infinity, so it does not fade in again.
+    fn picture(&mut self, ctx: &Context, jobs: &Jobs, art: &ImageSet, side: f32, quality: ArtworkQuality) -> Option<(ImageId, f64, f32)> {
+        let url = self.source(art, side, ctx.pixels_per_point, quality, ctx.time)?;
+        let other = urls(art).filter(|u| *u != url).filter_map(|u| Some((self.images.get(&*u)?.bytes, u))).max_by_key(|x| x.0).map(|x| x.1);
+        let shown = other.is_some();
+        let e = if let Some(e) = self.images.get_mut(&url) {
+            e.old = false;
+            e
+        } else {
+            // A file that is not listed is large and may be missing: the listed one covers the wait.
+            if !shown && art.sources.iter().all(|s| s.url != url) {
+                self.request(ctx, jobs, art.pick(u32::MAX)?)
+            }
+            self.request(ctx, jobs, url);
+            self.images.get_mut(&*other?)?
+        };
+        e.seen = ctx.frame;
+        if shown {
+            e.born = f64::NEG_INFINITY
+        }
+        Some((e.id, e.born, e.aspect))
     }
 
     pub fn idle(&self) -> bool {
@@ -881,12 +927,14 @@ impl Art {
         *self = Self::default();
     }
     pub fn trim(&mut self, ctx: &mut Context) {
-        while self.bytes > ART_BUDGET || self.images.len() > 160 {
+        loop {
+            let full = self.bytes > ART_BUDGET || self.images.len() > 160;
             let Some(key) = self
                 .images
                 .iter()
                 .filter(|(_, e)| {
-                    ctx.frame.saturating_sub(e.seen) > 1
+                    (full || e.old)
+                        && ctx.frame.saturating_sub(e.seen) > 1
                         && Some(e.blur) != self.wall
                         && Some(e.blur) != self.previous
                 })
@@ -905,42 +953,46 @@ impl Art {
         &mut self,
         ctx: &mut Context,
         u: String,
-        data: Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>,
+        data: Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>,
     ) {
         self.pending.remove(&u);
-        if let Some((w, h, bytes, avg, backdrop)) = data {
-            if self.images.contains_key(&u) {
-                return;
+        let (w, h, bytes, avg, backdrop) = match data {
+            Ok(data) => data,
+            Err(gone) => {
+                self.failed.retain(|_, (t, gone)| *gone || ctx.time - *t <= 60.);
+                self.failed.insert(u, (ctx.time, gone));
+                return ctx.request_repaint();
             }
-            self.failed.remove(&u);
-            let size = bytes.len() + backdrop.len();
-            let light = brightest(&backdrop);
-            self.bytes += size;
-            self.images.insert(
-                u,
-                ImageEntry {
-                    bytes: size,
-                    blur: ctx.add_image(80, 80, backdrop),
-                    id: ctx.add_image(w, h, bytes),
-                    avg,
-                    born: ctx.time,
-                    seen: ctx.frame,
-                    aspect: w as f32 / h as f32,
-                    light,
-                },
-            );
-            self.trim(ctx);
-            ctx.request_repaint()
-        } else {
-            self.failed.retain(|_, t| ctx.time - *t <= 60.);
-            self.failed.insert(u, ctx.time);
+        };
+        if self.images.contains_key(&u) {
+            return;
         }
+        self.failed.remove(&u);
+        let size = bytes.len() + backdrop.len();
+        let light = brightest(&backdrop);
+        self.bytes += size;
+        self.images.insert(
+            u,
+            ImageEntry {
+                bytes: size,
+                blur: ctx.add_image(80, 80, backdrop),
+                id: ctx.add_image(w, h, bytes),
+                avg,
+                born: ctx.time,
+                seen: ctx.frame,
+                aspect: w as f32 / h as f32,
+                light,
+                old: false,
+            },
+        );
+        self.trim(ctx);
+        ctx.request_repaint()
     }
     /// `light` is the brightest the picture may get behind text, from 0 to 255.
     pub fn wallpaper(&mut self, ctx: &mut Context, art: Option<&ImageSet>, g: ImageId, color: u32, light: f32) {
         let id = art.and_then(|art| {
-            art.sources.iter().find_map(|s| {
-                self.images.get_mut(&s.url).map(|e| {
+            urls(art).find_map(|u| {
+                self.images.get_mut(&*u).map(|e| {
                     e.seen = ctx.frame;
                     e.blur
                 })
@@ -1001,12 +1053,19 @@ impl Art {
         }
     }
     pub fn color(&self, art: &ImageSet) -> Option<u32> {
-        art.sources
-            .iter()
-            .find_map(|s| self.images.get(&s.url).map(|i| i.avg))
+        urls(art).find_map(|u| self.images.get(&*u).map(|i| i.avg))
     }
 }
 impl Desk {
+    /// Covers on screen stay until they have arrived in the new quality.
+    pub fn set_artwork(&mut self, ctx: &mut Context, quality: ArtworkQuality) {
+        self.extra.artwork = quality;
+        self.art.images.values_mut().for_each(|e| e.old = true);
+        self.art.trim(ctx);
+        self.save();
+        ctx.request_repaint()
+    }
+
     pub fn cover(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet, round: bool, fallback: Icon) {
         self.cover_ex(ui, a, art, round, fallback, false, 1., 0.)
     }
@@ -1033,8 +1092,7 @@ impl Desk {
         if !ui.clip.intersects(&area) || area.width() < 2. || area.height() < 2. {
             return;
         }
-        let url = art.pick(if area.width() > 230. { 640 } else { 250 });
-        let loaded = url.and_then(|url| self.art.lookup(ui.ctx, &self.jobs, url));
+        let loaded = self.art.picture(ui.ctx, &self.jobs, art, area.width().max(area.height()), self.extra.artwork);
         let alpha = if ui.ctx.theme.reduce_motion {
             1.
         } else {
@@ -1089,41 +1147,8 @@ impl Desk {
             Corner::Radius(cover_radius(a.width()))
         };
         let big = a.width() > 90.;
-        let url = art.pick(if a.width() > 230. {
-            520
-        } else if big {
-            250
-        } else {
-            80
-        });
-        let target_loaded = url
-            .as_ref()
-            .is_some_and(|u| self.art.images.contains_key(u));
-        let mut loaded = url
-            .as_ref()
-            .and_then(|u| self.art.lookup(ui.ctx, &self.jobs, u.clone()));
-        let mut instant = false;
-        if target_loaded {
-            instant = art.sources.iter().any(|s| {
-                url.as_ref().is_some_and(|u| &s.url != u) && self.art.images.contains_key(&s.url)
-            });
-        } else {
-            let mut best: Option<(String, u32)> = None;
-            for s in &art.sources {
-                if self.art.images.contains_key(&s.url) {
-                    let w = s.width.or(s.height).unwrap_or(0);
-                    if best.as_ref().is_none_or(|(_, bw)| w > *bw) {
-                        best = Some((s.url.clone(), w));
-                    }
-                }
-            }
-            if let Some((u, _)) = best {
-                if let Some(entry) = self.art.lookup(ui.ctx, &self.jobs, u) {
-                    loaded = Some(entry);
-                    instant = true;
-                }
-            }
-        }
+        let loaded = self.art.picture(ui.ctx, &self.jobs, art, a.width().max(a.height()), self.extra.artwork);
+        let instant = loaded.is_some_and(|(_, born, _)| born == f64::NEG_INFINITY);
         let alpha = (if ui.ctx.theme.reduce_motion || instant {
             1.
         } else {
@@ -1195,39 +1220,12 @@ impl Desk {
         }
         let square = cover_radius(a.width());
         let corner = Corner::Circular(square + (a.width() * 0.5 - square) * round);
-        let target_url = art.pick(if a.width() > 230. {
-            520
-        } else if a.width() > 90. {
-            250
-        } else {
-            80
-        });
-        let mut loaded = target_url
-            .as_ref()
-            .and_then(|u| self.art.lookup(ui.ctx, &self.jobs, u.clone()))
-            .map(|(id, _, aspect)| (id, aspect));
-        if loaded.is_none() {
-            let mut best: Option<(String, u32)> = None;
-            for s in &art.sources {
-                if self.art.images.contains_key(&s.url) {
-                    let w = s.width.or(s.height).unwrap_or(0);
-                    if best.as_ref().is_none_or(|(_, bw)| w > *bw) {
-                        best = Some((s.url.clone(), w));
-                    }
-                }
-            }
-            if let Some((u, _)) = best {
-                loaded = self
-                    .art
-                    .lookup(ui.ctx, &self.jobs, u)
-                    .map(|(id, _, aspect)| (id, aspect));
-            }
-        }
+        let loaded = self.art.picture(ui.ctx, &self.jobs, art, a.width().max(a.height()), self.extra.artwork);
         let mut p = ui.painter();
         if a.width() > 90. {
             p.shadow(a, corner, 19., Color::black(0.38 * alpha));
         }
-        if let Some((id, aspect)) = loaded {
+        if let Some((id, _, aspect)) = loaded {
             let aspect = aspect.max(0.01);
             let target = (a.width() / a.height().max(1.)).max(0.01);
             let (ux, uy, uw, uh) = if aspect > target {
@@ -1282,8 +1280,126 @@ mod tests {
         assert!(!art.reserve("avatar", 0., false));
         assert!(!art.reserve("avatar", 0., true));
         let mut ctx = Context::new();
-        art.insert(&mut ctx, "avatar".into(), Some((1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4])));
+        art.insert(&mut ctx, "avatar".into(), Ok((1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4])));
         assert!(!art.reserve("avatar", 1., true));
+    }
+
+    const ALBUM: &str = "https://i.scdn.co/image/ab67616d0000";
+    const HASH: &str = "2c5b24ecfa39523a75c993c4";
+    fn listed(sizes: &[(&str, Option<u32>)]) -> ImageSet {
+        ImageSet { sources: sizes.iter().map(|(size, width)| ImageSource { url: format!("{ALBUM}{size}{HASH}"), width: *width, height: *width }).collect() }
+    }
+    fn album() -> ImageSet {
+        listed(&[("1e02", Some(300)), ("4851", Some(64)), ("b273", Some(640))])
+    }
+    fn pixels() -> (u32, u32, Vec<u8>, u32, Vec<u8>) {
+        (1, 1, vec![0; 4], 7, vec![0; 80 * 80 * 4])
+    }
+
+    #[test]
+    fn artwork_source_follows_quality_and_scale() {
+        use ArtworkQuality::*;
+        let art = Art::default();
+        let pick = |set: &ImageSet, side, ppp, q| art.source(set, side, ppp, q, 0.).unwrap()[ALBUM.len()..][..4].to_owned();
+        for (side, ppp, low, default, highest) in [
+            (38., 1., "4851", "1e02", "1e02"),
+            (38., 2., "4851", "1e02", "1e02"),
+            (64., 2.5, "4851", "1e02", "1e02"),
+            (132., 1., "4851", "1e02", "b273"),
+            (168., 1., "1e02", "1e02", "b273"),
+            (168., 1.5, "1e02", "b273", "b273"),
+            (168., 2., "1e02", "b273", "b273"),
+            (230., 1., "1e02", "1e02", "b273"),
+            (272., 1., "1e02", "b273", "82c1"),
+            (460., 1.5, "1e02", "b273", "82c1"),
+            (460., 2., "b273", "b273", "82c1"),
+        ] {
+            for (q, want) in [(Low, low), (Default, default), (Highest, highest)] {
+                assert_eq!(pick(&album(), side, ppp, q), want, "{side} pt at {ppp}, {q:?}");
+            }
+        }
+        // Without a width a source is only taken when there is no other.
+        let some = listed(&[("4851", None), ("1e02", Some(300)), ("b273", Some(0))]);
+        let none = listed(&[("4851", None), ("b273", None)]);
+        for q in ArtworkQuality::ALL {
+            assert_eq!(pick(&some, 38., 1., q), "1e02");
+            assert_eq!(pick(&some, 200., 1., q), "1e02");
+            assert_eq!(pick(&none, 38., 1., q), "b273");
+        }
+        assert!(art.source(&ImageSet::default(), 38., 1., Highest, 0.).is_none());
+    }
+
+    #[test]
+    fn missing_best_artwork_is_not_asked_for_again() {
+        let (mut ctx, mut art, set) = (Context::new(), Art::default(), album());
+        let (best, listed) = (set.best_url().unwrap(), set.pick(640).unwrap());
+        let source = |art: &Art, now| art.source(&set, 460., 1., ArtworkQuality::Highest, now).unwrap();
+        art.insert(&mut ctx, best.clone(), Err(false));
+        assert_eq!((source(&art, 1.), source(&art, 61.)), (listed.clone(), best.clone()));
+        art.insert(&mut ctx, best.clone(), Err(true));
+        ctx.time = 1000.;
+        art.insert(&mut ctx, "other".into(), Err(false));
+        assert_eq!(source(&art, 1e6), listed);
+        // Colour and backdrop find a picture that is only there under its best address.
+        assert_eq!(art.color(&set), None);
+        art.insert(&mut ctx, best, Ok(pixels()));
+        assert_eq!(art.color(&set), Some(7));
+    }
+
+    #[tokio::test]
+    async fn listed_artwork_covers_the_wait_for_the_best() {
+        // No permits, so nothing reaches the network.
+        let jobs = Jobs {
+            api: ApiClient::new(""),
+            user: String::new(),
+            tx: mpsc::channel().0,
+            limit: Arc::new(tokio::sync::Semaphore::new(0)),
+            tracks: Default::default(),
+        };
+        let (mut ctx, mut art, set) = (Context::new(), Art::default(), album());
+        let (small, large, best) = (set.pick(300).unwrap(), set.pick(640).unwrap(), set.best_url().unwrap());
+        let highest = ArtworkQuality::Highest;
+        assert!(art.picture(&ctx, &jobs, &set, 38., highest).is_none());
+        assert_eq!(art.pending, HashSet::from([small.clone()]));
+        assert!(art.picture(&ctx, &jobs, &set, 460., highest).is_none());
+        assert_eq!(art.pending, HashSet::from([small.clone(), large.clone(), best.clone()]));
+        // The first one there fades in, the next takes its place without fading.
+        art.insert(&mut ctx, large.clone(), Ok(pixels()));
+        assert_eq!(art.picture(&ctx, &jobs, &set, 460., highest).unwrap().0, art.images[&large].id);
+        art.insert(&mut ctx, best.clone(), Ok(pixels()));
+        let (id, born, _) = art.picture(&ctx, &jobs, &set, 460., highest).unwrap();
+        assert_eq!((id, born), (art.images[&best].id, f64::NEG_INFINITY));
+        // After a change to Low the old picture stays until the small one is there.
+        art.images.values_mut().for_each(|e| e.old = true);
+        for _ in 0..3 {
+            ctx.frame += 1;
+            art.trim(&mut ctx);
+            assert!(art.picture(&ctx, &jobs, &set, 38., ArtworkQuality::Low).is_some());
+        }
+        let low = set.pick(1).unwrap();
+        art.insert(&mut ctx, low.clone(), Ok(pixels()));
+        for _ in 0..3 {
+            ctx.frame += 1;
+            art.trim(&mut ctx);
+            assert_eq!(art.picture(&ctx, &jobs, &set, 38., ArtworkQuality::Low).unwrap().0, art.images[&low].id);
+        }
+        assert_eq!(art.images.len(), 1);
+    }
+
+    #[test]
+    fn artwork_of_another_quality_goes_once_it_is_out_of_sight() {
+        let (mut ctx, mut art) = (Context::new(), Art::default());
+        ctx.frame = 5;
+        for key in ["visible", "scrolled away"] {
+            art.insert(&mut ctx, key.into(), Ok(pixels()));
+        }
+        art.images.values_mut().for_each(|e| e.old = true);
+        art.images.get_mut("scrolled away").unwrap().seen = 2;
+        art.trim(&mut ctx);
+        assert_eq!(art.images.keys().collect::<Vec<_>>(), ["visible"]);
+        ctx.frame += 2;
+        art.trim(&mut ctx);
+        assert!(art.images.is_empty() && art.bytes == 0);
     }
 
     #[test]
@@ -1292,7 +1408,7 @@ mod tests {
         let mut art = Art::default();
         for key in ["wall", "old", "visible"] {
             let image = (1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4]);
-            art.insert(&mut ctx, key.into(), Some(image));
+            art.insert(&mut ctx, key.into(), Ok(image));
         }
         art.wall = Some(art.images["wall"].blur);
         ctx.frame += 3;

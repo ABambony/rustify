@@ -1289,7 +1289,7 @@ impl Desk {
                                 }
                             }
                             if let Page::Profile(user) = p.as_ref() {
-                                self.art.preload_avatar(&self.jobs, &user.avatar, ctx.time);
+                                self.art.preload_avatar(ctx, &self.jobs, &user.avatar, self.extra.artwork);
                                 if self.jobs.user != user.username && !user.username.is_empty() {
                                     self.jobs.user = user.username.clone();
                                     self.reload(Route::library())
