@@ -583,6 +583,11 @@ impl Desk {
             .next_transition
             .take()
             .unwrap_or(Transition::Reveal);
+        if !(matches!(transition, Transition::None)
+            && matches!((&old_route, &r), (Route::Home(_), Route::Home(_))))
+        {
+            self.v.home_prev = None;
+        }
         self.v.transition = transition;
         self.v.transition_at = -1.;
         self.v.loading_since = None;

@@ -636,6 +636,10 @@ pub struct View {
     pub opened: HashSet<String>,
     /// Home categories stay in place while the next one loads.
     pub chips: Vec<HomeChip>,
+    /// The Home facet that is sliding out while another one slides in.
+    pub home_prev: Option<HomeData>,
+    pub home_dir: f32,
+    pub home_at: f64,
     /// Glass that floats over the page: the player, and the search field of the rail.
     pub floating: [Rect; 2],
     /// How far the page is scrolled.

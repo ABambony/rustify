@@ -795,17 +795,64 @@ impl Desk {
         let active = chips.iter().position(|c| c.0 == id).unwrap_or(0);
         if let Some(n) = self.choices(ui, "facets", &labels, active) {
             let target = Route::Home(chips[n].0.clone());
-            self.v.next_transition = Some(Transition::SlideX(if n >= active { 1. } else { -1. }));
+            if let Some(h) = h {
+                self.v.home_prev = Some(h.clone());
+                self.v.home_dir = if n >= active { 1. } else { -1. };
+                self.v.home_at = ui.ctx.time;
+            }
+            // Only the cards below slide: the facet buttons stay still.
+            self.v.next_transition = Some(Transition::None);
             self.go(target);
             return;
         }
         ui.space(16.);
         let Some(h) = h else { return self.pending(ui, route) };
         if h.sections.is_empty() {
+            self.v.home_prev = None;
             state(ui, Icon::Music, tr("Nothing in this category yet"), tr("Choose another one above"), None);
             return;
         }
-        self.home_body(ui, h);
+        let w = ui.available_width();
+        let top = ui.next_pos().y;
+        let reduce = self.extra.reduce || ui.ctx.theme.reduce_motion;
+        let switching = self.v.home_prev.is_some();
+        let dir = if self.v.home_dir == 0. { 1. } else { self.v.home_dir };
+        let x = if switching && !reduce {
+            ((ui.ctx.time - self.v.home_at) / 0.24).clamp(0., 1.) as f32
+        } else {
+            1.
+        };
+        if x < 1. {
+            ui.ctx.request_repaint();
+        }
+        let ease_out = |v: f32| {
+            let v = v.clamp(0., 1.);
+            1. - (1. - v).powi(3)
+        };
+        // The same timing as page switches: the old body leaves first and the
+        // new one slides in from the side the chosen button points at.
+        let out = ease_out(x / 0.26);
+        let inn = ease_out((x - 0.20) / 0.80);
+        let old_dx = if switching && !reduce { -dir * 8. * out } else { 0. };
+        let new_dx = if switching && !reduce { dir * 16. * (1. - inn) } else { 0. };
+        let old_alpha = if switching && !reduce { 1. - out } else { 0. };
+        let new_alpha = if switching && !reduce { inn } else { 1. };
+        let entered = self.v.entered;
+        if switching {
+            self.v.entered = f64::NEG_INFINITY;
+        }
+        let mut old_h = 0.;
+        if old_alpha > 0.001 {
+            if let Some(prev) = self.v.home_prev.clone() {
+                old_h = self.home_layer(ui, &prev, vec2(old_dx, 0.), old_alpha, top, w, 0);
+            }
+        }
+        let new_h = self.home_layer(ui, h, vec2(new_dx, 0.), new_alpha, top, w, 1);
+        self.v.entered = entered;
+        ui.allocate(vec2(w, new_h.max(old_h)));
+        if x >= 1. {
+            self.v.home_prev = None;
+        }
     }
     fn home_body(&mut self, ui: &mut Ui, h: &HomeData) {
         let Some(first) = h.sections.first() else {
@@ -821,6 +868,34 @@ impl Desk {
         for s in &h.sections[1..] {
             self.shelf_strip(ui, &s.title, &s.cards);
         }
+    }
+    /// A Home facet's cards below the fixed line of buttons, moved and faded while switching.
+    fn home_layer(
+        &mut self,
+        ui: &mut Ui,
+        h: &HomeData,
+        off: Vec2,
+        alpha: f32,
+        top: f32,
+        w: f32,
+        tag: u8,
+    ) -> f32 {
+        let (layer, id, clip, mask, opacity, surface) =
+            (ui.layer, ui.id, ui.clip, ui.mask, ui.opacity, ui.surface);
+        let mut dui = Ui::new(
+            ui.ctx,
+            layer,
+            id.with(("home-layer", tag)),
+            rect(ui.max_rect.min.x + off.x, top + off.y, w, 6000.),
+        );
+        dui.clip = clip;
+        dui.mask = mask;
+        dui.opacity = opacity * alpha;
+        dui.surface = surface;
+        dui.spacing = 0.;
+        dui.enabled = tag == 1;
+        self.home_body(&mut dui, h);
+        dui.used().height()
     }
     /// A line of choices, one of them taken. Returns another one when it is pressed.
     fn choices(&mut self, ui: &mut Ui, key: &'static str, labels: &[&str], on: usize) -> Option<usize> {
