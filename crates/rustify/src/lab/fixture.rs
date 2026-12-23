@@ -159,7 +159,7 @@ fn home(facet: &str) -> HomeData {
     HomeData { greeting: "Good evening".into(), chips, sections }
 }
 fn library() -> LibraryV3 {
-    let item = |uri: String, kind, name: &str, subtitle: &str, cover: &str, pinned| LibraryItem { uri, kind, name: name.into(), subtitle: subtitle.into(), art: if cover.is_empty() { ImageSet::default() } else { art(cover) }, color: None, pinned, count: None };
+    let item = |uri: String, kind, name: &str, subtitle: &str, cover: &str, pinned| LibraryItem { uri, kind, name: name.into(), subtitle: subtitle.into(), art: if cover.is_empty() { ImageSet::default() } else { art(cover) }, pinned, ..Default::default() };
     let mut items = vec![
         item(LIKED_SONGS_URI.into(), LibraryKind::LikedSongs, "Liked Songs", "64 songs", "", true),
         item("spotify:your-episodes".into(), LibraryKind::YourEpisodes, "Your Episodes", "3 new", "pod_city", true),
@@ -175,6 +175,11 @@ fn library() -> LibraryV3 {
     items.push(item("spotify:show:pod_slow".into(), LibraryKind::Show, "Медленно", "Анна Рейн", "pod_slow", false));
     items.push(item("spotify:show:book".into(), LibraryKind::Audiobook, "The Lighthouse Inventory", "Tom Ashe", "book", false));
     items.push(item(BAD_EMPTY.into(), LibraryKind::Playlist, "Новый плейлист", "You", "", false));
+    // Played in the order they stand in and saved in another. Folders and what is pinned have no dates.
+    for (n, i) in items.iter_mut().enumerate().filter(|(_, i)| !i.pinned && i.kind != LibraryKind::Folder) {
+        i.played_at = format!("2026-{:02}-{:02}T19:00:00Z", 12 - n / 28, 28 - n % 28);
+        i.added_at = format!("2025-{:02}-11T08:00:00Z", 1 + n * 5 % 12);
+    }
     LibraryV3 { total_count: items.len() as u64, items }
 }
 fn list(uri: &str, title: &str, owner: &str, description: &str, cover: Option<&str>, tracks: Vec<Track>) -> Page {

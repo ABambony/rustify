@@ -148,6 +148,15 @@ impl Walk {
         self.events(&[E::PointerUp]);
         self.wait().await;
     }
+    /// Names in the library column, in reading order.
+    fn shelf(&mut self) -> Vec<String> {
+        let names: HashSet<String> = self.desk().library().iter().map(|i| i.name.clone()).collect();
+        let edge = self.desk().v.library_edge;
+        let mut out: Vec<_> = self.host.ctx.access_nodes().iter().filter(|n| n.rect.right() <= edge.right() && names.contains(&n.label)).map(|n| (n.rect.top() as i32, n.rect.left() as i32, n.label.clone())).collect();
+        out.sort();
+        out.dedup();
+        out.into_iter().map(|n| n.2).collect()
+    }
     fn text(&mut self, s: &str) {
         self.events(&[E::Text(s.into())]);
     }
@@ -439,7 +448,7 @@ async fn pointer_and_menus() {
     w.save("56-rail");
     w.go(Route::library()).await;
     w.save("56-rail-library");
-    w.click("Show names");
+    w.click("Library width");
     w.wait().await;
     assert!(!w.desk().extra.compact && !w.desk().v.rail);
     // The DJ button is at the top, so its panel opens downwards and stays on screen.
@@ -463,24 +472,34 @@ async fn the_library_resizes() {
     let usual = w.desk().look.side;
     w.at(w.find("Library width").expect("an edge to drag"));
     w.wait().await;
-    assert!(w.host.ctx.cursor == rust_glass::context::Cursor::ResizeHorizontal);
     w.save("64-library-edge");
-    w.pull(60.).await;
-    assert_eq!(w.desk().extra.library_width, usual + 60., "it follows the pointer");
-    w.pull(110.).await;
-    assert_eq!(w.desk().extra.library_width, 420., "and stops where names have enough room");
-    w.save("65-library-widest");
-    w.pull(900.).await;
-    assert!(w.desk().extra.library_grid, "further out it opens to a grid");
-    assert_eq!(w.desk().v.floating[0].width(), 420., "and stops long before the right side");
-    w.save("67-library-grid-widest");
-    w.pull(-1000.).await;
+    assert!(w.host.ctx.cursor == rust_glass::context::Cursor::ResizeHorizontal);
+    w.pull(140.).await;
+    assert_eq!(w.desk().extra.library_width, usual + 140., "it follows the pointer");
+    w.save("65-library-wider");
+    w.pull(1200.).await;
+    assert_eq!(w.desk().v.floating[0].width(), 420., "and leaves the page its share");
+    w.pull(-1200.).await;
     assert!(w.desk().extra.compact && w.desk().v.rail, "far to the left it folds to covers");
     w.pull(60.).await;
     assert!(w.desk().extra.compact, "a nudge is not enough to open it");
     w.pull(160.).await;
     assert!(!w.desk().extra.compact && w.desk().extra.library_width == 280.);
+    // Folded there is nothing but places and covers. A press on the edge opens it as wide as it was.
+    w.desk().extra.library_width = 360.;
+    w.wait().await;
+    w.click("Show covers only");
+    w.wait().await;
+    assert!(w.desk().v.rail && ["Profile and settings", "Back", "Forward"].iter().all(|n| w.find(n).is_none()));
+    w.at(w.find("Library width").expect("an edge to press"));
+    w.wait().await;
+    w.save("66-library-folded");
+    w.click("Library width");
+    w.wait().await;
+    assert!(!w.desk().v.rail && w.desk().extra.library_width == 360.);
     // The same without a mouse.
+    w.desk().extra.library_width = 280.;
+    w.wait().await;
     let edge = w.node("Library width").expect("an edge").id;
     w.host.ctx.set_focus(Some(edge));
     for (key, compact, width) in [(Key::Right, false, 300.), (Key::Left, false, 280.), (Key::Left, true, 280.), (Key::Right, false, 280.)] {
@@ -488,7 +507,7 @@ async fn the_library_resizes() {
         w.frames(2);
         assert_eq!((w.desk().extra.compact, w.desk().extra.library_width), (compact, width), "{key:?}");
     }
-    // With a side panel in the narrowest window that has names, the page still keeps its share.
+    // With a side panel the page still keeps its share.
     let mut w = Walk::playing((1100, 700)).await;
     w.desk().v.pane = Pane::Queue;
     w.desk().extra.library_width = 420.;
@@ -496,65 +515,108 @@ async fn the_library_resizes() {
     w.pull(200.).await;
     assert!(w.desk().v.floating[0].width() >= 420., "{:?}", w.desk().v.floating[0]);
     w.save("66-library-and-queue");
-    // Where only a rail fits, there is nothing to drag.
-    let w = Walk::playing(SMALL).await;
-    assert!(w.find("Library width").is_none());
+    // A small window folds it by itself. It opens there too, but that is not what a wide one remembers.
+    let mut w = Walk::playing(SMALL).await;
+    assert!(w.desk().v.rail);
+    w.click("Library width");
+    w.wait().await;
+    assert!(!w.desk().v.rail && w.find("Profile and settings").is_some() && w.desk().v.floating[0].width() >= 420.);
+    w.save("67-small-library");
+    w.tap(Key::Char('q'));
+    w.wait().await;
+    assert!(w.desk().v.rail && w.find("Library width").is_none(), "the queue takes the room, so there is nothing to drag");
+    w.tap(Key::Char('q'));
+    w.wait().await;
+    w.click("Show covers only");
+    w.wait().await;
+    assert!(w.desk().v.rail && !w.desk().extra.compact);
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
-async fn the_library_opens_to_a_grid() {
+async fn the_library_sorts_and_searches() {
     let mut w = Walk::playing(NORMAL).await;
     w.go(list("m_rain")).await;
-    w.click("Open as a grid");
+    let pins = ["Liked Songs", "Your Episodes", "Дорога домой"];
+    let lower = |names: &[String]| names.iter().map(|n| n.to_lowercase()).collect::<Vec<_>>();
+    let recent = w.shelf();
+    assert_eq!(&recent[..5], [pins[0], pins[1], pins[2], "Long Way Down to Water", "Rain on the window"], "what plays comes first, then what played last");
+    w.click("Sort and view");
     w.wait().await;
-    assert_eq!(w.uri(), "spotify:playlist:m_rain", "the page stays next to it");
-    w.at(Vec2::ZERO);
-    w.save("68-library-grid");
-    // A filter stays while its matches are opened one after the other.
-    w.click("Search");
-    w.text("vera");
+    w.save("68-library-menu");
+    w.click("Alphabetical");
     w.wait().await;
-    let tile = |w: &Walk, name: &str| w.host.ctx.access_nodes().iter().find(|n| n.label == name && n.rect.left() < 600. && n.rect.height() > 150.).unwrap_or_else(|| panic!("no cover of {name:?}")).rect.center();
-    let p = tile(&w, "Long Way Down to Water");
-    w.press(p);
-    w.frames(4);
-    w.save("69-grid-opens-page");
+    let names = w.shelf();
+    assert_eq!(names[..3], pins, "pins stay on top");
+    assert!(lower(&names[3..]).is_sorted(), "{names:?}");
+    w.click("Creator");
     w.wait().await;
-    assert_eq!(w.uri(), "spotify:album:water");
-    let p = tile(&w, "Vera Lund");
-    w.press(p);
+    assert_eq!(&w.shelf()[3..5], ["Kitchen radio", "Новый плейлист"], "your own come first");
+    w.click("Recently added");
     w.wait().await;
-    assert_eq!((w.uri().as_str(), w.desk().v.query.as_str()), ("spotify:artist:vera", "vera"));
-    w.save("69-grid-filtered");
-    w.click("Search");
+    assert_ne!(w.shelf(), recent);
+    // The menu stays open, so views can be compared.
+    for (n, view) in ["Compact list", "Compact grid", "Default grid", "Default list"].into_iter().enumerate() {
+        w.click(view);
+        w.wait().await;
+        assert_eq!(w.shelf()[..3], pins, "{view}");
+        w.save(&format!("68-library-view-{n}"));
+    }
+    w.click("Recents");
     w.tap(Key::Escape);
     w.wait().await;
-    // A side panel takes the room for the grid, and gives it back.
-    w.tap(Key::Char('q'));
+    assert!(w.find("Alphabetical").is_none() && w.shelf() == recent);
+    // Covers alone are walked with four arrows, and wrap to more in a line when there is room.
+    w.desk().extra.library_view = LibraryView::CompactGrid;
+    w.desk().extra.library_width = 520.;
     w.wait().await;
-    assert!(w.find("Open as a grid").is_some());
-    w.save("69-grid-and-queue");
-    w.tap(Key::Char('q'));
+    w.save("69-wide-compact-grid");
+    let top = w.host.ctx.access_nodes().iter().find(|n| n.label == pins[0] && n.rect.left() < 320.).expect("the first cover").id;
+    w.host.ctx.set_focus(Some(top));
+    for (key, at) in [(Key::Right, 1), (Key::Down, 7), (Key::Left, 6), (Key::Up, 0)] {
+        w.tap(key);
+        w.frames(2);
+        assert_eq!(w.desk().v.shelf_row, at, "{key:?}");
+    }
+    w.desk().extra.library_view = LibraryView::Grid;
     w.wait().await;
-    // From the grid to covers and back.
+    w.save("69-wide-grid");
+    // The search of the library leaves the page alone, and stays while its matches are opened.
+    w.desk().extra.library_view = LibraryView::List;
+    w.desk().extra.library_width = 0.;
+    w.wait().await;
+    w.click("Search in Library");
+    w.wait().await;
+    w.text("vera");
+    w.wait().await;
+    assert_eq!(w.uri(), "spotify:playlist:m_rain", "it does not search Spotify");
+    assert_eq!(w.shelf(), ["Long Way Down to Water", "Vera Lund"], "names and creators match");
+    w.save("69-library-search");
+    let p = w.host.ctx.access_nodes().iter().find(|n| n.label == "Vera Lund" && n.rect.right() < 320.).expect("a match").rect.center();
+    w.press(p);
+    w.wait().await;
+    assert_eq!((w.uri().as_str(), w.shelf().len()), ("spotify:artist:vera", 2));
+    // Folded there is no field, so nothing may stay filtered by it.
     w.click("Show covers only");
     w.wait().await;
-    w.click("Show names");
+    assert!(w.desk().found(false).is_some_and(|f| f.len() > 10));
+    w.click("Library width");
     w.wait().await;
-    assert!(w.desk().extra.library_grid);
-    w.click("Show names");
+    // Closed and opened again it starts empty.
+    w.click("Search in Library");
     w.wait().await;
-    assert!(!w.desk().extra.library_grid && w.find("Open as a grid").is_some());
-    // The page with the same grid makes way for it.
-    w.go(Route::library()).await;
-    w.click("Open as a grid");
+    w.click("Search in Library");
     w.wait().await;
-    assert_eq!(w.uri(), "spotify:artist:vera");
-    // Without room next to the page the grid is the page.
-    let mut w = Walk::playing((1000, 700)).await;
-    w.click("Open as a grid");
+    // Playing an entry moves it to the front of Recents.
+    w.tap(Key::Escape);
     w.wait().await;
-    assert_eq!(w.desk().route, Route::library());
+    assert!(!w.desk().v.library_search && w.shelf() == recent, "Esc shows everything again");
+    w.play("mikro", 0, 1_000, false).await;
+    assert_eq!(w.shelf()[3], "Études for Small Rooms");
+    // Lists in folders are found, and only once.
+    w.click("Search in Library");
+    w.text("rain");
+    w.wait().await;
+    assert_eq!(w.shelf().iter().filter(|n| *n == "Rain on the window").count(), 1);
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -591,8 +653,8 @@ async fn zoom_by_keys() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn keyboard_alone() {
     let mut w = Walk::playing(NORMAL).await;
-    // Back and Forward are off, so: avatar, search, three places, three buttons, six kinds, list.
-    for _ in 0..15 {
+    // Back and Forward are off, so: avatar, search, three places, four buttons, six kinds, list.
+    for _ in 0..16 {
         w.tap(Key::Tab);
     }
     for _ in 0..16 {

@@ -208,6 +208,35 @@ pub enum CloseBehavior {
     MinimizeToTray,
     Quit,
 }
+/// How the library column shows what is saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum LibraryView {
+    CompactList,
+    #[default]
+    List,
+    CompactGrid,
+    Grid,
+}
+impl LibraryView {
+    pub const ALL: [(Self, &'static str, Icon); 4] = [
+        (Self::CompactList, "Compact list", Icon::ListCompact),
+        (Self::List, "Default list", Icon::List),
+        (Self::CompactGrid, "Compact grid", Icon::GridSmall),
+        (Self::Grid, "Default grid", Icon::Grid),
+    ];
+}
+/// Order of the library. Pinned entries stay on top in all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum LibrarySort {
+    #[default]
+    Recents,
+    Added,
+    Name,
+    Creator,
+}
+impl LibrarySort {
+    pub const ALL: [(Self, &'static str); 4] = [(Self::Recents, "Recents"), (Self::Added, "Recently added"), (Self::Name, "Alphabetical"), (Self::Creator, "Creator")];
+}
 /// Sizes of the interface, the same steps as in Discord. The usual one is in the middle.
 const ZOOM: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2.];
 /// The factor `steps` away from the usual size.
@@ -223,13 +252,12 @@ pub struct Extras {
     pub discord_migrated: bool,
     pub canvas: bool,
     pub reduce: bool,
-    /// The library shows covers only.
+    /// The library is folded to covers.
     pub compact: bool,
-    /// The library shows a grid, as long as the window has room for it.
-    pub library_grid: bool,
-    /// Widths the listener gave the library with names and as a grid. 0 is the usual one.
+    pub library_view: LibraryView,
+    pub library_sort: LibrarySort,
+    /// Width the listener gave the library. 0 is the usual one.
     pub library_width: f32,
-    pub library_grid_width: f32,
     /// Steps larger or smaller than usual, for [`zoom`].
     pub zoom: i8,
     pub eco: bool,
@@ -359,12 +387,23 @@ pub struct View {
     pub kind: Option<usize>,
     /// The library entry Tab lands on. Up and Down move it, so the list is one stop, not forty.
     pub shelf_row: usize,
-    /// The filtered library and the whole one, kept until something they depend on changes.
-    pub found: [Option<library::Found>; 2],
+    /// The filtered library, the whole one and the open folder, in order. Kept until something
+    /// they depend on changes.
+    pub found: [Option<library::Found>; 3],
+    /// The search of the library alone: whether it is open, has the keyboard, and what it says.
+    pub library_search: bool,
+    pub library_typing: bool,
+    pub library_focus: bool,
+    pub library_query: String,
+    /// The button that the menu of sort orders and views grows from.
+    pub library_sort: Rect,
+    /// The list that played last, so Recents notices the next one.
+    pub library_played: String,
     /// The library shows covers only.
     pub rail: bool,
-    /// There is room for the library as a grid next to the page.
-    pub grid_fits: bool,
+    /// The window is narrow enough to fold the library by itself, and the listener opened it.
+    pub library_narrow: bool,
+    pub library_open: bool,
     /// Where the edge of the library was drawn, and how far it is dragged, past limits too.
     pub library_edge: Rect,
     pub library_pull: f32,

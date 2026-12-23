@@ -6,9 +6,13 @@ use std::rc::Rc;
 
 /// Library filters. At most four choices; none selected means everything.
 pub const KINDS: [&str; 6] = ["Playlists", "Albums", "Artists", "Podcasts", "Audiobooks", "Folders"];
-/// Height of an entry in the column, and of a cover in the rail.
-const ITEM: f32 = 44.;
-const RAIL_ITEM: f32 = 52.;
+/// Height of an entry in the column: with its cover, as a line of text, and as a cover in the rail.
+const ITEM: f32 = 46.;
+const LINE: f32 = 30.;
+const RAIL_ITEM: f32 = 54.;
+/// Widths that covers in the column come close to, with a name below them and without.
+const COVER: f32 = 124.;
+const SMALL_COVER: f32 = 80.;
 const SHORTCUTS: [(&str, &str); 11] = [
     ("Space", "Play or pause"),
     ("Ctrl ← →", "Previous or next"),
@@ -23,12 +27,22 @@ const SHORTCUTS: [(&str, &str); 11] = [
     ("Ctrl 0", "Usual size"),
 ];
 
-/// The filtered library, kept until the library, the kind or the query changes.
+/// A filtered and sorted library, kept until something it is made of changes.
 pub struct Found {
     page: Arc<Page>,
+    /// How many pages there were for a search. The folders it looks into are among them.
+    pages: usize,
     kind: Option<usize>,
+    sort: LibrarySort,
     q: String,
     items: Rc<Vec<LibraryItem>>,
+}
+/// How an entry is drawn: a line of text, a cover next to two lines, or just a cover this large.
+#[derive(Clone, Copy)]
+enum Shape {
+    Line,
+    Row,
+    Cover(f32),
 }
 /// A track table.
 pub struct Rows<'a> {
@@ -98,30 +112,85 @@ fn fits(i: &LibraryItem, kind: usize) -> bool {
         _ => i.kind == Folder,
     }
 }
-/// Entries of one kind that match `q`, pinned ones first.
-fn filter(all: &[LibraryItem], kind: Option<usize>, q: &str) -> Vec<LibraryItem> {
+/// The later of the days an entry was played and saved.
+fn used(i: &LibraryItem) -> &str {
+    if i.played_at > i.added_at { &i.played_at } else { &i.added_at }
+}
+/// Sorts by creator: what is yours, then everybody else by name, then what has no creator.
+fn creator(i: &LibraryItem) -> (u8, String, String) {
+    let by = match i.kind {
+        LibraryKind::LikedSongs | LibraryKind::YourEpisodes => "You",
+        LibraryKind::Artist => &i.name,
+        LibraryKind::Folder => "",
+        _ => Some(&*i.subtitle).filter(|s| readable(s)).unwrap_or_default(),
+    };
+    (if by == "You" { 0 } else if by.is_empty() { 2 } else { 1 }, by.to_lowercase(), i.name.to_lowercase())
+}
+/// Entries of one kind that match `q`, sorted, pinned ones first.
+fn filter<'a>(all: impl Iterator<Item = &'a LibraryItem>, kind: Option<usize>, q: &str, sort: LibrarySort) -> Vec<LibraryItem> {
     let q = q.trim().to_lowercase();
+    let mut seen = HashSet::new();
     let mut out: Vec<_> = all
-        .iter()
         .filter(|i| {
-            kind.is_none_or(|k| fits(i, k)) && (q.is_empty() || i.name.to_lowercase().contains(&q) || i.subtitle.to_lowercase().contains(&q))
+            // Every artist has the subtitle "Artist", so it says nothing about a match.
+            kind.is_none_or(|k| fits(i, k)) && (q.is_empty() || i.name.to_lowercase().contains(&q) || i.kind != LibraryKind::Artist && i.subtitle.to_lowercase().contains(&q))
         })
+        .filter(|i| q.is_empty() || seen.insert(&i.uri))
         .cloned()
         .collect();
-    out.sort_by_key(|i| !i.pinned);
+    // All of these are stable: what has no date keeps the order Spotify sent.
+    match sort {
+        LibrarySort::Recents => out.sort_by(|a, b| used(b).cmp(used(a))),
+        LibrarySort::Added => out.sort_by(|a, b| b.added_at.cmp(&a.added_at)),
+        LibrarySort::Name => out.sort_by_cached_key(|i| i.name.to_lowercase()),
+        LibrarySort::Creator => out.sort_by_cached_key(creator),
+    }
+    // Liked Songs and Your Episodes were never saved on a day, and would end up last for it.
+    let undated = |i: &LibraryItem| {
+        matches!(i.kind, LibraryKind::LikedSongs | LibraryKind::YourEpisodes)
+            && match sort {
+                LibrarySort::Recents => used(i).is_empty(),
+                LibrarySort::Added => i.added_at.is_empty(),
+                _ => false,
+            }
+    };
+    out.sort_by_key(|i| (!i.pinned, !undated(i)));
     out
 }
 
 impl Desk {
-    /// What the column and the grid show, or the `whole` library for the rail.
+    /// What the column and the library page show, or the `whole` library for the rail.
     pub fn found(&mut self, whole: bool) -> Option<Rc<Vec<LibraryItem>>> {
-        let page = self.pages.get(&Route::library())?.clone();
-        let (kind, q) = if whole { (None, "") } else { (self.v.kind, self.v.query.as_str()) };
-        if let Some(f) = self.v.found[whole as usize].as_ref().filter(|f| Arc::ptr_eq(&f.page, &page) && f.kind == kind && f.q == q) {
+        // Folded, the field of the library is gone, and so is what it filtered.
+        let q = if whole { "" } else if self.v.library_search && !self.v.rail { &self.v.library_query } else { &self.v.query }.to_owned();
+        self.sorted(whole as usize, &Route::library(), self.v.kind.filter(|_| !whole), q)
+    }
+    fn sorted(&mut self, slot: usize, route: &Route, kind: Option<usize>, q: String) -> Option<Rc<Vec<LibraryItem>>> {
+        let page = self.pages.get(route)?.clone();
+        let sort = self.extra.library_sort;
+        let search = !q.trim().is_empty();
+        let pages = if search { self.pages.len() } else { 0 };
+        if let Some(f) = self.v.found[slot].as_ref().filter(|f| Arc::ptr_eq(&f.page, &page) && (f.pages, f.kind, f.sort) == (pages, kind, sort) && f.q == q) {
             return Some(f.items.clone());
         }
-        let items = Rc::new(filter(self.library(), kind, q));
-        self.v.found[whole as usize] = Some(Found { page, kind, q: q.to_owned(), items: items.clone() });
+        // A search looks into folders too. Those that are not loaded yet join in when they arrive.
+        let (mut lists, mut n, mut seen) = (vec![page.clone()], 0, HashSet::new());
+        while search && n < lists.len() {
+            if let Page::Library(l) = &*lists[n].clone() {
+                for i in l.items.iter().filter(|i| i.kind == LibraryKind::Folder && seen.insert(i.uri.clone())) {
+                    let folder = Route::Library(i.uri.clone());
+                    self.ensure(&folder);
+                    lists.extend(self.pages.get(&folder).cloned())
+                }
+            }
+            n += 1
+        }
+        let all = lists.iter().flat_map(|p| match &**p {
+            Page::Library(l) => &l.items[..],
+            _ => &[],
+        });
+        let items = Rc::new(filter(all, kind, &q, sort));
+        self.v.found[slot] = Some(Found { page, pages, kind, sort, q, items: items.clone() });
         Some(items)
     }
     fn places(&self) -> [(Icon, &'static str, Route, bool); 3] {
@@ -135,12 +204,16 @@ impl Desk {
         let index = sidebar_index(&route).unwrap_or_default();
         self.navigate_side(route, index)
     }
-    fn fold_library(&mut self, compact: bool) {
-        self.extra.compact = compact;
-        self.save()
+    pub fn fold_library(&mut self, fold: bool) {
+        if self.v.library_narrow {
+            self.v.library_open = !fold
+        } else if self.extra.compact != fold {
+            self.extra.compact = fold;
+            self.save()
+        }
     }
-    /// The library column: search, places, and everything saved, by name or as a grid of covers.
-    pub fn shelf(&mut self, ui: &mut Ui, grid: bool) {
+    /// The library column: search, places, and everything saved.
+    pub fn shelf(&mut self, ui: &mut Ui) {
         let a = ui.available();
         let w = a.width() - 32.;
         self.history_buttons(ui, sub(a, 8., 12., 68., 36.));
@@ -167,25 +240,77 @@ impl Desk {
         if icon(ui, "fold", sub(b, name + 4., 0., 28., 28.), Icon::ChevronLeft, "Show covers only", false) {
             self.fold_library(true)
         }
-        let page = self.route == Route::library();
-        if icon(ui, "grid", sub(b, w - 64., 0., 28., 28.), Icon::Grid, if grid { "Show names" } else { "Open as a grid" }, grid || page) {
-            if !self.v.grid_fits {
-                // The grid takes the place of the page then.
-                self.visit(Route::library())
-            } else {
-                self.extra.library_grid = !grid;
-                self.save();
-                // One grid is enough.
-                if page && !grid {
-                    self.history_back()
-                }
-            }
+        if icon(ui, "search", sub(b, w - 92., 0., 28., 28.), Icon::Search, "Search in Library", self.v.library_search) {
+            self.search_library(ui.ctx, !self.v.library_search)
         }
+        self.sort_button(ui, sub(b, w - 60., 0., 28., 28.), "Sort and view");
         if icon(ui, "create", sub(b, w - 28., 0., 28., 28.), Icon::Plus, "Create playlist or folder", false) {
             self.popup(ui.ctx, Menu::Create)
         }
-        let kinds = self.kinds(ui, sub(a, 16., 208., w, 28.));
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 216. + kinds), max: a.max }, false, grid)
+        let mut y = 208.;
+        if self.v.library_search {
+            let r = ui.in_rect("library-find", sub(a, 16., y, w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.library_query).search().hint("Name or creator").width(w)));
+            ui.ctx.access_label(r.id, "Library search");
+            if std::mem::take(&mut self.v.library_focus) {
+                ui.ctx.set_focus(Some(r.id))
+            }
+            self.v.library_typing = r.focused;
+            self.v.editing |= r.focused;
+            y += 46.
+        }
+        let kinds = self.kinds(ui, sub(a, 16., y, w, 28.));
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8. + kinds), max: a.max }, false)
+    }
+    /// Opens or closes the search of the library alone. It leaves the page next to it as it is.
+    pub fn search_library(&mut self, ctx: &mut Context, on: bool) {
+        self.v.library_search = on;
+        self.v.library_focus = on;
+        self.v.library_query.clear();
+        if !on && std::mem::take(&mut self.v.library_typing) {
+            ctx.set_focus(None)
+        }
+    }
+    pub fn sort_id() -> Id {
+        Id::new("library-sort")
+    }
+    fn sort_button(&mut self, ui: &mut Ui, a: Rect, label: &str) {
+        self.v.library_sort = a;
+        let on = ui.ctx.popup_open(Self::sort_id());
+        if icon(ui, "sort", a, Icon::Sort, label, on) {
+            ui.ctx.toggle_popup(Self::sort_id())
+        }
+    }
+    /// Sort orders, and views of the column. It stays open, so they can be tried one after another.
+    pub fn library_menu(&mut self, ctx: &mut Context) {
+        let anchor = std::mem::take(&mut self.v.library_sort);
+        if anchor.width() < 1. && ctx.popup_open(Self::sort_id()) {
+            ctx.set_popup(Self::sort_id(), false)
+        }
+        rust_glass::widgets::popup::popup(ctx, Self::sort_id(), anchor, 208., |ui| {
+            let title = |ui: &mut Ui, s: &str| {
+                let a = row(ui, 28.);
+                text(ui, sub(a, 12., 2., a.width() - 24., 26.), s, 12.5, Weight::Semibold, MUTED)
+            };
+            let before = (self.extra.library_sort, self.extra.library_view);
+            title(ui, "Sort by");
+            for (sort, label) in LibrarySort::ALL {
+                if ui.add(MenuItem::new(label).checked(sort == before.0)).clicked() {
+                    self.extra.library_sort = sort
+                }
+            }
+            // The page of the library is always a grid.
+            if !self.v.rail {
+                title(ui, "View as");
+                for (view, label, i) in LibraryView::ALL {
+                    if ui.add(MenuItem::new(label).icon(i).checked(view == before.1)).clicked() {
+                        self.extra.library_view = view
+                    }
+                }
+            }
+            if before != (self.extra.library_sort, self.extra.library_view) {
+                self.save()
+            }
+        })
     }
     /// Filters for the kinds the library has, in as many lines as they need. Returns their height.
     fn kinds(&mut self, ui: &mut Ui, a: Rect) -> f32 {
@@ -206,7 +331,7 @@ impl Desk {
         }
         28. + 32. * at.last().map_or(0, |p| p.1) as f32
     }
-    fn items(&mut self, ui: &mut Ui, a: Rect, rail: bool, grid: bool) {
+    fn items(&mut self, ui: &mut Ui, a: Rect, rail: bool) {
         let route = Route::library();
         let line = sub(a, 16., 4., a.width() - 32., 36.);
         let Some(items) = self.found(rail) else {
@@ -223,19 +348,30 @@ impl Desk {
             return;
         };
         if items.is_empty() {
-            let q = self.v.query.trim();
+            let q = if self.v.library_search { &self.v.library_query } else { &self.v.query }.trim();
             let what = self.v.kind.map_or("Nothing".into(), |k| format!("No {}", KINDS[k].to_lowercase()));
             let s = if q.is_empty() { format!("{what} in your library yet") } else { format!("{what} in your library for “{q}”") };
             text(ui, line, &s, 13., Weight::Regular, MUTED);
             return;
         }
-        let h = if rail { RAIL_ITEM } else { ITEM };
+        let (sort, view) = (self.extra.library_sort, self.extra.library_view);
+        let (shape, h, cols) = match view {
+            _ if rail => (Shape::Cover(RAIL_ITEM - 8.), RAIL_ITEM, 1),
+            LibraryView::CompactList => (Shape::Line, LINE, 1),
+            LibraryView::CompactGrid => {
+                let w = a.width() - 24.;
+                let cols = (w / (SMALL_COVER + 8.)).round().max(2.) as usize;
+                (Shape::Cover(w / cols as f32 - 8.), w / cols as f32, cols)
+            }
+            _ => (Shape::Row, ITEM, 1),
+        };
         self.v.shelf_row = self.v.shelf_row.min(items.len() - 1);
         let mut moved = None;
         ui.in_rect("list", a, |ui| {
             ui.spacing = 0.;
+            let grid = !rail && view == LibraryView::Grid;
             let key = ui.make_id("filter");
-            let now = if rail { Id::new("all") } else { Id::new((self.v.kind, &self.v.query)) };
+            let now = if rail { Id::new(sort) } else { Id::new((self.v.kind, &self.v.query, &self.v.library_query, sort, view)) };
             if ui.ctx.try_get::<Id>(key) != Some(now) {
                 ui.ctx.set(key, now);
                 set_scroll_offset(ui, if grid { "covers" } else { "items" }, Vec2::ZERO);
@@ -243,18 +379,21 @@ impl Desk {
             if grid {
                 // The filter stays, so several matches can be opened in a row.
                 let q = self.v.query.clone();
-                ScrollArea::new().id("covers").content_width(a.width() - 32.).fade(8., 24.).insets(6., 16.).show(ui, |ui| self.covers(ui, &items));
+                ScrollArea::new().id("covers").content_width(a.width() - 32.).fade(8., 24.).insets(6., 16.).show(ui, |ui| self.covers(ui, &items, COVER));
                 self.v.query = q;
                 return;
             }
-            ScrollArea::new().id("items").fade(8., 24.).insets(0., 12.).show_rows(ui, h, items.len(), |ui, range| {
-                for n in range {
+            ScrollArea::new().id("items").fade(8., 24.).insets(0., 12.).show_rows(ui, h, items.len().div_ceil(cols), |ui, range| {
+                for line in range {
                     let b = row(ui, h);
-                    if let Some(step) = self.item(ui, b, &items[n], n, rail) {
-                        let next = n.saturating_add_signed(step).min(items.len() - 1);
-                        self.v.shelf_row = next;
-                        ui.ctx.set_focus(Some(ui.make_id(("item", &items[next].uri))));
-                        moved = Some(next as f32 * h)
+                    for n in line * cols..((line + 1) * cols).min(items.len()) {
+                        let c = if cols > 1 { sub(b, 12. + (n % cols) as f32 * h, 0., h, h) } else { b.shrink2(vec2(8., 0.)) };
+                        if let Some(step) = self.item(ui, c, &items[n], n, shape, cols) {
+                            let next = n.saturating_add_signed(step).min(items.len() - 1);
+                            self.v.shelf_row = next;
+                            ui.ctx.set_focus(Some(ui.make_id(("item", &items[next].uri))));
+                            moved = Some((next / cols) as f32 * h)
+                        }
                     }
                 }
             });
@@ -264,10 +403,10 @@ impl Desk {
             }
         })
     }
-    /// One library entry. Returns a step when the arrow keys leave it.
-    fn item(&mut self, ui: &mut Ui, b: Rect, i: &LibraryItem, n: usize, rail: bool) -> Option<isize> {
+    /// One library entry in `c`, with `cols` of them in a line. Returns a step when the arrow keys
+    /// leave it.
+    fn item(&mut self, ui: &mut Ui, c: Rect, i: &LibraryItem, n: usize, shape: Shape, cols: usize) -> Option<isize> {
         let id = ui.make_id(("item", &i.uri));
-        let c = b.shrink2(vec2(8., 0.));
         self.v.right_targets.push((c, Menu::library_item(i)));
         let r = ui.interact(id, c, Sense::Click);
         if let Some(node) = ui.access(id, rust_glass::accessibility::Role::Button, c) {
@@ -282,36 +421,50 @@ impl Desk {
         let t = ui.ctx.animate_bool(id.with("on"), open, Tuning::SNAP);
         let plays = self.audio.is_context_active(route.as_ref().map_or(&i.uri, |r| r.uri()));
         ui.painter().fill(c, 12., Color::white(0.14 * t + 0.07 * h * (1. - t)));
-        let z = if rail { 44. } else { 34. };
-        let art = if rail { Rect::from_center_size(b.center(), Vec2::splat(z)) } else { sub(c, 8., 5., z, z) };
-        if i.kind == LibraryKind::Folder {
-            folder_art(ui, art)
-        } else {
-            self.cover(ui, art, &i.art, i.kind == LibraryKind::Artist, item_icon(i))
+        let color = if plays { ACCENT } else { WHITE };
+        let line = item_line(i);
+        match shape {
+            Shape::Cover(z) => {
+                let art = Rect::from_center_size(c.center(), Vec2::splat(z));
+                self.item_art(ui, art, i);
+                if plays {
+                    let m = Rect::from_center_size(art.max - vec2(9., 9.), vec2(20., 20.));
+                    ui.painter().fill(m, 6., INK.fade(0.9));
+                    bars(ui, m.center(), 11., self.audio.is_playing())
+                }
+                if r.hovered && cols > 1 {
+                    tooltip(ui.ctx, id, c, &i.name)
+                } else if r.hovered {
+                    beside(ui, id, c, &i.name)
+                }
+            }
+            Shape::Row => {
+                self.item_art(ui, sub(c, 8., 5., 36., 36.), i);
+                let w = c.width() - 54. - if plays { 32. } else { 8. };
+                // Without a second line the name sits in the middle.
+                let y = if line.is_empty() && !i.pinned { 12. } else { 4. };
+                text(ui, sub(c, 54., y, w, 21.), &i.name, 14.5, Weight::Semibold, color);
+                let pin = if i.pinned { 16. } else { 0. };
+                if i.pinned {
+                    ui.painter().icon(vec2(c.left() + 60., c.top() + 33.), 13., Icon::Pin, ACCENT)
+                }
+                text(ui, sub(c, 54. + pin, 24., w - pin, 18.), &line, 12.5, Weight::Regular, MUTED)
+            }
+            Shape::Line => {
+                let w = c.width() - 16. - if plays || i.pinned { 24. } else { 0. };
+                let name = ui.ctx.measure(&i.name, 14., Weight::Semibold).x + 10.;
+                text(ui, sub(c, 8., 0., w, c.height()), &i.name, 14., Weight::Semibold, color);
+                // Less than this holds no word.
+                if w - name > 40. {
+                    text(ui, sub(c, 8. + name, 0.5, w - name, c.height()), &line, 12.5, Weight::Regular, MUTED)
+                }
+                if i.pinned && !plays {
+                    ui.painter().icon(vec2(c.right() - 16., c.center().y), 13., Icon::Pin, ACCENT)
+                }
+            }
         }
-        if rail {
-            if plays {
-                let m = Rect::from_center_size(art.max - vec2(9., 9.), vec2(20., 20.));
-                ui.painter().fill(m, 6., INK.fade(0.9));
-                bars(ui, m.center(), 11., self.audio.is_playing())
-            }
-            if r.hovered {
-                beside(ui, id, c, &i.name)
-            }
-        } else {
-            let w = c.width() - 52. - if plays { 32. } else { 8. };
-            let line = item_line(i);
-            // Without a second line the name sits in the middle.
-            let y = if line.is_empty() && !i.pinned { 12. } else { 4. };
-            text(ui, sub(c, 52., y, w, 20.), &i.name, 14., Weight::Semibold, if plays { ACCENT } else { WHITE });
-            let pin = if i.pinned { 16. } else { 0. };
-            if i.pinned {
-                ui.painter().icon(vec2(c.left() + 58., c.top() + 32.), 13., Icon::Pin, ACCENT)
-            }
-            text(ui, sub(c, 52. + pin, 23., w - pin, 17.), &line, 12., Weight::Regular, MUTED);
-            if plays {
-                bars(ui, vec2(c.right() - 18., c.center().y), 14., self.audio.is_playing())
-            }
+        if plays && !matches!(shape, Shape::Cover(_)) {
+            bars(ui, vec2(c.right() - 18., c.center().y), 14., self.audio.is_playing())
         }
         ui.focus_ring(id, c.shrink(3.), 10.);
         if r.hovered {
@@ -334,17 +487,26 @@ impl Desk {
         if !r.focused {
             return None;
         }
-        [(Key::Down, 1), (Key::Up, -1)].into_iter().find(|(k, _)| ui.ctx.input.take_key(*k)).map(|(_, step)| step)
+        let line = cols as isize;
+        let keys = [(Key::Down, line), (Key::Up, -line), (Key::Right, 1), (Key::Left, -1)];
+        let keys = &keys[..if cols > 1 { 4 } else { 2 }];
+        keys.iter().find(|(k, _)| ui.ctx.input.take_key(*k)).map(|(_, step)| *step)
     }
-    /// The library when only covers fit. `unfold` offers the way back to names.
-    pub fn rail(&mut self, ui: &mut Ui, unfold: bool) {
+    fn item_art(&mut self, ui: &mut Ui, a: Rect, i: &LibraryItem) {
+        if i.kind == LibraryKind::Folder {
+            folder_art(ui, a)
+        } else {
+            self.cover(ui, a, &i.art, i.kind == LibraryKind::Artist, item_icon(i))
+        }
+    }
+    /// The library folded to covers. A press on its edge opens it again.
+    pub fn rail(&mut self, ui: &mut Ui) {
         let a = ui.available();
-        self.history_buttons(ui, sub(a, 8., 12., 52., 32.));
         let find = (Icon::Search, "Search", Route::Search(String::new()), matches!(self.route, Route::Search(_)));
         let all = (Icon::Library, "Library", Route::library(), matches!(self.route, Route::Library(_)));
         let places = std::iter::once(find).chain(self.places()).chain([all]);
         for (n, (i, label, route, on)) in places.enumerate() {
-            let b = sub(a, 12., 48. + n as f32 * 36., 44., 34.);
+            let b = sub(a, a.width() * 0.5 - 22., 12. + n as f32 * 36., 44., 34.);
             let (r, h) = hit(ui, label, b, label);
             let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
             ui.painter().fill(b, 12., Color::white(0.14 * t + 0.07 * h * (1. - t)));
@@ -357,29 +519,15 @@ impl Desk {
                 self.visit(route)
             }
         }
-        let dj = self.dj_access == Some(true);
-        let mut low = a.height() - 42.;
-        self.me(ui, sub(a, 19., low, 30., 30.));
-        if dj {
-            low -= 42.
+        let mut y = 192.;
+        self.dj_button(sub(a, a.width() * 0.5 - 17., y + 2., 34., 34.));
+        if self.dj_access == Some(true) {
+            y += 40.
         }
-        self.dj_button(sub(a, 17., low, 34., 34.));
-        if unfold {
-            low -= 38.;
-            let b = sub(a, 12., low, 44., 34.);
-            if icon(ui, "unfold", b, Icon::ChevronRight, "", false) {
-                self.fold_library(false)
-            }
-            let id = ui.make_id("unfold");
-            ui.ctx.access_label(id, "Show names");
-            if ui.ctx.input.pointer.is_some_and(|p| b.contains(p)) {
-                beside(ui, id, b, "Show names")
-            }
-        }
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 236.), max: vec2(a.right(), a.top() + low - 4.) }, true, false)
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8.), max: a.max }, true)
     }
     /// The library as covers, for people who search by eye. It follows the filters of the column.
-    pub fn library_page(&mut self, ui: &mut Ui, route: &Route, l: &LibraryV3) {
+    pub fn library_page(&mut self, ui: &mut Ui, route: &Route) {
         ui.spacing = 0.;
         let root = route.uri().is_empty();
         let name = self.library().iter().find(|i| i.uri == route.uri()).map_or("Library".into(), |i| i.name.clone());
@@ -387,25 +535,26 @@ impl Desk {
         ui.space(12.);
         if root && self.v.rail {
             let a = Rect::from_min_size(ui.next_pos(), vec2(ui.available_width(), 32.));
-            let kinds = self.kinds(ui, sub(a, 0., 0., (a.width() - 44.).min(480.), 28.));
+            let kinds = self.kinds(ui, sub(a, 0., 0., (a.width() - 80.).min(480.), 28.));
             row(ui, kinds);
+            self.sort_button(ui, sub(a, a.width() - 68., -2., 32., 32.), "Sort");
             if icon(ui, "create", sub(a, a.width() - 32., -2., 32., 32.), Icon::Plus, "Create playlist or folder", false) {
                 self.popup(ui.ctx, Menu::Create)
             }
             ui.space(16.);
         }
-        let found = if root { self.found(false).unwrap_or_default() } else { Rc::default() };
-        let items = if root { &found[..] } else { &l.items[..] };
+        let items = if root { self.found(false) } else { self.sorted(2, route, None, String::new()) }.unwrap_or_default();
         if items.is_empty() {
             let (title, hint) = if root { ("Nothing here", "Choose another filter, or clear the search") } else { ("This folder is empty", "Move playlists here from their menu") };
             state(ui, if root { Icon::Library } else { Icon::Folder }, title, hint, None);
             return;
         }
-        self.covers(ui, items)
+        self.covers(ui, &items, self.look.card)
     }
-    fn covers(&mut self, ui: &mut Ui, items: &[LibraryItem]) {
+    /// Covers about `wish` wide with their names below, as many in a line as fit.
+    fn covers(&mut self, ui: &mut Ui, items: &[LibraryItem], wish: f32) {
         let w = ui.available_width();
-        let cols = ((w + 18.) / (self.look.card + 18.)).round().max(2.) as usize;
+        let cols = ((w + 18.) / (wish + 18.)).round().max(2.) as usize;
         let z = (w + 18.) / cols as f32 - 18.;
         for (n, b) in cells(ui, items.len(), cols, vec2(18., 20.), z + 46.) {
             let i = &items[n];
@@ -971,12 +1120,33 @@ mod tests {
     }
     #[test]
     fn filters_by_kind_and_text_and_keeps_pins_on_top() {
-        let item = |name: &str, kind, pinned| LibraryItem { name: name.into(), kind, pinned, ..Default::default() };
+        let item = |name: &str, kind, pinned| LibraryItem { name: name.into(), uri: name.into(), kind, pinned, ..Default::default() };
         let all = [item("Ochre", LibraryKind::Album, false), item("Road", LibraryKind::Playlist, false), item("Дорога", LibraryKind::Playlist, true)];
-        let names = |kind, q| filter(&all, kind, q).into_iter().map(|i| i.name).collect::<Vec<_>>();
-        assert_eq!(names(None, ""), ["Дорога", "Ochre", "Road"]);
+        let names = |kind, q| filter(all.iter(), kind, q, LibrarySort::Recents).into_iter().map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(names(None, ""), ["Дорога", "Ochre", "Road"], "without dates the order stays as it came");
         assert_eq!(names(Some(0), ""), ["Дорога", "Road"]);
         assert_eq!(names(None, " дОРо "), ["Дорога"]);
         assert!(names(Some(2), "").is_empty());
+        let vera = LibraryItem { subtitle: "Artist".into(), ..item("Vera", LibraryKind::Artist, false) };
+        assert!(filter([vera].iter(), None, "artist", LibrarySort::Name).is_empty(), "every artist is an Artist");
+        let twice = [item("Road", LibraryKind::Playlist, false), item("Road", LibraryKind::Playlist, false)];
+        assert_eq!(filter(twice.iter(), None, "road", LibrarySort::Name).len(), 1, "a list and its folder both have it");
+    }
+    #[test]
+    fn sorts_the_library_four_ways() {
+        let item = |name: &str, kind, by: &str, added: &str, played: &str| LibraryItem { name: name.into(), kind, subtitle: by.into(), added_at: added.into(), played_at: played.into(), ..Default::default() };
+        let all = [
+            item("Mix", LibraryKind::Playlist, "You", "2026-01-05T00:00:00Z", ""),
+            item("Trips", LibraryKind::Folder, "", "", ""),
+            item("ember", LibraryKind::Album, "Vera Lund", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"),
+            item("Night Ferry", LibraryKind::Artist, "Artist", "2026-01-09T00:00:00Z", ""),
+            item("Liked Songs", LibraryKind::LikedSongs, "", "", ""),
+            item("Coast", LibraryKind::Playlist, "31abcdefghijklmnopqrstuvw0xy", "2026-01-03T00:00:00Z", "2025-12-01T00:00:00Z"),
+        ];
+        let names = |sort| filter(all.iter(), None, "", sort).into_iter().map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(names(LibrarySort::Recents), ["Liked Songs", "ember", "Night Ferry", "Mix", "Coast", "Trips"]);
+        assert_eq!(names(LibrarySort::Added), ["Liked Songs", "Night Ferry", "Mix", "Coast", "ember", "Trips"]);
+        assert_eq!(names(LibrarySort::Name), ["Coast", "ember", "Liked Songs", "Mix", "Night Ferry", "Trips"]);
+        assert_eq!(names(LibrarySort::Creator), ["Liked Songs", "Mix", "Night Ferry", "ember", "Coast", "Trips"], "a generated name is no creator");
     }
 }

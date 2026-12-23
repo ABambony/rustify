@@ -2415,6 +2415,9 @@ pub struct LibraryItem {
     pub color: Option<u32>,
     pub pinned: bool,
     pub count: Option<u64>,
+    /// When it was saved and last played, in ISO 8601. Empty when Spotify does not tell.
+    pub added_at: String,
+    pub played_at: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2460,9 +2463,12 @@ pub fn parse_library_v3_page(v: &Value, viewer: Option<&str>) -> LibraryV3 {
             continue;
         }
         let pinned = it.get("pinned").and_then(|x| x.as_bool()).unwrap_or(false);
+        let stamp = |at: &str| it.pointer(at).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let mut entry = LibraryItem {
             uri: uri.clone(),
             pinned,
+            added_at: stamp("/addedAt/isoString"),
+            played_at: stamp("/playedAt/isoString"),
             ..Default::default()
         };
         match typename {
@@ -2551,6 +2557,12 @@ pub fn parse_library_v3_page(v: &Value, viewer: Option<&str>) -> LibraryV3 {
                 entry.name = data
                     .get("name")
                     .or_else(|| data.pointer("/profile/name"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                entry.subtitle = data
+                    .pointer("/publisher/name")
+                    .or_else(|| data.pointer("/authorsV2/0/name"))
                     .and_then(|x| x.as_str())
                     .unwrap_or("")
                     .to_string();
@@ -3512,14 +3524,16 @@ mod tests {
     #[test]
     fn parses_library_v3_items() {
         let v = json!({"data": {"me": {"libraryV3": {
-            "totalCount": 6,
+            "totalCount": 8,
             "items": [
-                {"pinned": true, "item": {"__typename": "LibraryPseudoPlaylistResponseWrapper",
+                {"pinned": true, "addedAt": null, "item": {"__typename": "LibraryPseudoPlaylistResponseWrapper",
                     "_uri": "spotify:collection:tracks", "data": {
                         "__typename": "PseudoPlaylist", "name": "Liked Songs", "count": 103,
                         "uri": "spotify:collection:tracks",
                         "image": {"sources": [{"url": "https://liked/300", "width": 300}]}}}},
-                {"pinned": false, "item": {"__typename": "PlaylistResponseWrapper",
+                {"pinned": false, "addedAt": {"isoString": "2026-03-01T10:00:00Z"},
+                    "playedAt": {"isoString": "2026-12-22T19:00:00Z"},
+                    "item": {"__typename": "PlaylistResponseWrapper",
                     "_uri": "spotify:playlist:p1", "data": {
                         "__typename": "Playlist", "name": "My list",
                         "ownerV2": {"data": {"username": "viewer"}},
@@ -3538,12 +3552,23 @@ mod tests {
                         "coverArt": {"sources": [{"url": "https://al/300", "width": 300}]}}}},
                 {"pinned": false, "item": {"__typename": "LibraryFolderResponseWrapper",
                     "_uri": "spotify:user:viewer:folder:abc123", "data": {
-                        "__typename": "Folder", "name": "Folder", "playlistCount": 2}}}
+                        "__typename": "Folder", "name": "Folder", "playlistCount": 2}}},
+                {"pinned": false, "item": {"__typename": "PodcastResponseWrapper",
+                    "_uri": "spotify:show:s1", "data": {
+                        "__typename": "Podcast", "name": "Show", "publisher": {"name": "Pub"}}}},
+                {"pinned": false, "item": {"__typename": "AudiobookResponseWrapper",
+                    "_uri": "spotify:show:b1", "data": {
+                        "__typename": "Audiobook", "name": "Book", "authorsV2": [{"name": "Author"}]}}}
             ]
         }}}});
         let lib = parse_library_v3_page(&v, Some("viewer"));
-        assert_eq!(lib.total_count, 6);
-        assert_eq!(lib.items.len(), 5);
+        assert_eq!(lib.total_count, 8);
+        assert_eq!(lib.items.len(), 7);
+        assert_eq!((lib.items[0].added_at.as_str(), lib.items[0].played_at.as_str()), ("", ""));
+        assert_eq!(lib.items[1].added_at, "2026-03-01T10:00:00Z");
+        assert_eq!(lib.items[1].played_at, "2026-12-22T19:00:00Z");
+        assert_eq!((lib.items[5].kind, lib.items[5].subtitle.as_str()), (LibraryKind::Show, "Pub"));
+        assert_eq!((lib.items[6].kind, lib.items[6].subtitle.as_str()), (LibraryKind::Audiobook, "Author"));
         assert_eq!(lib.items[0].kind, LibraryKind::LikedSongs);
         assert_eq!(lib.items[0].count, Some(103));
         assert!(lib.items[0].pinned);

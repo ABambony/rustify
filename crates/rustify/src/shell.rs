@@ -3,42 +3,24 @@
 use super::*;
 use rust_glass::geometry::lerp;
 
-/// Width of the library when only covers fit.
-const RAIL: f32 = 68.;
-/// Narrowest and widest the library gets with names.
-const NAMES: (f32, f32) = (280., 420.);
-/// Narrowest library that shows a grid: three covers in a row.
-const GRID_MIN: f32 = 584.;
+/// Width of the library when it is folded to covers.
+const RAIL: f32 = 70.;
+/// The narrowest library with names. How wide it gets is up to the page.
+const SHELF_MIN: f32 = 280.;
 /// The page next to the library keeps this, however far the edge between them is dragged.
 const PAGE_MIN: f32 = 420.;
 /// Between a panel and the page next to it, on top of the margin.
 const GUTTER: f32 = 12.;
-/// Narrower windows show the library as a rail, and with the inspector open already these.
+/// Narrower windows fold the library by themselves, and with the inspector open already these.
 const NARROW: f32 = 940.;
 const NARROW_WITH_PANE: f32 = 1100.;
 const PLAYER: f32 = 980.;
 const SLIDE: Tuning = Tuning::new(0.28, 1.);
 
-/// What the library shows, and how wide it is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Shelf {
-    Rail,
-    Names(f32),
-    Grid(f32),
-}
-/// What becomes of the library when its edge is dragged to `w`, with `room` for it. Between a
-/// rail, names and a grid is nothing, so it goes to the closest.
-fn shelf_at(w: f32, room: f32) -> Shelf {
-    let names = w.clamp(NAMES.0, NAMES.1.min(room).max(NAMES.0));
-    let grid = w.clamp(GRID_MIN, room.max(GRID_MIN));
-    let far = |x: f32| (w - x).abs();
-    if far(RAIL) < far(names) {
-        Shelf::Rail
-    } else if room >= GRID_MIN && far(grid) < far(names) {
-        Shelf::Grid(grid)
-    } else {
-        Shelf::Names(names)
-    }
+/// Width of the library when its edge is dragged to `w`, with `room` for it. `None` folds it: there
+/// is nothing between covers and names, so it goes to the closest.
+fn shelf_at(w: f32, room: f32) -> Option<f32> {
+    (w > (RAIL + SHELF_MIN) * 0.5).then(|| w.clamp(SHELF_MIN, room.max(SHELF_MIN)))
 }
 
 impl Desk {
@@ -56,11 +38,13 @@ impl Desk {
             ctx.set_focus(None)
         } else if self.dj.open {
             self.dj_escape(ctx);
-        } else if ctx.popup_open(Self::more_id()) {
-            ctx.set_popup(Self::more_id(), false)
+        } else if let Some(id) = [Self::more_id(), Self::sort_id()].into_iter().find(|id| ctx.popup_open(*id)) {
+            ctx.set_popup(id, false)
         } else if self.v.search_history_open {
             self.v.search_history_open = false;
             ctx.set_focus(None)
+        } else if self.v.library_typing {
+            self.search_library(ctx, false)
         } else if self.v.searching || !self.v.query.is_empty() && !self.v.expanded {
             self.leave_search(ctx)
         } else if self.v.editing {
@@ -69,8 +53,10 @@ impl Desk {
             self.v.fullscreen = false
         } else if self.v.pane != Pane::None {
             self.v.pane = Pane::None
-        } else {
+        } else if self.v.expanded {
             self.v.expanded = false
+        } else if self.v.library_search {
+            self.search_library(ctx, false)
         }
         self.v.editing = false
     }
@@ -245,27 +231,29 @@ impl Desk {
     fn layout(&mut self, ctx: &mut Context) {
         let (t, s) = (self.look, ctx.screen);
         let gap = t.gap;
+        self.v.library_typing = false;
         // Only Windows draws its title strip inside the window.
         let top = if cfg!(windows) && !self.v.fullscreen { 42. } else { gap };
         let side_open = self.v.pane != Pane::None;
         if side_open {
             self.v.last_pane = self.v.pane;
         }
-        let roomy = s.width() >= if side_open { NARROW_WITH_PANE } else { NARROW };
         let room = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN - if side_open { t.side + gap } else { 0. };
-        self.v.grid_fits = room >= GRID_MIN;
-        let edge = (roomy && !self.v.fullscreen).then(|| self.pull_library(ctx, room));
-        self.v.rail = !roomy || self.extra.compact;
+        // Zoom leaves the smallest window a hair short of its size.
+        let fits = room > SHELF_MIN - 0.5;
+        // What is opened by hand in a narrow window folds again with the next wide one.
+        self.v.library_narrow = s.width() < if side_open { NARROW_WITH_PANE } else { NARROW };
+        self.v.library_open &= self.v.library_narrow;
+        let edge = (fits && !self.v.fullscreen).then(|| self.pull_library(ctx, room));
+        self.v.rail = !fits || if self.v.library_narrow { !self.v.library_open } else { self.extra.compact };
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
-        let grid = slide(ctx, "library-grid", self.extra.library_grid && self.v.grid_fits);
         let pane = slide(ctx, "inspector", side_open);
         let away = slide(ctx, "library-away", self.v.fullscreen && self.v.expanded);
         let expand = slide(ctx, "stage", self.v.expanded);
 
         let h = s.bottom() - top - gap;
-        let (names, wide) = self.library_widths(s.width(), room);
-        let w = lerp(lerp(names, wide, grid), RAIL, fold);
+        let w = lerp(self.library_width(room), RAIL, fold);
         let shelf = rect(gap - (w + gap) * away, top, w, h);
         let inspector = rect(s.right() - (t.side + gap) * pane, top, t.side, h);
         let area = Rect { min: vec2(shelf.right() + gap, s.top()), max: vec2(inspector.left() - gap, s.bottom()) };
@@ -274,7 +262,7 @@ impl Desk {
         if away < 0.999 {
             Panel::new("library", shelf).padding(0.).corner(t.radius).show(ctx, |ui| {
                 ui.clip = ui.clip.intersect(shelf);
-                if fold > 0.5 { self.rail(ui, roomy) } else { self.shelf(ui, grid > 0.5) }
+                if fold > 0.5 { self.rail(ui) } else { self.shelf(ui) }
             });
         } else {
             self.dj_button(rect(-99., -99., 32., 32.))
@@ -306,44 +294,45 @@ impl Desk {
             Panel::new("inspector", inspector).padding(16.).corner(t.radius).show(ctx, |ui| self.inspector(ui));
         }
         self.recent_searches(ctx);
+        self.library_menu(ctx);
         self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar_w })
     }
-    /// Width of the library with names, and as a grid.
-    fn library_widths(&self, window: f32, room: f32) -> (f32, f32) {
-        let or = |w: f32, usual: f32| if w > 0. { w } else { usual };
-        let names = or(self.extra.library_width, self.look.side).min(room);
-        let grid = or(self.extra.library_grid_width, (window * 0.55).round());
-        (names, grid.clamp(GRID_MIN, room.max(GRID_MIN)))
+    /// Width of the library when it is open.
+    fn library_width(&self, room: f32) -> f32 {
+        let w = if self.extra.library_width > 0. { self.extra.library_width } else { self.look.side };
+        w.clamp(SHELF_MIN, room.max(SHELF_MIN))
     }
-    /// Resizes the library while its edge is held, or with the arrow keys.
+    /// Resizes the library while its edge is held, or with the arrow keys. A press without a drag
+    /// opens a folded one.
     fn pull_library(&mut self, ctx: &mut Context, room: f32) -> Response {
         let id = Id::new("library-edge");
         let layer = ctx.layer(id, Order::Bar);
         let r = ctx.interact(id, self.v.library_edge, Rect::EVERYTHING, layer, Sense::Drag);
-        let (names, grid) = self.library_widths(ctx.screen.width(), room);
-        let now = if self.extra.compact { RAIL } else if self.extra.library_grid && self.v.grid_fits { grid } else { names };
+        let (folded, open) = (self.v.rail, self.library_width(room));
+        let now = if folded { RAIL } else { open };
         let mut to = None;
         if r.pressed {
             self.v.library_pull = now
         } else if r.held && r.delta.x != 0. {
             self.v.library_pull += r.delta.x;
             to = Some(self.v.library_pull)
+        } else if r.released && folded && (self.v.library_pull - RAIL).abs() < 4. {
+            to = Some(open)
         }
-        for (key, by) in [(Key::Left, -1.), (Key::Right, 1.)] {
-            if r.focused && ctx.input.take_key(key) {
-                // Longer where a short step would lead nowhere, as from names to a rail.
-                let far = shelf_at(now + 20. * by, room) == shelf_at(now, room);
-                to = Some(now + by * if far { 150. } else { 20. })
+        if r.focused && folded && (ctx.input.take_key(Key::Right) || ctx.input.take_key(Key::Enter)) {
+            to = Some(open)
+        } else if r.focused && !folded {
+            if ctx.input.take_key(Key::Right) {
+                to = Some(now + 20.)
+            } else if ctx.input.take_key(Key::Left) {
+                // A step below the narrowest is as far as the covers.
+                to = Some(if now > SHELF_MIN { (now - 20.).max(SHELF_MIN) } else { RAIL })
             }
         }
         if let Some(w) = to {
-            let shelf = shelf_at(w.round(), room);
-            self.extra.compact = shelf == Shelf::Rail;
-            match shelf {
-                Shelf::Rail => (),
-                Shelf::Names(w) => (self.extra.library_grid, self.extra.library_width) = (false, w),
-                Shelf::Grid(w) => (self.extra.library_grid, self.extra.library_grid_width) = (true, w),
-            }
+            let w = shelf_at(w.round(), room);
+            self.fold_library(w.is_none());
+            self.extra.library_width = w.unwrap_or(self.extra.library_width)
         }
         if r.released || to.is_some() && !r.held {
             self.save()
@@ -365,6 +354,9 @@ impl Desk {
         let line = Rect::from_center_size(vec2(shelf.right() + gap * 0.5, a.center().y), vec2(3., a.height() - 2. * self.look.radius));
         ui.painter().fill(line, Corner::Capsule, Color::white(0.32 * t));
         ui.focus_ring(r.id, line, 5.);
+        if let Some(p) = r.pointer.filter(|_| r.hovered && self.v.rail) {
+            beside(&mut ui, r.id, Rect::from_center_size(vec2(line.right(), p.y), Vec2::ZERO), "Open library")
+        }
         if let Some(n) = ui.access(r.id, rust_glass::accessibility::Role::Slider, a) {
             n.label("Library width").numeric(shelf.width().into(), RAIL.into(), room.into(), None);
         }
@@ -724,14 +716,11 @@ mod tests {
     use super::*;
     #[test]
     fn the_library_stops_at_its_limits_and_folds_below_them() {
-        assert_eq!(shelf_at(350., 900.), Shelf::Names(350.));
-        assert_eq!(shelf_at(480., 900.), Shelf::Names(NAMES.1));
-        assert_eq!(shelf_at(520., 900.), Shelf::Grid(GRID_MIN));
-        assert_eq!(shelf_at(2000., 900.), Shelf::Grid(900.), "never up to the right side of the window");
-        assert_eq!(shelf_at(2000., 500.), Shelf::Names(NAMES.1), "no room for a grid");
-        assert_eq!(shelf_at(2000., 304.), Shelf::Names(304.), "the page keeps its share");
-        assert_eq!(shelf_at(200., 900.), Shelf::Names(NAMES.0));
-        assert_eq!(shelf_at(150., 900.), Shelf::Rail);
-        assert_eq!(shelf_at(-40., 900.), Shelf::Rail);
+        assert_eq!(shelf_at(350., 900.), Some(350.));
+        assert_eq!(shelf_at(2000., 900.), Some(900.), "never up to the right side of the window");
+        assert_eq!(shelf_at(2000., 279.9), Some(SHELF_MIN), "the smallest window has room for the narrowest one");
+        assert_eq!(shelf_at(200., 900.), Some(SHELF_MIN));
+        assert_eq!(shelf_at(150., 900.), None);
+        assert_eq!(shelf_at(-40., 900.), None);
     }
 }

@@ -13,6 +13,8 @@ const TEXT: f32 = 880.;
 /// Height of a page head, which is also its cover.
 const HEAD: f32 = 132.;
 const TIGHT_HEAD: f32 = 112.;
+/// Height of a compact card.
+const ENTRY: f32 = 64.;
 /// Below this width a page gives its covers up to keep names readable.
 pub const TIGHT: f32 = 440.;
 
@@ -148,7 +150,7 @@ impl Desk {
             (_, None) => self.pending(ui, route),
             (Route::Recents(from), Some(Page::Recent(r))) => self.recents(ui, *from, r),
             (_, Some(p)) => match p {
-                Page::Library(l) => self.library_page(ui, route, l),
+                Page::Library(_) => self.library_page(ui, route),
                 Page::Search(s) => self.results(ui, s),
                 Page::Browse(cards) => self.browse(ui, cards),
                 Page::List(_) | Page::Album(_) | Page::Artist(_) | Page::Track(_) | Page::Show(..) => self.collection(ui, p),
@@ -498,7 +500,7 @@ impl Desk {
         let cols = columns(ui);
         let n = first.cards.len();
         let n = if n > cols { n - n % cols } else { n };
-        for (i, b) in cells(ui, n, cols, vec2(12., 8.), 56.) {
+        for (i, b) in cells(ui, n, cols, vec2(12., 8.), ENTRY) {
             let c = &first.cards[i];
             self.entry(ui, i, b, c, self.audio.is_context_active(&c.uri))
         }
@@ -537,7 +539,7 @@ impl Desk {
             ui.space(20.);
             section_title(ui, if title.is_empty() { "Earlier" } else { &title });
             ui.space(8.);
-            for (n, b) in cells(ui, group.len(), cols, vec2(12., 8.), 56.) {
+            for (n, b) in cells(ui, group.len(), cols, vec2(12., 8.), ENTRY) {
                 let i = &group[n];
                 let round = i.kind == EntityKind::Artist;
                 let c = Card { uri: i.uri.clone(), kind: i.kind, title: i.title.clone(), subtitle: i.subtitle.clone(), art: i.art.clone(), color: i.color, round, track: None };
@@ -750,15 +752,15 @@ impl Desk {
     /// A compact card: cover, name, one grey line. It is the `n`-th on its page, where the same
     /// one may come again, and `on` marks what is playing.
     fn entry(&mut self, ui: &mut Ui, n: usize, b: Rect, c: &Card, on: bool) {
-        let art = sub(b, 4., 4., 48., 48.);
+        let art = sub(b, 4., 4., ENTRY - 8., ENTRY - 8.);
         self.card(ui, ("entry", n, &c.uri), b, c, self.card_target(c), (art, false), |d, ui, r, h| {
             ui.painter().fill(b, 10., Color::white(0.07 + 0.06 * h));
             // Square for artists too, so a grid of these keeps one left edge.
             d.cover(ui, art, &c.art, false, fallback(c));
-            let w = b.width() - 72. - 40. * h.max(on as u8 as f32);
-            text(ui, sub(b, 64., 8., w, 20.), &c.title, 14.5, Weight::Semibold, if on { ACCENT } else { WHITE });
-            text(ui, sub(b, 64., 29., w, 18.), &strip_html(&c.subtitle), 12.5, Weight::Regular, MUTED);
-            let a = sub(b, b.width() - 44., 12., 32., 32.);
+            let w = b.width() - 82. - 44. * h.max(on as u8 as f32);
+            text(ui, sub(b, 72., 10., w, 22.), &c.title, 15., Weight::Semibold, if on { ACCENT } else { WHITE });
+            text(ui, sub(b, 72., 33., w, 19.), &strip_html(&c.subtitle), 13., Weight::Regular, MUTED);
+            let a = sub(b, b.width() - 48., 14., 36., 36.);
             if on && h < 0.99 {
                 let old = ui.opacity;
                 ui.opacity *= 1. - h;

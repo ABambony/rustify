@@ -606,6 +606,21 @@ impl Desk {
             ctx.toast(Some(Icon::Info), "This link isn’t available in the catalog")
         }
     }
+    /// Moves a list that starts to play to the front of Recents, as the next load of the library will.
+    fn touch_library(&mut self) {
+        if !self.audio.is_playing() || self.audio.context_uri == self.v.library_played {
+            return;
+        }
+        self.v.library_played = self.audio.context_uri.clone();
+        let Some(page) = self.pages.get_mut(&Route::library()) else { return };
+        if let Page::Library(l) = Arc::make_mut(page) {
+            let uri = &self.v.library_played;
+            if let Some(i) = l.items.iter_mut().find(|i| library::item_route(i).is_some_and(|r| r.uri() == uri)) {
+                // Sorts after every date Spotify sends.
+                i.played_at = format!("~{:020}", now_ms())
+            }
+        }
+    }
     pub fn library(&self) -> &[LibraryItem] {
         match self.pages.get(&Route::library()).map(AsRef::as_ref) {
             Some(Page::Library(l)) => &l.items,
@@ -1219,6 +1234,7 @@ impl Desk {
         };
         self.track_transition(ctx, &display);
         self.audio = display;
+        self.touch_library();
         self.dj_tick(ctx);
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
