@@ -1268,34 +1268,28 @@ impl Desk {
         }
         let Some(p) = &self.presence else { return };
         let a = &self.audio;
-        if let Some(t) = a.now_playing.as_ref().filter(|_| a.playing || a.paused) {
-            let stamp = if a.paused {
-                a.position_ms as i64
-            } else {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as i64
-                    - a.position_ms as i64
-            };
-            if self.v.last_presence.as_ref().is_some_and(|(u, paused, s)| {
-                *u == t.uri && *paused == a.paused && (s - stamp).abs() < 1100
-            }) {
+        // Discord can show an elapsed timer even for a timestamp-free Listening activity.
+        if let Some(t) = a.now_playing.as_ref().filter(|_| a.playing && !a.paused) {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64
+                - a.position_ms as i64;
+            if self
+                .v
+                .last_presence
+                .as_ref()
+                .is_some_and(|(u, s)| *u == t.uri && (s - stamp).abs() < 1100)
+            {
                 return;
             }
-            self.v.last_presence = Some((t.uri.clone(), a.paused, stamp));
+            self.v.last_presence = Some((t.uri.clone(), stamp));
             let duration = if a.duration_ms > 0 {
                 a.duration_ms
             } else {
                 t.duration_ms
             };
-            let activity =
-                discord::DiscordActivity::for_track(t, a.position_ms, duration, a.paused);
-            if a.paused {
-                p.set_paused(activity)
-            } else {
-                p.set(activity)
-            }
+            p.set(discord::DiscordActivity::for_track(t, a.position_ms, duration));
         } else if self.v.last_presence.take().is_some() {
             p.clear()
         }

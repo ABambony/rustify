@@ -643,7 +643,7 @@ pub struct View {
     pub finished: u64,
     pub saved_at: f64,
     pub snapshot_ready: bool,
-    pub last_presence: Option<(String, bool, i64)>,
+    pub last_presence: Option<(String, i64)>,
     pub pending_play: Option<Route>,
     pub restore: Option<Route>,
     pub started: bool,
