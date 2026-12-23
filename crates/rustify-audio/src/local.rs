@@ -489,7 +489,7 @@ mod tests {
     #[test]
     fn lyric_sidecar_guard_rejects_links_and_oversized_text(){
         use std::os::unix::fs::symlink;
-        let dir=std::env::temp_dir().join(format!("rustify-sidecar-{}-{}",std::process::id(),
+        let dir=std::env::temp_dir().canonicalize().unwrap().join(format!("rustify-sidecar-{}-{}",std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let audio=dir.join("song.wav");
