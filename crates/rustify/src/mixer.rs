@@ -375,6 +375,7 @@ impl Desk {
                     e.preview_until = Some(ui.ctx.time + 3. + blend.length_ms as f64 / 1000. + 1.5);
                 }
             }
+            ui.ctx.request_repaint();
         }
     }
 

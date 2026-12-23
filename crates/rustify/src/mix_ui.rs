@@ -442,11 +442,15 @@ impl Desk {
             ScrollArea::new().id("mix-scroll").height(body_h).bar_inset(2.).show(ui, |ui| {
                 ui.spacing = 0.;
                 let effects = self.extra.mix_effects;
+                let hlabel = if wide { 34. } else { 30. };
+                let hdiv = if wide { 22. } else { 18. };
+                let hpreset = if wide { 40. } else { 36. };
+                let (hctl, gctl) = if wide { (50., 8.) } else { (44., 6.) };
                 let control_rows = if !wide { if effects { 6 } else { 4 } } else { 2 };
-                let ctrl_h = if wide { 2. * 50. + 8. } else { control_rows as f32 * 58. };
-                let promo_h = if effects { 0. } else if wide { 84. } else { 158. };
-                let extra_h = 34. * 2. + 24. + 40. + ctrl_h + promo_h + 72. + if wide { 92. } else { 0. };
-                let card_h = (body_h - extra_h).clamp(if wide { 230. } else { 190. }, if wide { 500. } else { 360. });
+                let ctrl_h = if wide { 2. * hctl + gctl } else { control_rows as f32 * (hctl + gctl) };
+                let promo_h = if effects { 0. } else if wide { 90. } else { 130. };
+                let extra_h = hlabel * 2. + hdiv + hpreset + ctrl_h + promo_h + if wide { 28. + 100. } else { 26. };
+                let card_h = (body_h - extra_h).clamp(if wide { 230. } else { 140. }, if wide { 500. } else { 360. });
                 if wide {
                     let a = row(ui, 92.);
                     if let Some(b) = visual {
@@ -455,9 +459,9 @@ impl Desk {
                     ui.space(8.);
                 }
                 let warn = !self.can_beatmatch(&songs);
-                let a = row(ui, 34.);
+                let a = row(ui, hlabel);
                 self.mix_track_row(ui, a, &songs[0], warn);
-                ui.space(6.);
+                ui.space(if wide { 6. } else { 4. });
                 let wave_rect = row(ui, card_h);
                 if let Some(b) = visual {
                     self.mix_waveform(ui, wave_rect, &mut e, &songs, &b, controls_enabled);
@@ -476,27 +480,27 @@ impl Desk {
                         nav = next;
                     }
                 }
-                ui.space(6.);
-                let a = row(ui, 34.);
+                ui.space(if wide { 6. } else { 4. });
+                let a = row(ui, hlabel);
                 self.mix_track_row(ui, a, &songs[1], warn);
-                ui.space(4.);
-                let a = row(ui, 22.);
+                ui.space(if wide { 4. } else { 2. });
+                let a = row(ui, hdiv);
                 let l = ui.ctx.measure(tr("Presets"), 11., Weight::Medium).x;
                 ui.painter().fill(sub(a, 0., a.center().y, (a.width() - l - 20.) * 0.5, 1.), 0., Color::white(0.07));
                 let cx = a.center().x;
                 let ll = ui.layout_text(tr("Presets"), &TextStyle::new(11.).weight(Weight::Medium));
                 ui.painter().text(vec2(cx - ll.size.x * 0.5, a.center().y - ll.size.y * 0.5), &ll, faint_color());
                 ui.painter().fill(sub(a, cx + l * 0.5 + 10., a.center().y, (a.width() - l - 20.) * 0.5, 1.), 0., Color::white(0.07));
-                let a = row(ui, 40.);
+                let a = row(ui, hpreset);
                 self.mix_presets(ui, a, &mut e, wide, visual);
-                ui.space(12.);
+                ui.space(if wide { 10. } else { 6. });
                 if let Some(b) = blend {
-                    self.mix_controls(ui, &mut e, &songs, &b, wide, controls_enabled, effects);
+                    self.mix_controls(ui, &mut e, &songs, &b, wide, controls_enabled, effects, hctl, gctl);
                 } else {
-                    self.mix_controls_disabled(ui, &mut e, &songs, wide, effects);
+                    self.mix_controls_disabled(ui, &mut e, &songs, wide, effects, hctl, gctl);
                 }
                 if !effects {
-                    ui.space(8.);
+                    ui.space(if wide { 8. } else { 6. });
                     if self.mix_promo(ui, wide) {
                         self.extra.mix_effects = true;
                         self.save();
@@ -520,7 +524,7 @@ impl Desk {
         self.mixer.editor = Some(e);
     }
 
-    fn mix_controls_disabled(&mut self, ui: &mut Ui, e: &mut Editor, songs: &[Track; 2], wide: bool, effects: bool) {
+    fn mix_controls_disabled(&mut self, ui: &mut Ui, e: &mut Editor, songs: &[Track; 2], wide: bool, effects: bool, h: f32, gap: f32) {
         let d = Transition::default();
         let blend = Blend {
             leave_ms: 0,
@@ -532,7 +536,7 @@ impl Desk {
             filter: d.filter,
             ..Default::default()
         };
-        self.mix_controls(ui, e, songs, &blend, wide, false, effects);
+        self.mix_controls(ui, e, songs, &blend, wide, false, effects, h, gap);
     }
 
     fn mix_neighbors(&self, e: &Editor) -> (Option<[Track; 2]>, Option<[Track; 2]>) {
@@ -646,13 +650,11 @@ impl Desk {
         ui.clip = clip;
     }
 
-    fn mix_controls(&mut self, ui: &mut Ui, e: &mut Editor, songs: &[Track; 2], blend: &Blend, wide: bool, enabled: bool, effects: bool) {
+    fn mix_controls(&mut self, ui: &mut Ui, e: &mut Editor, songs: &[Track; 2], blend: &Blend, wide: bool, enabled: bool, effects: bool, h: f32, gap: f32) {
         let auto = self.automatic(blend);
         let mut t = e.draft.unwrap_or(auto);
         let possible = self.can_beatmatch(songs);
         let mut changed = false;
-        let h = 50.;
-        let gap = 8.;
         let volume_labels: Vec<&str> = ["Smooth crossfade", "Overlap", "Fade in fade out", "Cut in fade out", "Fade in cut out", "Center cut", "Crossfade", "Fade in fast out", "Slow in fast out", "Switcheroo"].iter().map(|s| tr(s)).collect();
         let eq_labels: Vec<&str> = ["Center bass swap", "End bass swap", "Start bass swap", "3-band fade", "Quick bass cut", "Long bass cut", "Start fade out", "Bass fade out", "None"].iter().map(|s| tr(s)).collect();
         let filter_labels: Vec<&str> = ["Low pass filter out", "Low pass filter in", "Low pass filter in low pass filter out", "Low pass filter in high pass filter out", "High pass filter out", "High pass filter in", "High pass filter in high pass filter out", "High pass filter in low pass filter out", "High-pass filter half out", "Noise out end", "None"].iter().map(|s| tr(s)).collect();
@@ -762,11 +764,11 @@ impl Desk {
     fn mix_promo(&mut self, ui: &mut Ui, wide: bool) -> bool {
         let title = tr("New effects are here");
         let body = tr("Try new effects to take your transitions further. Things might change as we refine the experience and add functionality.");
-        let inner_w = if wide { 760. } else { (ui.available_width() - 36.).clamp(140., 260.) };
+        let inner_w = if wide { 760. } else { (ui.available_width() - 32.).clamp(140., 280.) };
         let title_l = ui.layout_text(title, &TextStyle::new(if wide { 16. } else { 14. }).weight(Weight::Bold));
-        let body_style = if wide { TextStyle::new(13.5).wrap(inner_w) } else { TextStyle::new(12.5).wrap(inner_w).align(TextAlign::Center) };
+        let body_style = if wide { TextStyle::new(13.5).wrap(inner_w) } else { TextStyle::new(12.).wrap(inner_w).align(TextAlign::Center) };
         let body_l = ui.layout_text(body, &body_style);
-        let card_h = if wide { (body_l.size.y + 44.).max(80.) } else { 16. + title_l.size.y + 8. + body_l.size.y + 12. + 34. + 16. };
+        let card_h = if wide { (body_l.size.y + 44.).max(80.) } else { 12. + title_l.size.y + 6. + body_l.size.y + 8. + 30. + 12. };
         let a = row(ui, card_h);
         ui.painter().fill(a, 12., Color::hex(0x202020));
         if wide {
@@ -777,11 +779,11 @@ impl Desk {
             green_button(ui, "mix-try-out", br, tr("Try out"), true)
         } else {
             let cx = a.center().x;
-            let ty = a.top() + 16.;
+            let ty = a.top() + 12.;
             ui.painter().text(vec2(cx - title_l.size.x * 0.5, ty), &title_l, WHITE);
-            let by = ty + title_l.size.y + 8.;
+            let by = ty + title_l.size.y + 6.;
             ui.painter().text(vec2(cx - body_l.size.x * 0.5, by), &body_l, muted_color());
-            let br = Rect::from_center_size(vec2(cx, by + body_l.size.y + 12. + 16.), vec2(84., 32.));
+            let br = Rect::from_center_size(vec2(cx, by + body_l.size.y + 8. + 15.), vec2(80., 30.));
             green_button(ui, "mix-try-out", br, tr("Try out"), true)
         }
     }
