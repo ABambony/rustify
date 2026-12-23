@@ -358,12 +358,26 @@ async fn songs_are_mixed() {
             .expect("a waveform")
             .rect
             .center();
+        let before = w.desk().mixer.editor.as_ref().unwrap().songs.clone();
+        let prior = w.desk().planned(before.each_ref(), Some(&t)).unwrap();
         w.press(lane);
         for _ in 0..4 {
-            w.tap(Key::Right)
+            w.tap(if skin == Skin::Spotify { Key::Left } else { Key::Right })
         }
         w.wait().await;
-        assert_eq!(current(&mut w).unwrap().shift, [-4, 0]);
+        let moved = current(&mut w).unwrap();
+        if skin == Skin::Spotify {
+            let edited = w.desk().planned(before.each_ref(), Some(&moved)).unwrap();
+            let grid = w.desk().grid(&before[0].uri).unwrap();
+            let expected = if prior.bars > 0 {
+                grid.beats.iter().rev().filter(|b| u64::from(b.0) < prior.leave_ms).nth(3).unwrap().0 as u64
+            } else { prior.leave_ms - 4000 };
+            assert_eq!(edited.leave_ms, expected);
+            assert_eq!(edited.enter_ms, prior.enter_ms);
+            assert_eq!(stored(&mut w), Some(t));
+        } else {
+            assert_eq!(moved.shift, [-4, 0]);
+        }
         if skin == Skin::Spotify {
             w.click("Save");
             w.wait().await;
@@ -398,10 +412,13 @@ async fn songs_are_mixed() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn a_mix_plays_through() {
     let mut w = Walk::new(NORMAL).await;
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+    w.desk().extra.reduce = true;
     let route = list("m_road");
     w.go(route.clone()).await;
     let page = w.desk().pages[&route].clone();
     let (label, uri, tracks) = page.playback().expect("a playable page");
+    w.desk().extra.mixes.remove(uri);
     w.desk().toggle_mix(uri);
     let short = rustify_core::mix::Transition { bars: 2, ..Default::default() };
     w.desk().extra.mixes.get_mut(uri).unwrap().pairs.insert(format!("{} {}", tracks[0].uri, tracks[1].uri), short);
@@ -426,7 +443,36 @@ async fn a_mix_plays_through() {
         }
         assert!(start.elapsed().as_secs() < 15, "still at {} of the first song, blend {blend:?}", a.position_ms);
     }
-    w.save("mix-50-playing");
+    // The bar has switched to B, yet the editor for A -> B must still change
+    // the sounding overlap. A separate preview would pause the main clock.
+    let before = w.desk().local.clone();
+    w.press(w.top("Transition: Custom"));
+    w.frames(2);
+    w.click("Fade");
+    assert_ne!(blend.eq, EqBlend::None);
+    for (expected, discard) in [(EqBlend::None, false), (blend.eq, true)] {
+        if discard {
+            w.tap(Key::Escape);
+            w.frames(2);
+            w.click("Discard");
+        }
+        loop {
+            w.frames(1);
+            let a = w.desk().local.clone();
+            assert!(start.elapsed().as_secs() < 15 && a.mixing && a.is_playing() && a.mix_preview.is_none(), "lost the live mix while setting {expected:?}");
+            assert_eq!(a.playback_generation, before.playback_generation);
+            assert_eq!(a.finished_serial, before.finished_serial);
+            if a.mixing_from.as_ref().is_some_and(|(from, b)| from == &tracks[0].uri && b.eq == expected)
+                && a.position_ms > before.position_ms {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if !discard {
+            w.save("mix-50-playing");
+        }
+    }
+    assert_eq!(w.desk().chosen(uri, &tracks[0].uri, &tracks[1].uri), Some(short));
     w.wait().await;
     let next = w.desk().mixer.sent.clone().expect("and how the second one does").1;
     assert_eq!(next, [tracks[1].uri.clone(), tracks[2].uri.clone()]);
@@ -434,6 +480,15 @@ async fn a_mix_plays_through() {
     w.desk().v.sleep = Some(SleepTimer::EndOfTrack { uri: tracks[1].uri.clone() });
     w.wait().await;
     assert!(w.desk().mixer.sent.is_none());
+    w.desk().v.sleep = None;
+    w.desk().player.set_repeat(RepeatMode::Context);
+    w.desk().start(label, uri, tracks, tracks.len() - 1);
+    w.wait().await;
+    assert_eq!(w.desk().local.repeat, RepeatMode::Context);
+    assert_eq!(w.desk().local.duration_ms, tracks.last().unwrap().duration_ms);
+    assert!(w.desk().mixer.sent.is_none(), "repeat does not invent a transition back to the first row");
+    w.desk().player.set_repeat(RepeatMode::Off);
+    w.desk().toggle_mix(uri);
 }
 /// The choice of the first start, on its own.
 struct Choice(Option<Skin>);
@@ -1685,6 +1740,9 @@ async fn mix_editor_visuals() {
     w.click("Undo");
     w.wait().await;
     assert_eq!(w.desk().mixer.editor.as_ref().and_then(|e| e.draft), None);
+    w.click("Redo");
+    w.wait().await;
+    assert_eq!(w.desk().mixer.editor.as_ref().unwrap().draft, Some(draft));
     w.click("Rise");
     w.wait().await;
     let draft = w.desk().mixer.editor.as_ref().and_then(|e| e.draft).expect("a preset draft");
@@ -1704,13 +1762,55 @@ async fn mix_editor_visuals() {
     w.click("Try out");
     w.wait().await;
     assert!(w.desk().extra.mix_effects && w.find("Effects").is_some() && w.find("Looping").is_some());
+    w.click("Effects");
+    w.wait().await;
+    w.click("Echo ½ cut end");
+    w.wait().await;
+    w.click("Looping");
+    w.wait().await;
+    w.click("2 beat loop");
+    w.wait().await;
+    let custom = w.desk().mixer.editor.as_ref().unwrap().draft.unwrap();
+    assert_eq!(custom.effect, rustify_core::mix::FxStyle::EchoHalfCutEnd);
+    assert_eq!(custom.looping, rustify_core::mix::LoopStyle::TwoBeat);
+    w.click("Wave");
+    w.wait().await;
+    w.click("Custom");
+    w.wait().await;
+    assert_eq!(w.desk().mixer.editor.as_ref().unwrap().draft, Some(custom));
     w.save("mixui-3-tryout");
     w.tap(Key::Escape);
     w.wait().await;
     assert!(w.desk().mixer.editor.as_ref().is_some_and(|e| !e.expanded), "Escape leaves full screen first");
     w.tap(Key::Escape);
     w.wait().await;
+    w.save("mixui-4-discard");
+    w.click("Keep editing");
+    w.wait().await;
+    assert_eq!(w.desk().mixer.editor.as_ref().unwrap().draft, Some(custom));
+    w.desk().mixer.editor.as_mut().unwrap().preset_offset = 9999.;
+    w.wait().await;
+    w.click("No transition");
+    w.wait().await;
+    assert!(w.find("Play transition preview").is_none() && w.find("Stop transition preview").is_none());
+    w.tap(Key::Escape);
+    w.wait().await;
+    w.click("Discard");
+    w.wait().await;
     assert!(w.desk().mixer.editor.is_none());
+    assert_eq!(w.desk().extra.mixes["spotify:playlist:m_road"].pairs.values().next().copied(), stored);
+    w.press(w.top("Transition: Rise"));
+    w.wait().await;
+    w.click("Auto");
+    w.wait().await;
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
+    w.wait().await;
+    assert!(css::spotify() && w.desk().mixer.editor.is_some());
+    w.click("Discard");
+    w.wait().await;
+    assert!(!css::spotify() && w.desk().mixer.editor.is_none());
+    assert_eq!(w.desk().extra.mixes["spotify:playlist:m_road"].pairs.values().next().copied(), stored);
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
     w.desk().extra.mix_effects = false;
     w.desk().extra.mixes.remove("spotify:playlist:m_road");
 }

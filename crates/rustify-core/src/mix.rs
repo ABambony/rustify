@@ -3,7 +3,7 @@
 
 use crate::proto::{first_bytes, first_varint, parse_fields};
 use crate::{SpClient, SpotifyError};
-use rustify_audio::{Blend, EqBlend, FilterBlend, VolumeBlend};
+use rustify_audio::{Blend, Curve, EqBlend, FilterBlend, VolumeBlend};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -58,7 +58,7 @@ fn parse_tempo(value: &[u8]) -> Option<Tempo> {
 pub struct Grid {
     /// Time of every beat in ms, and whether a bar begins with it.
     pub beats: Vec<(u32, bool)>,
-    /// Loudness of lows, mids and highs, evenly spread over the song.
+    /// Display amplitudes of lows, mids and highs, evenly spread over the song.
     pub wave: Vec<[u8; 3]>,
 }
 
@@ -94,10 +94,19 @@ fn parse_wave(value: &[u8]) -> Option<Vec<[u8; 3]>> {
         out
     };
     let bands = [3, 4, 5].map(band);
-    let most = bands.iter().flatten().copied().max().filter(|m| *m > 0)?;
+    let peaks = bands.each_ref().map(|b| b.iter().copied().max().unwrap_or(0));
+    if peaks == [0; 3] {
+        return None;
+    }
     let len = bands.iter().map(Vec::len).max()?;
-    let level = |band: &Vec<u64>, i: usize| (band.get(i).copied().unwrap_or(0) * 255 / most) as u8;
-    Some((0..len).map(|i| [level(&bands[0], i), level(&bands[1], i), level(&bands[2], i)]).collect())
+    // The editor normalizes each frequency band separately, before interpolating
+    // samples. Do this once per grid, including when a whole band is silent.
+    let level = |i: usize, band: usize| {
+        let value = bands[band].get(i).copied().unwrap_or(0) as f64;
+        let ratio = value / peaks[band].max(1) as f64;
+        (255. * ratio.powf([0.55, 0.8, 1.8][band])).round() as u8
+    };
+    Some((0..len).map(|i| [0, 1, 2].map(|band| level(i, band))).collect())
 }
 
 /// Ready-made transitions Spotify offers under these names.
@@ -145,9 +154,9 @@ impl Preset {
             Self::Wave => { t.volume = VolumeBlend::Overlap; t.filter = FilterBlend::LowPassIn; }
             Self::Melt => { t.volume = VolumeBlend::Overlap; t.filter = FilterBlend::HighPassIn; }
             Self::Slam => { t.volume = VolumeBlend::Cut; t.eq = EqBlend::None; }
-            Self::Dissolve => { t.eq = EqBlend::None; t.effect = FxStyle::ReverbOutCentre; }
+            Self::Dissolve => { t.volume = VolumeBlend::FadeInFadeOut; t.eq = EqBlend::None; }
             Self::Surge => { t.volume = VolumeBlend::Overlap; t.filter = FilterBlend::HighPass; }
-            Self::Afterglow => { t.eq = EqBlend::EqSwap; t.effect = FxStyle::ReverbOutEnd; }
+            Self::Afterglow => { t.eq = EqBlend::EqSwap; }
             Self::NoTransition => { t.volume = VolumeBlend::Cut; t.eq = EqBlend::None; }
         }
         t
@@ -189,14 +198,14 @@ impl FxStyle {
             Self::ReverbOutCentre => "Reverb out center",
             Self::ReverbCutEnd => "Reverb cut end",
             Self::ReverbOutEnd => "Reverb out end",
-            Self::EchoHalfCutEnd => "Echo ? cut end",
-            Self::EchoHalfOutEnd => "Echo ? out end",
-            Self::Echo3QCutEnd => "Echo ? cut end",
-            Self::Echo3QOutEnd => "Echo ? out end",
+            Self::EchoHalfCutEnd => "Echo ½ cut end",
+            Self::EchoHalfOutEnd => "Echo ½ out end",
+            Self::Echo3QCutEnd => "Echo ¾ cut end",
+            Self::Echo3QOutEnd => "Echo ¾ out end",
             Self::Echo1CutEnd => "Echo 1 cut end",
             Self::Echo1OutEnd => "Echo 1 out end",
-            Self::DelayHalfCutEnd => "Delay ? cut end",
-            Self::Delay3QCutEnd => "Delay ? cut end",
+            Self::DelayHalfCutEnd => "Delay ½ cut end",
+            Self::Delay3QCutEnd => "Delay ¾ cut end",
         }
     }
 }
@@ -213,6 +222,17 @@ pub enum LoopStyle {
     HalvingEnd,
 }
 impl LoopStyle {
+    pub fn beats(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::OneBeat => 1,
+            Self::TwoBeat => 2,
+            Self::FourBeat | Self::HalvingEnd => 4,
+            Self::EightBeat => 8,
+            Self::SixteenBeat => 16,
+        }
+    }
+
     pub const ALL: [Self; 7] = [
         Self::None, Self::OneBeat, Self::TwoBeat, Self::FourBeat,
         Self::EightBeat, Self::SixteenBeat, Self::HalvingEnd,
@@ -254,6 +274,22 @@ pub struct Transition {
     pub filter: FilterBlend,
     /// Beats that the way out of the first song and the way into the second are moved by.
     pub shift: [i16; 2],
+    /// Explicit source positions for free dragging and millisecond nudges. Older
+    /// saved transitions use the beat-relative shifts above.
+    pub start_ms: [Option<u64>; 2],
+    /// Hand-shaped curves for the outgoing and incoming lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_out_curve: Option<Curve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_in_curve: Option<Curve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_out_curve: Option<Curve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq_in_curve: Option<Curve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_out_curve: Option<Curve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_in_curve: Option<Curve>,
     /// The named preset this came from, or `None` for a hand-tuned transition.
     #[serde(default)]
     pub preset: Option<Preset>,
@@ -275,6 +311,13 @@ impl Default for Transition {
             eq: EqBlend::BassSwap,
             filter: FilterBlend::None,
             shift: [0; 2],
+            start_ms: [None; 2],
+            volume_out_curve: None,
+            volume_in_curve: None,
+            eq_out_curve: None,
+            eq_in_curve: None,
+            filter_out_curve: None,
+            filter_in_curve: None,
             preset: None,
             effect: FxStyle::None,
             looping: LoopStyle::None,
@@ -298,6 +341,11 @@ impl Song<'_> {
     }
     fn beats(&self) -> &[(u32, bool)] {
         self.grid.map_or(&[], |g| &g.beats)
+    }
+    fn bars_ms(&self, count: u8) -> u64 {
+        let mut bars = self.beats().iter().enumerate().filter(|(_, b)| b.1).map(|(i, _)| i);
+        let per_bar = bars.next().zip(bars.next()).map_or(4, |(from, to)| to - from);
+        (f32::from(count) * per_bar as f32 * self.beat_ms()) as u64
     }
     /// The last bar from which `length` still fits before the music ends, moved by `shift` beats.
     fn leaves(&self, length: u64, shift: i16) -> u64 {
@@ -329,10 +377,24 @@ fn matched(a: f32, b: f32) -> Option<f32> {
 pub fn beatmatchable(a: &Song, b: &Song) -> Option<f32> {
     matched(a.bpm, b.bpm).filter(|_| !a.beats().is_empty() && !b.beats().is_empty())
 }
-/// The transition for a pair nobody has chosen one for: long with the basses swapped where the
-/// beats match, and otherwise a short fade.
-fn auto(matched: bool) -> Transition {
-    if matched { Transition::default() } else { Transition { bars: 4, eq: EqBlend::None, ..Default::default() } }
+
+fn limit_ms(a: &Song, b: &Song) -> u64 {
+    (a.duration_ms.min(b.duration_ms) / 5).min(35_000)
+}
+
+/// Whole bars that can be used without truncating the overlap.
+pub fn bar_options(a: &Song, b: &Song) -> impl Iterator<Item = u8> {
+    let limit = limit_ms(a, b);
+    let durations = [2, 4, 8, 16].map(|n| (n, a.bars_ms(n)));
+    durations.into_iter().filter_map(move |(n, length)| (250..=limit).contains(&length).then_some(n))
+}
+/// Two analyzed songs can swap bass even when their tempos are too far apart to sync.
+fn auto(grids: bool) -> Transition {
+    Transition {
+        bars: if grids { 8 } else { 4 },
+        eq: if grids { EqBlend::BassSwap } else { EqBlend::None },
+        ..Default::default()
+    }
 }
 /// Where and how `a` goes over into `b`. `None` when one of them is too short for it.
 pub fn plan(a: &Song, b: &Song, chosen: Option<&Transition>) -> Option<Blend> {
@@ -343,13 +405,16 @@ pub fn plan(a: &Song, b: &Song, chosen: Option<&Transition>) -> Option<Blend> {
     let possible = beatmatchable(a, b);
     let beaten = chosen.map_or(true, |t| !matches!(t.beatmatch, Beatmatch::Off));
     let speed = possible.filter(|_| beaten);
-    let t = chosen.copied().unwrap_or_else(|| auto(possible.is_some()));
-    let beats = a.beats();
-    let bars: Vec<usize> = beats.iter().enumerate().filter(|b| b.1 .1).map(|b| b.0).take(2).collect();
-    let per_bar = if let [from, to] = bars[..] { to - from } else { 4 };
-    let length = (t.bars as f32 * per_bar as f32 * a.beat_ms()) as u64;
-    let length_ms = length.min(a.duration_ms / 5).min(b.duration_ms / 5).min(35_000);
-    let beat_ms = 60_000. / if a.bpm > 0. { a.bpm } else { 120. };
+    let t = chosen.copied().unwrap_or_else(|| auto(!a.beats().is_empty() && !b.beats().is_empty()));
+    let bars = if speed.is_some() {
+        bar_options(a, b).filter(|&n| n <= t.bars).last().unwrap_or(0)
+    } else {
+        0
+    };
+    // Keep the chosen bars for re-enabling beatmatching, independently of the free fade.
+    let count = if bars > 0 { bars } else if !beaten { 4 } else { t.bars };
+    let length_ms = a.bars_ms(count).min(limit_ms(a, b));
+    let beat_ms = a.beat_ms();
     let (echo_ms, echo_cut) = match t.effect {
         FxStyle::EchoHalfCutEnd | FxStyle::DelayHalfCutEnd => ((beat_ms * 0.5) as u32, true),
         FxStyle::EchoHalfOutEnd => ((beat_ms * 0.5) as u32, false),
@@ -366,16 +431,29 @@ pub fn plan(a: &Song, b: &Song, chosen: Option<&Transition>) -> Option<Blend> {
         _ => (0., false, false),
     };
     let echo_amount = if echo_ms > 0 { 0.42 } else { 0. };
+    let echo_feedback = if matches!(t.effect, FxStyle::DelayHalfCutEnd | FxStyle::Delay3QCutEnd) || echo_ms == 0 { 0. } else { 0.38 };
+    let speed = speed.filter(|_| bars > 0).unwrap_or(1.);
+    let heard = (length_ms as f64 * speed as f64).ceil() as u64;
     (length_ms >= 250).then(|| Blend {
-        leave_ms: a.leaves(length_ms, t.shift[0]),
-        enter_ms: b.enters(t.shift[1]),
+        leave_ms: t.start_ms[0].unwrap_or_else(|| a.leaves(length_ms, t.shift[0])).min(a.duration_ms - length_ms),
+        enter_ms: t.start_ms[1].unwrap_or_else(|| b.enters(t.shift[1])).min(b.duration_ms.saturating_sub(heard)),
         length_ms,
-        speed: speed.unwrap_or(1.),
+        bars,
+        speed,
         volume: t.volume,
         eq: t.eq,
         filter: t.filter,
+        loop_ms: (beat_ms * f32::from(t.looping.beats())).round() as u32,
+        halve_loop: t.looping == LoopStyle::HalvingEnd,
+        volume_out: t.volume_out_curve.unwrap_or_default(),
+        volume_in: t.volume_in_curve.unwrap_or_default(),
+        eq_out: t.eq_out_curve.unwrap_or_default(),
+        eq_in: t.eq_in_curve.unwrap_or_default(),
+        filter_out: t.filter_out_curve.unwrap_or_default(),
+        filter_in: t.filter_in_curve.unwrap_or_default(),
         echo_ms,
         echo_amount,
+        echo_feedback,
         echo_cut,
         reverb_amount,
         reverb_cut,
@@ -452,8 +530,12 @@ mod tests {
         assert_eq!((beats[0], beats[1], beats[3]), ((0, true), (500, false), (1500, true)));
         let mut raw = Vec::new();
         field_bytes(&mut raw, 3, &[0, 200, 1, 50]);
-        field_bytes(&mut raw, 5, &[100, 100]);
-        assert_eq!(parse_wave(&raw).unwrap(), [[0, 0, 127], [255, 0, 127], [63, 0, 0]]);
+        field_bytes(&mut raw, 4, &[20, 40, 0]);
+        field_bytes(&mut raw, 5, &[50, 100]);
+        assert_eq!(parse_wave(&raw).unwrap(), [[0, 146, 73], [255, 255, 255], [119, 0, 0]]);
+        let mut silent = Vec::new();
+        field_bytes(&mut silent, 3, &[0, 0, 0]);
+        assert!(parse_wave(&silent).is_none());
         assert!(parse_wave(&[]).is_none() && parse_beats(&[]).is_none());
     }
 
@@ -469,6 +551,40 @@ mod tests {
         let moved = Transition { shift: [-4, 8], ..Default::default() };
         let moved = plan(&song(120., Some(&a)), &song(124., Some(&b)), Some(&moved)).unwrap();
         assert_eq!((blend.leave_ms - moved.leave_ms, moved.enter_ms), (2_000, b.beats[8].0 as u64));
+    }
+
+    #[test]
+    fn free_time_keeps_the_chosen_bars_and_exact_positions() {
+        let (a, b) = (grid(120., 0, 360), grid(122., 0, 366));
+        let (a, b) = (song(120., Some(&a)), song(122., Some(&b)));
+        let mut t = Transition { bars: 8, start_ms: [Some(140_010), Some(90)], ..Default::default() };
+        let sync = plan(&a, &b, Some(&t)).unwrap();
+        assert_eq!((sync.bars, sync.length_ms, sync.leave_ms, sync.enter_ms), (8, 16_000, 140_010, 90));
+        t.beatmatch = Beatmatch::Off;
+        let free = plan(&a, &b, Some(&t)).unwrap();
+        assert_eq!((free.speed, free.bars, free.length_ms), (1., 0, 8000));
+        t.beatmatch = Beatmatch::On;
+        assert_eq!(plan(&a, &b, Some(&t)), Some(sync));
+        assert_eq!(bar_options(&a, &Song { duration_ms: 60_000, ..b }).collect::<Vec<_>>(), [2, 4]);
+        let legacy: Transition = serde_json::from_str(r#"{"shift":[-1,2]}"#).unwrap();
+        assert_eq!(legacy.start_ms, [None; 2]);
+        assert_eq!(plan(&a, &b, Some(&legacy)).unwrap().enter_ms, 983);
+        let far = plan(&a, &Song { bpm: 150., ..b }, None).unwrap();
+        assert_eq!((far.speed, far.eq, far.bars, far.length_ms), (1., EqBlend::BassSwap, 0, 16_000));
+    }
+
+    #[test]
+    fn looping_and_delay_follow_the_outgoing_tempo() {
+        let a = song(120., None);
+        let mut t = Transition { looping: LoopStyle::TwoBeat, effect: FxStyle::Delay3QCutEnd, ..Default::default() };
+        let delay = plan(&a, &a, Some(&t)).unwrap();
+        assert_eq!((delay.loop_ms, delay.echo_ms, delay.echo_feedback), (1000, 375, 0.));
+        t.looping = LoopStyle::HalvingEnd;
+        t.effect = FxStyle::EchoHalfOutEnd;
+        let echo = plan(&a, &a, Some(&t)).unwrap();
+        assert!(echo.halve_loop && echo.echo_feedback > 0. && !echo.echo_cut);
+        assert_eq!(echo.echo_ms, 250);
+        assert_eq!(plan(&a, &a, Some(&Preset::NoTransition.transition())), None);
     }
 
     #[test]

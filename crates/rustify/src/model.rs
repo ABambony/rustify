@@ -844,7 +844,9 @@ pub enum SleepTimer {
 }
 
 pub fn friendly(e: &str) -> &'static str {
-    if e.contains("http status 429") {
+    if e.starts_with("Transition preview") {
+        tr("Transition preview unavailable")
+    } else if e.contains("http status 429") {
         tr("Spotify rate limit reached. Wait a minute and try again.")
     } else if e.contains("http status 403") {
         tr("This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.")

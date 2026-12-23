@@ -55,7 +55,8 @@ impl Desk {
         let covers = s.width() - RAIL - t.side - 4. * gap < PAGE_MIN;
         let side_top = lerp(top, strip + gap, expand);
         let side = Rect { min: vec2(s.right() - (t.side + gap) * pane, side_top), max: vec2(s.right() - (t.side + gap) * pane + t.side, lerp(bottom, s.bottom() - gap, expand)) };
-        let panel_w = (s.width() * 0.23).clamp(280., 420.);
+        let max_mix = (s.width() - shelf.right() - 3. * gap - 310.).clamp(296., 560.);
+        let panel_w = self.mixer.panel_width.unwrap_or(s.width() * 0.23).clamp(296., max_mix);
         let base_mix = Rect {
             min: vec2(s.right() - gap - panel_w * mix_t, top),
             max: vec2(s.right() - gap, bottom),
@@ -66,10 +67,11 @@ impl Desk {
             max: vec2(lerp(base_mix.max.x, full_mix.max.x, mix_full), lerp(base_mix.max.y, full_mix.max.y, mix_full)),
         };
         let full_page = mix_editor && mix_full >= 0.999;
-        let right = if full_page {
+        let overlay = mix_editor && base_mix.left() - shelf.right() - 2. * gap < 310.;
+        let right = if full_page || overlay {
             s.right()
         } else if mix_editor {
-            base_mix.left() - gap
+            base_mix.left()
         } else if covers {
             s.right()
         } else {
@@ -104,6 +106,18 @@ impl Desk {
             self.v.page_targets = 0;
         }
         if mix_editor && mix_t > 0.001 && expand < 0.999 {
+            if mix_full < 0.001 && mix_t >= 0.999 {
+                let handle = rect(mix_rect.left() - gap, top, gap, h);
+                let layer = ctx.layer(Id::new("mix-width"), Order::Bar);
+                let r = ctx.interact(Id::new("mix-resize"), handle, s, layer, Sense::Drag);
+                if r.hovered || r.held {
+                    ctx.cursor = rust_glass::context::Cursor::ResizeHorizontal;
+                    ctx.painter(layer, s).fill(handle.shrink2(vec2((gap - 3.) / 2., 8.)), 2., Color::white(0.38));
+                }
+                if r.held && !r.pressed {
+                    self.mixer.panel_width = Some((panel_w - r.delta.x).clamp(296., max_mix));
+                }
+            }
             slab("mix-panel", mix_rect).presence(mix_t).padding(0.).show(ctx, |ui| {
                 ui.clip = ui.clip.intersect(mix_rect);
                 self.spotify_mix_editor(ui);
@@ -280,7 +294,11 @@ impl Desk {
         self.now_cover(ui, art);
         let r = hit(ui, "expand", art, tr("Expand player")).0;
         if r.clicked() {
-            self.expand_player()
+            if self.editing_mix() {
+                self.request_mix_action(mixer::MixAction::ExpandPlayer, ui.ctx);
+            } else {
+                self.expand_player()
+            }
         } else if r.secondary_clicked {
             self.song_menu(ui.ctx)
         }
@@ -307,7 +325,11 @@ impl Desk {
         self.more_button(ui, sub(a, x, 23., 34., 34.), loud);
         x -= 34.;
         if icon(ui, "full-screen", sub(a, x, 23., 34., 34.), Icon::ArrowsOut, tr("Full screen"), false) {
-            self.full_screen()
+            if self.editing_mix() {
+                self.request_mix_action(mixer::MixAction::FullScreen, ui.ctx);
+            } else {
+                self.full_screen()
+            }
         }
         if loud {
             x -= 134.;
@@ -316,7 +338,11 @@ impl Desk {
         for (i, label, pane) in [(Icon::Connect, "Devices", Pane::Connect), (Icon::MusicQueue, "Queue", Pane::Queue), (Icon::Lyrics, "Lyrics", Pane::Lyrics), (Icon::TrackDetails, "Song details", Pane::Details)] {
             x -= 34.;
             if icon(ui, label, sub(a, x, 23., 34., 34.), i, tr(label), self.v.pane == pane) {
-                self.flip(pane)
+                if self.editing_mix() {
+                    self.request_mix_action(mixer::MixAction::Panel(pane), ui.ctx);
+                } else {
+                    self.flip(pane)
+                }
             }
         }
     }
@@ -482,7 +508,22 @@ impl Desk {
         }
         let line = sub(b, 0., b.height() - 26., w, 24.);
         let mut x = 0.;
-        if !h.artists.is_empty() {
+        let mixed = h.rows.own.filter(|_| self.mixes(uri));
+        if mixed.is_some() && w > 210. {
+            if let Some(Page::Profile(user)) = self.pages.get(&Route::Profile).cloned().as_deref() {
+                let name = if user.display_name.is_empty() { tr("You") } else { &user.display_name };
+                self.cover(ui, sub(line, 0., 0., 24., 24.), &user.avatar, true, Icon::User);
+                let by = tr("Mixed by");
+                let intro = ui.ctx.measure(by, 14., Weight::Regular).x + 5.;
+                text(ui, sub(line, 28., 0., intro, 24.), by, 14., Weight::Regular, MUTED);
+                let left = 28. + intro;
+                let width = ui.ctx.measure(name, 14., Weight::Bold).x.min((w - left) * 0.6);
+                if link_text_ex(ui, "mixer", sub(line, left, 0., width + 1., 24.), name, 14., Weight::Bold, WHITE).0 {
+                    self.go(Route::User(format!("spotify:user:{}", user.username)));
+                }
+                x = left + width;
+            }
+        } else if !h.artists.is_empty() {
             let names: Vec<_> = h.artists.iter().map(|a| a.name.as_str()).collect();
             x = ui.ctx.measure(&names.join(", "), 14., Weight::Bold).x.min(w * 0.6);
             let t = Track { artists: h.artists.to_vec(), ..Default::default() };
@@ -494,7 +535,18 @@ impl Desk {
             }
         }
         let more = if x > 0. && !h.facts.is_empty() { " • " } else { "" };
-        text(ui, sub(line, x, 0., w - x, 24.), &format!("{more}{}", h.facts.join(" • ")), 14., Weight::Regular, WHITE);
+        let facts = if let Some(list) = mixed {
+            let secs = list.total_ms.saturating_add(500) / 1000;
+            if (1..3600).contains(&secs) {
+                let duration = tf("{m} min {s} sec", &[("m", &(secs / 60).to_string()), ("s", &(secs % 60).to_string())]);
+                format!("{}, {duration}", h.facts[0])
+            } else {
+                h.facts.join(", ")
+            }
+        } else {
+            h.facts.join(" • ")
+        };
+        text(ui, sub(line, x, 0., w - x, 24.), &format!("{more}{facts}"), 14., Weight::Regular, WHITE);
         ui.space(SIDE * 2.);
         let a = row(ui, 56.);
         self.v.head_actions = a;

@@ -97,17 +97,8 @@ impl Desk {
                 ctx.toast(Some(Icon::Info), tr(ZOOM_NEEDS_ROOM))
             }
         }
-        if self.editing_mix() && css::spotify() {
-            if ctx.input.take_key(Key::Escape) && !ctx.close_popups() {
-                if let Some(e) = self.mixer.editor.as_mut().filter(|e| e.closing.is_none()) {
-                    if e.expanded {
-                        e.expanded = false;
-                    } else {
-                        e.closing = Some(ctx.time);
-                    }
-                }
-                ctx.request_repaint();
-            }
+        if (self.editing_mix() || self.mixer.confirm.is_some()) && css::spotify() {
+            self.mix_keys(ctx);
             return;
         }
         if !self.editing_mix() && ctx.input.take_key(Key::Escape) {
@@ -499,6 +490,8 @@ impl Desk {
         self.artist_modal(ctx);
         if !css::spotify() {
             self.mix_editor(ctx);
+        } else {
+            self.mix_dialog(ctx);
         }
         if show_news {
             if self.news.as_mut().is_some_and(|news| news.show(ctx)) {

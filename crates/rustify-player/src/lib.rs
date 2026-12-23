@@ -3,11 +3,12 @@
 //! read immutable snapshots.
 
 mod ab_repeat;
+mod preview;
 pub use ab_repeat::{AbRepeat, AbRepeatAction, MIN_AB_GAP_MS};
 
 use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
-pub use rustify_audio::{Blend, EqBlend, FilterBlend, VolumeBlend};
+pub use rustify_audio::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
 use rustify_core::catalog::{self, Track};
 use rustify_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
@@ -121,6 +122,10 @@ pub struct PlayerState {
     pub paused: bool,
     /// Two songs sound, one going over into the other.
     pub mixing: bool,
+    /// Once the bar shows B, A is still audible and its transition is editable.
+    pub mixing_from: Option<(String, Blend)>,
+    /// Progress of a temporary editor audition, independent of the queue and seek bar.
+    pub mix_preview: Option<f32>,
     pub position_ms: u64,
     /// Changes on every track start, even for two occurrences of the same URI.
     pub playback_generation: u64,
@@ -157,6 +162,8 @@ impl Default for PlayerState {
             playing: false,
             paused: false,
             mixing: false,
+            mixing_from: None,
+            mix_preview: None,
             position_ms: 0,
             playback_generation: 0,
             ab_repeat: AbRepeat::Off,
@@ -226,6 +233,18 @@ pub enum PlayerCommand {
     /// How the songs of a context go over into each other, by the uris of the outgoing and the
     /// incoming one. An empty map turns it off.
     SetMix { context_uri: String, blends: HashMap<(String, String), Blend> },
+    PreviewMix { songs: [(String, u64); 2], blend: Blend },
+    /// Update an audible pair in place. Discard restores the saved blend without
+    /// starting another audition.
+    EditMix {
+        context_uri: String,
+        songs: [(String, u64); 2],
+        blend: Option<Blend>,
+        audition: bool,
+    },
+    StopMixPreview,
+    /// Silence a preview while a control is being dragged; release is played later.
+    HoldMixPreview,
     SetBlockedArtists(Vec<String>),
     SetOutput(Option<String>),
     ClearQueue,
@@ -1066,6 +1085,10 @@ struct Engine {
     dj_levels: Vec<f32>,
     device_losses: Vec<Instant>,
     coming: Option<ComingSong>,
+    bypassed_from: Option<String>,
+    preview: Option<preview::Preview>,
+    /// The preview paused the main output and has not resumed it yet.
+    preview_holds_main: bool,
 }
 
 impl Engine {
@@ -1145,6 +1168,9 @@ impl Engine {
             dj_levels: Vec::new(),
             device_losses: Vec::new(),
             coming: None,
+            bypassed_from: None,
+            preview: None,
+            preview_holds_main: false,
         }
     }
 
@@ -1483,6 +1509,8 @@ impl Engine {
     /// Forgets the coming song once the output that was to play it is gone.
     fn end_blend(&mut self) {
         self.coming = None;
+        self.bypassed_from = None;
+        self.state.mixing_from = None;
         if self.state.mixing {
             self.state.mixing = false;
             self.publish();
@@ -1492,7 +1520,7 @@ impl Engine {
     /// Gets the next song ready for its blend, and takes it back when that is no longer wanted.
     fn prepare_blend(&mut self, pos: u64) {
         let Some(player) = &self.player else { return };
-        if self.state.mixing {
+        if self.state.mixing || self.bypassed_from.is_some() {
             return;
         }
         let wanted = self.state.now_playing.as_ref()
@@ -1500,8 +1528,19 @@ impl Engine {
             .and_then(|current| self.queue.next_blend(current))
             // At `leave_ms` itself the output is just about to begin.
             .filter(|(_, blend)| pos <= blend.leave_ms && blend.leave_ms - pos <= BLEND_FETCH_MS);
-        let same = match (&self.coming, &wanted) {
-            (Some(coming), Some((track, blend))) => coming.track.uri == track.uri && coming.blend == *blend,
+        let same = match (&mut self.coming, &wanted) {
+            (Some(coming), Some((track, blend))) if coming.track.uri == track.uri => {
+                if coming.blend == *blend {
+                    true
+                } else if matches!(coming.stage, ComingStage::Fetching | ComingStage::Opening(_))
+                    || matches!(coming.stage, ComingStage::Ready(_)) && player.update_blend(*blend, false)
+                {
+                    coming.blend = *blend;
+                    true
+                } else {
+                    false
+                }
+            }
             (None, None) => true,
             _ => false,
         };
@@ -1557,16 +1596,24 @@ impl Engine {
     /// Keeps up with a blend in the output. `true` when the incoming song has become the current one.
     fn follow_blend(&mut self) -> bool {
         let Some(player) = &self.player else { return false };
-        let mixing = player.is_mixing();
         let coming = if player.take_handover() { self.coming.take() } else { None };
+        let mixing = player.is_mixing();
+        if self.bypassed_from.is_some() {
+            if mixing {
+                return false;
+            }
+            self.bypassed_from = None;
+        }
         let mut changed = self.state.mixing != mixing;
         if !mixing && self.state.mixing {
             // A seek ended it, and the way there may lead to it once more.
             self.coming = None;
+            self.state.mixing_from = None;
         }
         self.state.mixing = mixing;
         let handed_over = coming.is_some();
-        if let Some(ComingSong { track, stage: ComingStage::Ready(format_label), .. }) = coming {
+        if let Some(ComingSong { track, blend, stage: ComingStage::Ready(format_label) }) = coming {
+            self.state.mixing_from = self.state.now_playing.as_ref().filter(|_| mixing).map(|a| (a.uri.clone(), blend));
             self.queue.advance_to(&track.uri);
             self.auto_skips = 0;
             self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
@@ -1820,6 +1867,7 @@ impl Engine {
     fn drain_during_load(&mut self) -> bool {
         let mut interrupted = false;
         while let Ok(cmd) = self.rx.try_recv() {
+            self.before_command(&cmd);
             match cmd {
                 PlayerCommand::PlayContext {
                     label,
@@ -1926,6 +1974,12 @@ impl Engine {
             self.transfer_sync = None;
         }
         match cmd {
+            PlayerCommand::PreviewMix { songs, blend } => self.cue_preview(songs, blend, true),
+            PlayerCommand::EditMix { context_uri, songs, blend, audition } => {
+                self.edit_mix(context_uri, songs, blend, audition);
+            }
+            PlayerCommand::StopMixPreview => self.stop_preview(),
+            PlayerCommand::HoldMixPreview => self.hold_preview(),
             PlayerCommand::Prefetch(uri) => self.prefetch_uri(&uri),
             PlayerCommand::SkipDjSpeech(skip) => {
                 self.queue.skip_dj_speech = skip;
@@ -2178,10 +2232,12 @@ impl Engine {
                     Ok(cmd) => cmd,
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
+                        self.stop_preview();
                         self.fade_player();
                         return;
                     }
                 };
+                self.before_command(&cmd);
                 if self.follow_blend() {
                     duration_ms = self
                         .state
@@ -2238,7 +2294,18 @@ impl Engine {
                         }
                     }
                     PlayerCommand::SeekMs(ms) => {
-                        let target = self.state.ab_repeat.seek_target(ms.min(duration_ms));
+                        let target = self.state.ab_repeat.seek_target(ms.min(self.state.duration_ms).min(duration_ms));
+                        if target == self.state.duration_ms && target < duration_ms && self.state.ab_repeat == AbRepeat::Off {
+                            if let Some((_, blend)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_blend(t)) {
+                                if let Some(next) = self.queue.next_track(true) {
+                                    self.pending = Some(next);
+                                    self.pending_seek = Some(blend.enter_ms);
+                                    self.sync_queue_state();
+                                    self.fade_player();
+                                    return;
+                                }
+                            }
+                        }
                         if let Some(player) = self.player.as_ref() {
                             if player.seek_ms(target).is_err() && self.state.ab_repeat != AbRepeat::Off {
                                 self.state.ab_repeat.clear();
@@ -2318,6 +2385,10 @@ impl Engine {
             if self.stop_requested || self.pending.is_some() {
                 self.fade_player();
                 return;
+            }
+            if self.preview_tick() && self.preview.as_ref().is_some_and(|p| p.running) {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
             }
             self.absorb_autoplay();
             self.maybe_prefetch_autoplay();
@@ -2434,8 +2505,22 @@ impl Engine {
                 self.player = None;
                 return;
             }
-            let changed = self.state.position_ms != pos;
+            let mut changed = self.state.position_ms != pos;
             self.state.position_ms = pos;
+            // If the next file was unavailable at the handover, the outgoing song continues.
+            if pos > self.state.duration_ms && self.state.duration_ms < duration_ms {
+                self.state.duration_ms = duration_ms;
+                changed = true;
+            } else if pos < self.state.duration_ms && self.state.duration_ms == duration_ms
+                && !self.queue.blends.is_empty() && self.state.ab_repeat == AbRepeat::Off
+            {
+                if let Some((_, b)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_blend(t)) {
+                    if pos <= b.leave_ms && b.leave_ms < duration_ms {
+                        self.state.duration_ms = b.leave_ms.max(1);
+                        changed = true;
+                    }
+                }
+            }
             if !self.dj_levels.is_empty() {
                 self.state.dj_level = self.dj_levels.get((pos / 25) as usize).copied().unwrap_or_default();
             }
@@ -2482,8 +2567,19 @@ impl Engine {
         loop {
             // Wait for work while idle.
             if self.player.is_none() && self.pending.is_none() {
-                match self.rx.recv() {
-                    Ok(PlayerCommand::TogglePause) => {
+                let command = if self.preview_tick() {
+                    match self.rx.recv_timeout(Duration::from_millis(20)) {
+                        Ok(cmd) => cmd,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                } else {
+                    let Ok(cmd) = self.rx.recv() else { return };
+                    cmd
+                };
+                self.before_command(&command);
+                match command {
+                    PlayerCommand::TogglePause => {
                         if let Some(track) = self.state.now_playing.clone() {
                             self.pending = Some(track);
                         } else if let Some(track) = self.queue.current_track() {
@@ -2493,13 +2589,13 @@ impl Engine {
                         self.pending_auto = false;
                         continue;
                     }
-                    Ok(PlayerCommand::SeekMs(ms)) if self.state.paused => {
+                    PlayerCommand::SeekMs(ms) if self.state.paused => {
                         self.state.position_ms = ms.min(self.state.duration_ms);
                         self.pending_seek = Some(self.state.position_ms);
                         self.publish();
                         continue;
                     }
-                    Ok(PlayerCommand::SeekMs(ms)) => {
+                    PlayerCommand::SeekMs(ms) => {
                         // If a track is loaded but currently idle (e.g. finished),
                         // restart it from the requested position.
                         if let Some(track) = self.state.now_playing.clone() {
@@ -2510,7 +2606,7 @@ impl Engine {
                         self.pending_auto = false;
                         continue;
                     }
-                    Ok(PlayerCommand::Next) => {
+                    PlayerCommand::Next => {
                         // Advance the existing queue first; only ask autoplay for
                         // a continuation when the queue is exhausted.
                         let changes = self.apply_meta_command(PlayerCommand::Next);
@@ -2519,13 +2615,12 @@ impl Engine {
                         }
                         continue;
                     }
-                    Ok(cmd) => {
+                    cmd => {
                         let changes = self.apply_meta_command(cmd);
                         if !changes && self.pending.is_none() {
                             continue;
                         }
                     }
-                    Err(_) => return,
                 }
             }
             // Start pending tracks; commands received during loading can queue
@@ -2973,6 +3068,107 @@ mod blends {
     }
 
     #[test]
+    fn preview_does_not_replace_the_queue_or_resume_a_paused_song() {
+        let (player, tracks) = play(0);
+        player.set_repeat(RepeatMode::Track);
+        player.set_shuffle(true);
+        player.send(PlayerCommand::SetPaused(true));
+        let before = until(&player, "paused", |s| s.paused && s.shuffle && s.repeat == RepeatMode::Track);
+        let preview = || PlayerCommand::PreviewMix {
+            songs: [1, 2].map(|i| (tracks[i].uri.clone(), tracks[i].duration_ms)),
+            blend: blend(100),
+        };
+        player.send(preview());
+        let during = until(&player, "overlap", |s| s.mix_preview.is_some_and(|p| p > 0.1));
+        assert_eq!(title(&during), "a");
+        assert_eq!(during.playback_generation, before.playback_generation);
+        assert_eq!(during.finished_serial, before.finished_serial);
+        assert!(during.paused && during.shuffle && during.repeat == RepeatMode::Track);
+        player.send(PlayerCommand::StopMixPreview);
+        let after = until(&player, "stop preview", |s| s.mix_preview.is_none());
+        assert!(after.paused && !after.playing);
+        assert_eq!(after.context_revision, before.context_revision);
+        assert_eq!(after.upcoming.iter().map(|u| &u.track.uri).collect::<Vec<_>>(),
+            before.upcoming.iter().map(|u| &u.track.uri).collect::<Vec<_>>());
+        player.send(PlayerCommand::SetPaused(false));
+        until(&player, "playing", |s| s.is_playing());
+        player.send(preview());
+        let overlap = until(&player, "another preview", |s| s.mix_preview.is_some_and(|p| p > 0.1));
+        let done = until(&player, "automatic stop", |s| s.mix_preview.is_none() && s.position_ms > overlap.position_ms);
+        assert_eq!(title(&done), "a");
+        assert_eq!(done.playback_generation, before.playback_generation);
+    }
+
+    #[test]
+    fn live_drafts_follow_the_audible_pair_after_the_bar_changes_song() {
+        let (player, tracks) = play(0);
+        player.send(mix(&tracks[..2]));
+        let before = until(&player, "overlap", |s| s.mixing && s.position_ms >= 600);
+        let edit = |blend, audition| PlayerCommand::EditMix {
+            context_uri: CONTEXT.into(), songs: [0, 1].map(|i| (tracks[i].uri.clone(), tracks[i].duration_ms)),
+            blend, audition,
+        };
+        // The UI can already have scheduled B -> C. A -> B is still editable.
+        player.send(mix(&tracks[1..]));
+        let changed = Blend { enter_ms: 900, loop_ms: 100, filter: FilterBlend::HighPass, ..blend(1500) };
+        player.send(edit(Some(changed), true));
+        let after = until(&player, "live timing", |s| {
+            assert!(s.mix_preview.is_none());
+            s.mixing_from.as_ref().is_some_and(|(a, b)| a == &tracks[0].uri && *b == changed) && s.position_ms >= 1000
+        });
+        assert_eq!(title(&after), "b");
+        assert_eq!(before.playback_generation, after.playback_generation);
+        assert_eq!(before.finished_serial, after.finished_serial);
+        assert_eq!(after.duration_ms, 1500);
+        player.send(edit(Some(blend(1500)), false));
+        until(&player, "discard", |s| s.mixing_from.as_ref().is_some_and(|(_, b)| *b == blend(1500)));
+        player.send(edit(None, true));
+        let dry = until(&player, "no transition", |s| !s.mixing);
+        assert!(dry.mixing_from.is_none() && dry.mix_preview.is_none() && dry.is_playing());
+        assert_eq!(dry.playback_generation, before.playback_generation);
+        player.send(edit(Some(blend(1500)), false));
+        let restored = until(&player, "discard no transition", |s| s.mixing && s.position_ms > dry.position_ms);
+        assert!(restored.mix_preview.is_none() && restored.is_playing());
+        assert_eq!(restored.playback_generation, before.playback_generation);
+    }
+
+    #[test]
+    fn editing_an_audition_keeps_its_clock_and_main_transport() {
+        let (player, tracks) = play(0);
+        let edit = |b| PlayerCommand::EditMix {
+            context_uri: CONTEXT.into(), songs: [1, 2].map(|i| (tracks[i].uri.clone(), tracks[i].duration_ms)),
+            blend: Some(b), audition: true,
+        };
+        let b = Blend { length_ms: 2000, ..blend(500) };
+        player.send(edit(b));
+        let started = until(&player, "audition", |s| s.mix_preview.is_some_and(|p| p > 0.15));
+        let before = started.mix_preview.unwrap();
+        for i in 1..=12 {
+            player.send(edit(Blend { enter_ms: b.enter_ms + i * 10, loop_ms: 100, ..b }));
+        }
+        until(&player, "continued audition", |s| {
+            assert!(s.mix_preview.is_some_and(|p| p + 0.001 >= before), "restarted: {:?}", s.mix_preview);
+            assert_eq!(s.position_ms, started.position_ms);
+            s.mix_preview.unwrap() > before + 0.1
+        });
+        player.send(PlayerCommand::StopMixPreview);
+        let resumed = until(&player, "resume", |s| s.mix_preview.is_none() && s.position_ms > started.position_ms);
+        assert!(resumed.is_playing());
+        assert_eq!(resumed.playback_generation, started.playback_generation);
+    }
+
+    #[test]
+    fn seeking_to_the_end_of_the_mix_scale_cues_the_next_song() {
+        let (player, tracks) = play(0);
+        player.send(mix(&tracks));
+        let shortened = until(&player, "the shortened scale", |s| s.duration_ms == 1500);
+        player.seek_ms(shortened.duration_ms);
+        let next = until(&player, "the incoming song", |s| title(s) == "b" && s.playing && !s.audio_loading);
+        assert_eq!(next.playback_generation, shortened.playback_generation + 1);
+        assert!((500..800).contains(&next.position_ms), "{}", next.position_ms);
+    }
+
+    #[test]
     fn a_blend_cuts_the_outgoing_scale_and_hands_over_at_its_start() {
         let (player, tracks) = play(0);
         player.send(mix(&tracks[..2]));
@@ -3050,7 +3246,7 @@ mod blends {
         ready(&player);
         until(&player, "the end", |s| {
             assert!(!s.mixing);
-            s.position_ms > 2500
+            s.position_ms > 2500 && s.duration_ms == 3000
         });
         player.send(PlayerCommand::ClearQueue);
         no_blend(&player, "c");

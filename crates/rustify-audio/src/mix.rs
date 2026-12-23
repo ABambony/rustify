@@ -9,6 +9,74 @@ const LOWS_HZ: f32 = 200.;
 const HIGHS_HZ: f32 = 2500.;
 const FLAT_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
+/// Most points a hand-shaped transition curve can hold.
+pub const CURVE_POINTS: usize = 8;
+
+/// A point of a custom transition curve, both axes from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CurvePoint {
+    pub position: f32,
+    pub value: f32,
+}
+
+/// A hand-shaped curve. Its points are deviations from the chosen style's
+/// curve, so untouched stretches keep the exact style shape.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Curve {
+    pub points: [CurvePoint; CURVE_POINTS],
+    pub len: u8,
+}
+impl Default for Curve {
+    fn default() -> Self {
+        Self { points: [CurvePoint::default(); CURVE_POINTS], len: 0 }
+    }
+}
+impl Curve {
+    pub fn from_points(points: &[(f32, f32)]) -> Self {
+        let mut out = Self::default();
+        let mut sorted: Vec<(f32, f32)> = points.iter().map(|&(x, y)| (x.clamp(0., 1.), y.clamp(0., 1.))).collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        sorted.truncate(CURVE_POINTS);
+        for (i, (x, y)) in sorted.into_iter().enumerate() {
+            out.points[i] = CurvePoint { position: x, value: y };
+            out.len = i as u8 + 1;
+        }
+        out
+    }
+    pub fn is_active(&self) -> bool {
+        self.len >= 2
+    }
+    pub fn points(&self) -> &[CurvePoint] {
+        &self.points[..(self.len as usize).min(CURVE_POINTS)]
+    }
+    /// Applies the stored deviations on top of `base` at `progress`.
+    pub fn sample(&self, progress: f32, base: impl Fn(f32) -> f32) -> f32 {
+        let pts = self.points();
+        if pts.len() < 2 {
+            return base(progress).clamp(0., 1.);
+        }
+        let x = progress.clamp(0., 1.);
+        let delta = |p: &CurvePoint| p.value - base(p.position);
+        let dx = if x <= pts[0].position {
+            delta(&pts[0])
+        } else if x >= pts[pts.len() - 1].position {
+            delta(&pts[pts.len() - 1])
+        } else {
+            let i = pts.windows(2).position(|w| x >= w[0].position && x <= w[1].position).unwrap_or(pts.len() - 2);
+            let (a, b) = (&pts[i], &pts[i + 1]);
+            let span = (b.position - a.position).max(1e-5);
+            let t = ((x - a.position) / span).clamp(0., 1.);
+            let t = t * t * (3. - 2. * t);
+            let d0 = delta(a);
+            let d1 = delta(b);
+            d0 + (d1 - d0) * t
+        };
+        (base(x) + dx).clamp(0., 1.)
+    }
+}
+
 /// How a song goes over into the next. `leave_ms` and `enter_ms` are positions in the songs,
 /// `length_ms` is time that passes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -16,15 +84,29 @@ pub struct Blend {
     pub leave_ms: u64,
     pub enter_ms: u64,
     pub length_ms: u64,
+    /// Number of synchronized bars. Zero for a free-time crossfade.
+    pub bars: u8,
     /// How fast the incoming song plays while both sound. It glides back to 1 after that.
     pub speed: f32,
     pub volume: VolumeBlend,
     pub eq: EqBlend,
     pub filter: FilterBlend,
+    /// Hand-shaped curve overrides for each lane (outgoing, incoming).
+    pub volume_out: Curve,
+    pub volume_in: Curve,
+    pub eq_out: Curve,
+    pub eq_in: Curve,
+    pub filter_out: Curve,
+    pub filter_in: Curve,
+    /// Length of the outgoing phrase to repeat, in milliseconds (zero disables looping).
+    pub loop_ms: u32,
+    pub halve_loop: bool,
     /// Delay in ms for an echo effect, 0 when off.
     pub echo_ms: u32,
     /// Wet level of the echo, 0..1.
     pub echo_amount: f32,
+    /// Amount fed back into the delay line. A single tap has no feedback.
+    pub echo_feedback: f32,
     /// Whether the echo is cut at the end instead of ringing out.
     pub echo_cut: bool,
     /// Wet level of the reverb, 0..1.
@@ -36,6 +118,72 @@ pub struct Blend {
 }
 
 impl Blend {
+    /// Index in the outgoing phrase. Halving keeps the beginning of the phrase on beat.
+    pub fn loop_position(&self, at: u64, period: u64, length: u64) -> u64 {
+        if period == 0 {
+            return at;
+        }
+        let mut period = period;
+        if self.halve_loop {
+            for fraction in [2, 4, 8, 16] {
+                if at < length - length / fraction {
+                    break;
+                }
+                period = (period / 2).max(1);
+            }
+        }
+        at % period
+    }
+
+    /// Displayed fade value of one lane, including a custom volume curve.
+    fn volume_display(&self, incoming: bool, progress: f32) -> f32 {
+        let base = |x: f32| {
+            let (leaves, enters) = self.volume.gains(x, 0.0025);
+            let gain = if incoming { enters } else { leaves };
+            if self.volume == VolumeBlend::Smooth { gain * gain } else { gain }
+        };
+        let curve = if incoming { &self.volume_in } else { &self.volume_out };
+        if curve.is_active() { curve.sample(progress, base) } else { base(progress) }
+    }
+    /// Gain for one lane at `progress`, matching the displayed volume curve.
+    fn volume_gain(&self, incoming: bool, progress: f32, cut: f32) -> f32 {
+        let (leaves, enters) = self.volume.gains(progress, cut);
+        let base = if incoming { enters } else { leaves };
+        let curve = if incoming { &self.volume_in } else { &self.volume_out };
+        if !curve.is_active() {
+            return base;
+        }
+        let shown = self.volume_display(incoming, progress);
+        if self.volume == VolumeBlend::Smooth { shown.max(0.).sqrt() } else { shown }
+    }
+    /// How much of the outgoing and incoming bass is cut at `progress`.
+    fn eq_swaps(&self, progress: f32) -> (f32, f32) {
+        let base = self.eq.bass(progress).unwrap_or_default();
+        let out = if self.eq_out.is_active() {
+            let y = self.eq_out.sample(progress, |x| 0.5 * (1. - self.eq.bass(x).unwrap_or_default()));
+            (1. - 2. * y).clamp(0., 1.)
+        } else {
+            base
+        };
+        let incoming = if self.eq_in.is_active() {
+            let y = self.eq_in.sample(progress, |x| 0.5 * self.eq.bass(x).unwrap_or_default());
+            (2. * y).clamp(0., 1.)
+        } else {
+            base
+        };
+        (out, incoming)
+    }
+    /// Normalized filter cutoff of one lane, including a custom curve.
+    fn filter_cutoff(&self, incoming: bool, progress: f32) -> Option<f32> {
+        let base = self.filter.cutoff(incoming, progress)?;
+        let curve = if incoming { &self.filter_in } else { &self.filter_out };
+        Some(if curve.is_active() {
+            curve.sample(progress, |x| self.filter.cutoff(incoming, x).unwrap_or(base))
+        } else {
+            base
+        })
+    }
+
     /// Makes it fit two songs of these lengths. `None` when there is not enough left to blend.
     pub(crate) fn fit(mut self, song_ms: u64, next_ms: u64) -> Option<Self> {
         self.length_ms = self.length_ms.min(song_ms.saturating_sub(self.leave_ms)).min(next_ms);
@@ -79,7 +227,7 @@ impl VolumeBlend {
     ];
 
     /// Gain of the outgoing and the incoming song. A cut takes `cut` on each side of the middle.
-    fn gains(self, progress: f32, cut: f32) -> (f32, f32) {
+    pub fn gains(self, progress: f32, cut: f32) -> (f32, f32) {
         let smooth = |x: f32| x * x * (3. - 2. * x);
         match self {
             Self::Smooth => {
@@ -127,6 +275,21 @@ pub enum EqBlend {
 }
 
 impl EqBlend {
+    /// Proportion of bass transferred to the incoming track.
+    pub fn bass(self, progress: f32) -> Option<f32> {
+        Some(match self {
+            Self::None => return None,
+            Self::BassSwap => ramp(progress, 0.495, 0.505),
+            Self::BassSwapAtEnd => ramp(progress, 0.745, 0.755),
+            Self::BassSwapAtStart => ramp(progress, 0.245, 0.255),
+            Self::StartFadeOut => ramp(progress, 0.05, 0.25),
+            Self::BassCuts => ramp(progress, 0.47, 0.53),
+            Self::NoBass => ramp(progress, 0.33, 0.66),
+            Self::BassFadeOut => ramp(progress, 0.2, 0.9),
+            Self::Rise | Self::EqSwap => ramp(progress, 0.66, 0.76),
+        })
+    }
+
     pub const ALL: [Self; 10] = [
         Self::BassSwap, Self::BassSwapAtEnd, Self::BassSwapAtStart, Self::EqSwap, Self::BassCuts,
         Self::NoBass, Self::StartFadeOut, Self::BassFadeOut, Self::None, Self::Rise,
@@ -168,26 +331,84 @@ impl FilterBlend {
         Self::HighPassHalf, Self::NoiseOutEnd, Self::None,
     ];
 
-    fn out_at(self, progress: f32, rate: f32) -> Option<Biquad> {
+    /// Normalized cutoff for the editor and the audio callback, from bass to treble.
+    pub fn cutoff(self, incoming: bool, progress: f32) -> Option<f32> {
+        if incoming {
+            return match self {
+                Self::LowPassIn | Self::LowPassInLowPass | Self::LowPassInHighPass => Some(progress),
+                Self::HighPassIn | Self::HighPassInHighPass | Self::HighPassInLowPass => Some(1. - progress),
+                _ => None,
+            };
+        }
         match self {
-            Self::LowPass | Self::LowPassInLowPass | Self::LowPassInHighPass => {
-                Some(Biquad::lowpass(rate, 18_000. * (200f32 / 18_000.).powf(progress), FLAT_Q))
-            }
-            Self::HighPass | Self::HighPassInHighPass | Self::HighPassInLowPass | Self::HighPassHalf => {
-                Some(Biquad::highpass(rate, 20. * (8_000f32 / 20.).powf(progress), FLAT_Q))
-            }
+            Self::LowPass | Self::LowPassInLowPass | Self::HighPassInLowPass => Some(1. - progress),
+            Self::HighPass | Self::HighPassInHighPass | Self::LowPassInHighPass => Some(progress),
+            Self::HighPassHalf => Some(ramp(progress, 0.5, 1.)),
             _ => None,
         }
     }
-    fn in_at(self, progress: f32, rate: f32) -> Option<Biquad> {
-        match self {
-            Self::LowPassIn | Self::LowPassInLowPass | Self::LowPassInHighPass => {
-                Some(Biquad::lowpass(rate, 250. * (18_000f32 / 250.).powf(progress), FLAT_Q))
+    fn biquad(self, incoming: bool, cutoff: f32, rate: f32) -> Option<Biquad> {
+        let low_pass = if incoming {
+            matches!(self, Self::LowPassIn | Self::LowPassInLowPass | Self::LowPassInHighPass)
+        } else {
+            matches!(self, Self::LowPass | Self::LowPassInLowPass | Self::HighPassInLowPass)
+        };
+        Some(if low_pass {
+            Biquad::lowpass(rate, 200. * 90f32.powf(cutoff), FLAT_Q)
+        } else {
+            Biquad::highpass(rate, 20. * 400f32.powf(cutoff), FLAT_Q)
+        })
+    }
+}
+
+/// Keep the dry outgoing audio even when looping is off. A loop selected halfway
+/// through a transition can then play the correct beat on the very next frame.
+pub(crate) struct Phrase {
+    samples: Vec<f32>,
+    rate: u64,
+    seam: u64,
+}
+
+impl Phrase {
+    pub(crate) fn new(rate: u32, channels: usize, length: u64) -> Self {
+        let rate = u64::from(rate);
+        let frames = length.min(rate * 35);
+        Self { samples: vec![0.; frames as usize * channels], rate, seam: rate / 250 }
+    }
+
+    pub(crate) fn frames(&self, channels: usize) -> u64 {
+        (self.samples.len() / channels) as u64
+    }
+
+    /// Rebuild the beginning of a moved loop on the decoder thread.
+    pub(crate) fn write(&mut self, offset: usize, samples: &[f32]) {
+        let count = samples.len().min(self.samples.len() - offset);
+        self.samples[offset..offset + count].copy_from_slice(&samples[..count]);
+    }
+
+    pub(crate) fn apply(&mut self, blend: &Blend, at: u64, length: u64, frame: &mut [f32]) {
+        let channels = frame.len();
+        let capacity = self.frames(channels);
+        if at < capacity {
+            self.write(at as usize * channels, frame);
+        }
+        let period = (u64::from(blend.loop_ms) * self.rate + 500) / 1000;
+        if period == 0 || period >= length || period > capacity {
+            return;
+        }
+        let pos = blend.loop_position(at, period, length);
+        if pos == at {
+            return;
+        }
+        let start = pos as usize * channels;
+        frame.copy_from_slice(&self.samples[start..start + channels]);
+        // Ease the sample discontinuity at the wrap without shortening the beat.
+        if pos < self.seam {
+            let last = blend.loop_position(at - pos - 1, period, length) as usize * channels;
+            let weight = pos as f32 / self.seam as f32;
+            for (i, sample) in frame.iter_mut().enumerate() {
+                *sample = self.samples[last + i] * (1. - weight) + *sample * weight;
             }
-            Self::HighPassIn | Self::HighPassInHighPass | Self::HighPassInLowPass => {
-                Some(Biquad::highpass(rate, 8_000. * (20f32 / 8_000.).powf(progress), FLAT_Q))
-            }
-            _ => None,
         }
     }
 }
@@ -213,6 +434,8 @@ pub(crate) struct Blender {
     echo_at: Vec<usize>,
     rev: Vec<[Vec<f32>; 3]>,
     rev_at: Vec<[usize; 3]>,
+    noise: u32,
+    noise_level: f32,
 }
 
 impl Blender {
@@ -232,19 +455,28 @@ impl Blender {
             echo_at: vec![0; channels],
             rev: (0..channels).map(|_| [vec![0.; (rate * 0.0297) as usize + 4], vec![0.; (rate * 0.0371) as usize + 4], vec![0.; (rate * 0.0411) as usize + 4]]).collect(),
             rev_at: vec![[0; 3]; channels],
+            noise: 1,
+            noise_level: 0.,
         }
     }
 
     pub(crate) fn begin(&mut self) {
         self.from.fill(0.);
         self.to.fill(0.);
-        self.states.fill([State::default(); 5]);
         for b in &mut self.echo { b.fill(0.); }
         self.echo_at.fill(0);
         for c in &mut self.rev {
             for b in c { b.fill(0.); }
         }
         self.rev_at.fill([0; 3]);
+        self.noise_level = 0.;
+        self.reset_filters();
+    }
+
+    pub(crate) fn reset_filters(&mut self) {
+        self.states.fill([State::default(); 5]);
+        self.sweep = None;
+        self.sweep_in = None;
     }
 
     /// The song ended before the blend did, and a jump to silence would click.
@@ -256,23 +488,23 @@ impl Blender {
     /// Mixes frame `at` of a blend that takes `length`.
     pub(crate) fn mix(&mut self, blend: &Blend, at: u64, length: u64, out: &mut [f32]) {
         let progress = at as f32 / length as f32;
-        let (leaves, enters) = blend.volume.gains(progress, 0.0025 * self.rate / length as f32);
+        let cut = 0.0025 * self.rate / length as f32;
+        let leaves = blend.volume_gain(false, progress, cut);
+        let enters = blend.volume_gain(true, progress, cut);
         if at % 32 == 0 {
-            self.sweep = blend.filter.out_at(progress, self.rate);
-            self.sweep_in = blend.filter.in_at(progress, self.rate);
+            self.sweep = blend.filter_cutoff(false, progress).and_then(|c| blend.filter.biquad(false, c, self.rate));
+            self.sweep_in = blend.filter_cutoff(true, progress).and_then(|c| blend.filter.biquad(true, c, self.rate));
+        }
+        if blend.filter == FilterBlend::NoiseOutEnd {
+            self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
+            let white = self.noise as i32 as f32 / i32::MAX as f32;
+            self.noise_level += (white - self.noise_level) * 0.15;
         }
         // Every filter is faded in or out against the plain song, as switching it would click.
         let sweep = ramp(progress, 0., 0.1) as f64;
-        let swap = match blend.eq {
-            EqBlend::BassSwapAtEnd => ramp(progress, 0.7, 0.8),
-            EqBlend::BassSwapAtStart | EqBlend::StartFadeOut => ramp(progress, 0.05, 0.25),
-            EqBlend::BassCuts => ramp(progress, 0.47, 0.53),
-            EqBlend::NoBass => ramp(progress, 0.33, 0.66),
-            EqBlend::BassFadeOut => ramp(progress, 0.2, 0.9),
-            _ => ramp(progress, 0.5, 0.6),
-        } as f64;
+        let (swap_out, swap_in) = blend.eq_swaps(progress);
+        let (swap_out, swap_in) = (swap_out as f64, swap_in as f64);
         let mids = ramp(progress, 0.33, 0.43) as f64;
-        let lows = ramp(progress, 0.66, 0.76) as f64;
         let (out_filter, in_filter) = (self.sweep, self.sweep_in);
         for (c, out) in out.iter_mut().enumerate() {
             let (mut from, mut to) = (self.from[c] as f64, self.to[c] as f64);
@@ -289,30 +521,36 @@ impl Blender {
                     let highs = to_highs.run(self.highs, to);
                     let no_lows = to_lows.run(self.no_lows, to);
                     let risen = highs + (no_lows - highs) * mids;
-                    to += (risen - to) * (1. - lows);
+                    to += (risen - to) * (1. - swap_in);
                 }
                 _ => {
-                    from += (from_lows.run(self.no_lows, from) - from) * swap;
-                    to += (to_lows.run(self.no_lows, to) - to) * (1. - swap);
+                    from += (from_lows.run(self.no_lows, from) - from) * swap_out;
+                    to += (to_lows.run(self.no_lows, to) - to) * (1. - swap_in);
                 }
             }
             let mut heard = from as f32 * leaves + to as f32 * enters;
-            let secs = self.rate.max(1.) as f32;
-            let fade_end = (1. - ramp(progress, 0.86, 1.)) as f32;
-            let fade_start = ramp(progress, 0., 0.08) as f32;
-            if blend.echo_amount > 0. && blend.echo_ms > 0 {
+            let secs = self.rate;
+            let fade_end = 1. - ramp(progress, 0.86, 1.);
+            let fade_start = ramp(progress, 0., 0.08);
+            let cut_end = 1. - ramp(progress, 1. - (0.008 * secs / length as f32).min(0.1), 1.);
+            if blend.filter == FilterBlend::NoiseOutEnd {
+                heard += self.noise_level * 0.045 * ramp(progress, 0.5, 0.94) * fade_end;
+            }
+            // Keep the delay lines warm. Enabling an effect must not wait for
+            // another beat, or replay the tail of a previously disabled effect.
+            {
                 let buf = &mut self.echo[c];
                 let len = buf.len();
                 let delay = ((blend.echo_ms as f32 * 0.001 * secs) as usize).clamp(1, len - 1);
                 let pos = self.echo_at[c];
                 let read = (pos + len - delay) % len;
                 let wet = buf[read];
-                buf[pos] = heard + wet * 0.38;
+                buf[pos] = from as f32 + wet * blend.echo_feedback;
                 self.echo_at[c] = (pos + 1) % len;
-                let env = if blend.echo_cut { fade_start * fade_end } else { fade_start };
+                let env = fade_start * if blend.echo_cut { cut_end } else { fade_end };
                 heard += wet * blend.echo_amount * env;
             }
-            if blend.reverb_amount > 0. {
+            {
                 let delays = [0.0297, 0.0371, 0.0411];
                 let mut wet = 0.;
                 for (i, sec) in delays.into_iter().enumerate() {
@@ -322,12 +560,12 @@ impl Blender {
                     let pos = self.rev_at[c][i];
                     let read = (pos + len - delay) % len;
                     let v = buf[read];
-                    buf[pos] = heard + v * 0.68;
+                    buf[pos] = from as f32 + v * 0.68;
                     self.rev_at[c][i] = (pos + 1) % len;
                     wet += v;
                 }
                 let tri = if blend.reverb_centre { (1. - (2. * progress - 1.).abs()).max(0.) } else { progress };
-                let env = (tri * (1. - ramp(progress, 0.9, 1.)) * ramp(progress, 0., 0.08)) as f32;
+                let env = tri * fade_start * if blend.reverb_cut { cut_end } else { fade_end };
                 heard += wet * 0.33 * blend.reverb_amount * env;
             }
             *out = heard;
@@ -403,6 +641,64 @@ mod tests {
         let middle = (progress * heard.len() as f32) as usize;
         let part = &heard[middle.saturating_sub(1102)..(middle + 1103).min(heard.len())];
         (part.iter().map(|x| x * x).sum::<f32>() / part.len() as f32).sqrt() / (0.4 * FLAT_Q)
+    }
+
+    #[test]
+    fn hand_drawn_curves_keep_the_style_shape_and_move_from_it() {
+        let base = |x: f32| 1. - x;
+        let untouched = Curve::from_points(&[(0., 1.), (1., 0.)]);
+        for i in 0..=10 {
+            let x = i as f32 / 10.;
+            assert!((untouched.sample(x, base) - base(x)).abs() < 1e-5);
+        }
+        let bent = Curve::from_points(&[(0., 1.), (0.5, 0.2), (1., 0.)]);
+        assert!((bent.sample(0., base) - 1.).abs() < 1e-5);
+        assert!((bent.sample(0.5, base) - 0.2).abs() < 1e-5);
+        assert!(bent.sample(0.75, base) < base(0.75));
+
+        let neutral = blend(VolumeBlend::Linear, EqBlend::None, FilterBlend::None);
+        let loud_out = Blend { volume_out: Curve::from_points(&[(0., 1.), (1., 0.9)]), ..neutral };
+        let base_end = level(&render(neutral, 440., 0.), 0.9);
+        let loud_end = level(&render(loud_out, 440., 0.), 0.9);
+        assert!(loud_end > base_end * 2., "{loud_end} vs {base_end}");
+        let quiet_in = Blend { volume_in: Curve::from_points(&[(0., 0.), (1., 0.)]), ..neutral };
+        assert!(level(&render(quiet_in, 0., 440.), 0.8) < 0.1);
+    }
+
+    #[test]
+    fn looping_replays_the_first_phrase_in_both_channels() {
+        let mut b = Blend { loop_ms: 100, ..Default::default() };
+        let mut phrase = Phrase::new(1000, 2, 800);
+        for at in 0..800 {
+            let mut frame = [at as f32, -(at as f32)];
+            phrase.apply(&b, at, 800, &mut frame);
+            if at % 100 >= 4 {
+                let expected = (at % 100) as f32;
+                assert_eq!(frame, [expected, -expected]);
+            }
+        }
+        b.halve_loop = true;
+        assert_eq!(b.loop_position(475, 100, 800), 25);
+        assert_eq!(b.loop_position(633, 100, 800), 8);
+    }
+
+    #[test]
+    fn effects_and_combined_filters_have_distinct_audible_paths() {
+        let base = blend(VolumeBlend::Smooth, EqBlend::None, FilterBlend::None);
+        let noise = render(Blend { filter: FilterBlend::NoiseOutEnd, ..base }, 0., 0.);
+        assert_eq!(level(&noise, 0.3), 0.);
+        assert!(level(&noise, 0.85) > 0.005);
+        let delay = Blend { echo_amount: 0.5, echo_ms: 250, ..base };
+        let echo = Blend { echo_feedback: 0.38, ..delay };
+        assert!(level(&render(echo, 440., 0.), 0.75) > level(&render(delay, 440., 0.), 0.75));
+        let rev = Blend { reverb_amount: 0.4, ..base };
+        let cut = render(Blend { reverb_cut: true, ..rev }, 440., 0.);
+        let out = render(rev, 440., 0.);
+        assert!(level(&cut, 0.975) > level(&out, 0.975));
+        let lp = Blend { filter: FilterBlend::HighPassInLowPass, ..base };
+        let hp = Blend { filter: FilterBlend::LowPassInHighPass, ..base };
+        assert!(level(&render(lp, 80., 0.), 0.8) > level(&render(hp, 80., 0.), 0.8));
+        assert!(level(&render(hp, 0., 80.), 0.2) > level(&render(lp, 0., 80.), 0.2));
     }
 
     #[test]
