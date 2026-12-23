@@ -4,7 +4,7 @@
 
 use crate::client::SPOTIFY_USER_AGENT;
 use crate::error::SpotifyError;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,40 +78,46 @@ pub fn load_stored_session() -> Option<StoredSession> {
 }
 
 fn read_session(path: &Path) -> Option<StoredSession> {
-    let bytes = fs::read(path).ok()?;
-    #[cfg(windows)]
-    let (session, legacy) = dpapi::decode(bytes).ok()?;
-    #[cfg(target_os = "macos")]
-    let (session, legacy) = keychain::decode(bytes).ok()?;
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let session: StoredSession = serde_json::from_slice(&bytes).ok()?;
+    let (session, legacy): (StoredSession, bool) = read_private(path).ok()?;
     if session.refresh_token.is_empty() {
         return None;
     }
-    #[cfg(any(windows, target_os = "macos"))]
     if legacy {
-        write_session(path, &session).ok()?;
+        write_private(path, &session).ok()?;
     }
     Some(session)
+}
+
+/// Reads a file of [`write_private`]. The flag is set when it is still plain text on a system
+/// that encrypts it.
+pub(crate) fn read_private<T: DeserializeOwned>(path: &Path) -> Result<(T, bool), SpotifyError> {
+    let bytes = fs::read(path)?;
+    #[cfg(windows)]
+    return dpapi::decode(bytes);
+    #[cfg(target_os = "macos")]
+    return keychain::decode(bytes);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Ok((serde_json::from_slice(&bytes)?, false))
 }
 
 static SESSION_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn save_stored_session(session: &StoredSession) -> Result<(), SpotifyError> {
     let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    write_session(&session_path(), session)
+    write_private(&session_path(), session)
 }
 
-fn write_session(path: &Path, session: &StoredSession) -> Result<(), SpotifyError> {
+/// Writes a file only this user can read, encrypted where the system keeps a key for it.
+pub(crate) fn write_private(path: &Path, value: &impl Serialize) -> Result<(), SpotifyError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     #[cfg(windows)]
-    let data = dpapi::encode(session)?;
+    let data = dpapi::encode(value)?;
     #[cfg(target_os = "macos")]
-    let data = keychain::encode(session)?;
+    let data = keychain::encode(value)?;
     #[cfg(not(any(windows, target_os = "macos")))]
-    let data = serde_json::to_vec_pretty(session)?;
+    let data = serde_json::to_vec_pretty(value)?;
     let tmp = path.with_extension("json.tmp");
     #[cfg(unix)]
     {
@@ -211,7 +217,7 @@ fn rotate_session(
     current.refresh_token = refresh.into();
     current.access_token = access.into();
     current.expires_at_ms = expiry;
-    write_session(path, &current)
+    write_private(path, &current)
 }
 
 fn now_ms() -> u64 {
@@ -224,7 +230,7 @@ fn now_ms() -> u64 {
 /// Starts a device authorization flow. The returned code must be approved by
 /// the user at `verification_uri_complete` before polling the token endpoint.
 pub async fn start_device_login(scope: &str) -> Result<DeviceCode, SpotifyError> {
-    let client = reqwest::Client::builder()
+    let client = crate::proxy::client_builder()
         .user_agent(SPOTIFY_USER_AGENT)
         .build()?;
     let body = format!(
@@ -302,7 +308,7 @@ pub fn poll_retryable(err: &SpotifyError) -> bool {
 
 /// Polls the token endpoint for a pending device code.
 pub async fn poll_device_token(device_code: &str) -> Result<DevicePoll, SpotifyError> {
-    let client = reqwest::Client::builder()
+    let client = crate::proxy::client_builder()
         .user_agent(SPOTIFY_USER_AGENT)
         .build()?;
     let body = format!(
@@ -454,7 +460,7 @@ mod tests {
             scope: None,
             username: None,
         };
-        write_session(&path, &session).unwrap();
+        write_private(&path, &session).unwrap();
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let _ = fs::remove_dir_all(&dir);
@@ -481,7 +487,7 @@ mod tests {
 /// The fallback keeps library loading working with desktop/device tokens even
 /// when `api.spotify.com` rate-limits this client.
 pub async fn fetch_current_username(access_token: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
+    let client = crate::proxy::client_builder()
         .user_agent(SPOTIFY_USER_AGENT)
         .build()
         .ok()?;
@@ -519,7 +525,7 @@ pub async fn fetch_current_username(access_token: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-fn form_encode(s: &str) -> String {
+pub(crate) fn form_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {

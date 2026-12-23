@@ -181,7 +181,7 @@ impl ApiClient {
 }
 
 fn build_http() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::proxy::client_builder()
         .user_agent(SPOTIFY_UA)
         .build()
         .expect("build reqwest client")

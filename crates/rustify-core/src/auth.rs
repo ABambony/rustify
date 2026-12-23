@@ -219,7 +219,7 @@ async fn dpop_refresh(
 /// Refreshes a standard (non-DPoP) OAuth refresh token, e.g. one obtained via
 /// the device authorization flow.
 pub async fn refresh_plain(refresh_token: &str) -> Result<RefreshedToken, SpotifyError> {
-    let client = reqwest::Client::builder()
+    let client = crate::proxy::client_builder()
         .user_agent(crate::client::SPOTIFY_USER_AGENT)
         .build()?;
     let body = format!(
@@ -562,7 +562,7 @@ async fn post_token(
         form_encode(&dbrts.refresh_token),
         CLIENT_ID
     );
-    let client = reqwest::Client::builder()
+    let client = crate::proxy::client_builder()
         .user_agent(crate::client::SPOTIFY_USER_AGENT)
         .build()?;
     let resp = client

@@ -209,6 +209,16 @@ Sign in to the same Spotify account on both devices and enable **Settings → Pl
 
 Remote volume control depends on the device. If the slider is disabled, adjust the volume on the device playing the music.
 
+## Proxy
+
+Choose the proxy in **Settings → Proxy**, or with **Proxy settings** on the sign-in screen:
+
+- **Auto** (default) uses the system proxy on Windows and macOS, and the `HTTPS_PROXY` and `ALL_PROXY` variables on every system. It does not read PAC scripts or a system proxy that is SOCKS only.
+- **No proxy** always connects directly.
+- **HTTP**, **SOCKS4**, and **SOCKS5** need a host and a port. HTTP and SOCKS5 also take a username and password. A SOCKS5 proxy looks up host names itself; with SOCKS4 your system does.
+
+**Apply and reconnect** stops playback and running downloads, and connects to Spotify again. The choice covers everything Rustify loads, including Spotify Connect and updates. The password is stored like your sign-in: encrypted on Windows and macOS, in a file only you can read on Linux.
+
 ## Windows installation
 
 Run the portable `.exe` directly or use **Setup** to install Rustify for your Windows account.

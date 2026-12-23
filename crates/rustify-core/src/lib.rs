@@ -17,6 +17,7 @@ pub mod lyrics;
 pub mod pathfinder;
 pub mod playplay;
 pub mod podcast;
+pub mod proxy;
 pub mod spclient;
 pub mod time_zone;
 pub mod user_data;

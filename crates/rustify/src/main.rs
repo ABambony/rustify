@@ -29,6 +29,7 @@ mod native;
 mod offline;
 mod pages;
 mod playback;
+mod proxy;
 mod session;
 #[cfg(windows)]
 mod setup;
@@ -87,6 +88,8 @@ struct Rustify {
     desk: Option<Desk>,
     glow: Option<ImageId>,
     login_since: Option<f64>,
+    /// The proxy form of the sign-in screen, while it is open.
+    proxy: Option<proxy::Form>,
     css: css::CssWatcher,
     /// See [`display_scale`]. `None` until there was a monitor to measure.
     display: Option<f32>,
@@ -190,6 +193,7 @@ impl Rustify {
                 Auth::Ready(s) => {
                     self.desk = Some(Desk::new(s));
                     self.login_since = None;
+                    self.proxy = None;
                     self.auth = Auth::Checking;
                 }
                 Auth::Approved(s) => {
@@ -206,10 +210,12 @@ impl Rustify {
         }
     }
     fn connect(&mut self, device: bool) {
-        self.auth_device = device;
-        if let Some(t) = self.task.take() {
+        // Only pairing is cut off. A check of the saved login may be about to store a new token,
+        // and the old one is worth nothing then.
+        if let Some(t) = self.task.take().filter(|_| self.auth_device) {
             t.abort()
         }
+        self.auth_device = device;
         let (tx, rx) = mpsc::channel();
         self.rx = rx;
         self.auth = Auth::Checking;
@@ -288,6 +294,23 @@ impl Rustify {
             let w = a.width();
             let primary = sub(a, 142., 306., w - 142., 58.);
             let secondary = sub(a, 0., 306., 130., 58.);
+            if let Some(form) = &mut self.proxy {
+                welcome_header(ui, tr("Proxy settings"), "", t, false);
+                text(ui, sub(a, 0., 124., w - 276., 36.), tr("Proxy type"), 15., Weight::Medium, WHITE);
+                form.mode(ui, sub(a, w - 266., 124., 266., 36.));
+                // Escape first leaves the field. That happens while it is drawn, so ask before.
+                let typing = form.typing;
+                ui.in_rect("proxy", sub(a, 0., 172., w, 122.), |ui| form.fields(ui));
+                let applied = ui.add_enabled(form.ready(), |ui| update_primary(ui, primary, tr("Apply and reconnect"), false, 0., false)) && form.apply(ui.ctx);
+                if applied || update_secondary(ui, secondary, tr("Cancel")) || !typing && ui.ctx.input.take_key(Key::Escape) {
+                    self.proxy = None
+                }
+                if applied && !(signed_out().exists() && matches!(self.auth, Auth::Start(_))) {
+                    // A saved login may only have needed a way to Spotify.
+                    self.connect(self.auth_device && login::load_stored_session().is_none())
+                }
+                return;
+            }
             match &self.auth {
                 Auth::Waiting {
                     code,
@@ -383,6 +406,13 @@ impl Rustify {
                         ui.spinner();
                     });
                     ui.ctx.request_repaint_after(Duration::from_millis(100));
+                }
+            }
+            if !matches!(self.auth, Auth::Waiting { .. }) {
+                let label = tr("Proxy settings");
+                let size = ui.ctx.measure(label, 14., Weight::Semibold).x + 36.;
+                if pill(ui, "proxy-settings", sub(a, (w - size) * 0.5, 255., size, 34.), label, None, false) {
+                    self.proxy = Some(proxy::Form::default())
                 }
             }
         });
@@ -545,6 +575,13 @@ impl App for Rustify {
                     ctx.toast(Some(Icon::Warning), tr("Couldn’t sign out. Try again."))
                 }
             }
+            if let Some(d) = self.desk.as_mut().filter(|d| d.v.reconnect) {
+                self.stored_zoom = d.extra.zoom;
+                self.stored_reduce = d.extra.reduce;
+                d.shutdown(ctx);
+                self.desk = None;
+                self.connect(false);
+            }
         } else {
             if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
             background(ctx, self.glow.unwrap(), 0x8056fa);
@@ -638,6 +675,7 @@ fn run_app() -> Result<(), String> {
         desk: None,
         glow: None,
         login_since: None,
+        proxy: None,
         css: css::CssWatcher::new(css::default_css_path()),
         display: None,
         stored_zoom: stored.as_ref().map_or(0, |e| e.zoom),

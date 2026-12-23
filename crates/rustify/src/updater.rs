@@ -91,7 +91,7 @@ fn asset_name(version: &str) -> String {
 }
 
 fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+    reqwest::blocking::ClientBuilder::from(rustify_core::proxy::client_builder())
         .user_agent(format!("Rustify/{CURRENT_VERSION}"))
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(seconds))
@@ -1069,7 +1069,9 @@ pub(super) fn update_primary(
         vec2(slot.width() + (58. - slot.width()) * t, 58. - 4. * t),
     );
     let response = ui.interact(id, r, Sense::Click);
-    ui.ctx.focusable(id);
+    if ui.enabled {
+        ui.ctx.focusable(id);
+    }
     if let Some(n) = ui.access(id, Role::Button, r) {
         n.label(label);
     }
