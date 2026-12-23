@@ -952,9 +952,10 @@ struct ImageEntry {
     /// Loaded for another artwork quality, and not asked for since.
     old: bool,
 }
-// Base RGBA surfaces, before GPU mipmaps, which add a third. Holds about 80 covers of 640 px: at a
-// scale of 2 that is a page of cards next to the library as a grid, and some to scroll back to.
-const ART_BUDGET: usize = 128 * 1024 * 1024;
+// Base RGBA surfaces, before GPU mipmaps, which add a third. Holds about 160 covers of 640 px:
+// enough to bounce between Home, Recents and the library without evicting covers back to placeholders.
+const ART_BUDGET: usize = 256 * 1024 * 1024;
+const MAX_ART_IMAGES: usize = 320;
 const MAX_PENDING_ART: usize = 24;
 
 #[derive(Default)]
@@ -1049,7 +1050,7 @@ impl Art {
     }
     pub fn trim(&mut self, ctx: &mut Context) {
         loop {
-            let full = self.bytes > ART_BUDGET || self.images.len() > 160;
+            let full = self.bytes > ART_BUDGET || self.images.len() > MAX_ART_IMAGES;
             let Some(key) = self
                 .images
                 .iter()
