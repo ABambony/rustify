@@ -55,6 +55,11 @@ impl Gpu {
     pub fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = backends;
+        // Direct-to-HWND swapchains can be scanned out on a hardware overlay
+        // plane; some monitors flash dark horizontal bands across the window
+        // while it is focused and updating. Compose through DirectComposition
+        // instead. WGPU_DX12_PRESENTATION_SYSTEM can still override it.
+        desc.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
         if cfg!(not(debug_assertions)) {
             desc.flags = wgpu::InstanceFlags::empty();
         }
