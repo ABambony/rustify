@@ -67,6 +67,8 @@ impl Pathfinder {
                 "timeZone": time_zone,
                 "sp_t": "",
                 "facet": facet,
+                // Without it Home comes back in English, whatever the header says.
+                "locale": crate::client::language(),
                 "sectionItemsLimit": 10,
                 "includeEpisodeContentRatingsV2": false
             }),

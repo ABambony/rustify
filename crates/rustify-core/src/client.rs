@@ -1,12 +1,22 @@
 use crate::auth::AuthSession;
 use crate::error::SpotifyError;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::Method;
 use serde_json::Value;
 use rustify_proto::USER_AGENT as SPOTIFY_UA;
 
 pub const SPOTIFY_DESKTOP_VERSION: &str = rustify_proto::DESKTOP_VERSION;
 pub const SPOTIFY_USER_AGENT: &str = SPOTIFY_UA;
+
+static LANGUAGE: std::sync::RwLock<&str> = std::sync::RwLock::new("en");
+
+/// Sets the language Spotify answers in: shelf titles, genres, mixes and credits.
+pub fn set_language(code: &'static str) {
+    *LANGUAGE.write().unwrap() = code
+}
+pub fn language() -> &'static str {
+    *LANGUAGE.read().unwrap()
+}
 
 /// Thin authenticated HTTP client for Spotify spclient / api-partner.
 ///
@@ -82,6 +92,7 @@ impl ApiClient {
                     .get(url)
                     .header(AUTHORIZATION, format!("Bearer {token}"))
                     .header(ACCEPT, "application/json")
+                    .header(ACCEPT_LANGUAGE, language())
                     .header(USER_AGENT, SPOTIFY_UA)
                     .header("App-Platform", "Win32")
                     .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION)
@@ -119,6 +130,7 @@ impl ApiClient {
                     .request(Method::POST, url)
                     .header(AUTHORIZATION, format!("Bearer {token}"))
                     .header(ACCEPT, "application/json")
+                    .header(ACCEPT_LANGUAGE, language())
                     .header(CONTENT_TYPE, "application/json")
                     .header(USER_AGENT, SPOTIFY_UA)
                     .header("App-Platform", "Win32")
@@ -200,4 +212,27 @@ async fn decode_bytes(resp: reqwest::Response) -> Result<Vec<u8>, SpotifyError> 
         return Err(SpotifyError::Status { status, body });
     }
     Ok(bytes.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[tokio::test]
+    async fn spotify_is_asked_for_the_language_of_the_app() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        set_language("fr");
+        ApiClient::new("t").get_json(&url).await.unwrap();
+        set_language("en");
+        assert!(server.join().unwrap().contains("accept-language: fr\r\n"));
+    }
 }

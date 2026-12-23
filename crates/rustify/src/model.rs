@@ -968,7 +968,7 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
 pub fn item_title<'a>(uri: &str, title: &'a str) -> &'a str {
     if matches!(uri, COLLECTION_TRACKS_URI | LIKED_SONGS_URI) {
         tr("Liked Songs")
-    } else if matches!(title, "Your Episodes" | "Unavailable track") {
+    } else if matches!(title, "Your Episodes" | "Unavailable track" | "Unknown track") {
         tr(title)
     } else {
         title

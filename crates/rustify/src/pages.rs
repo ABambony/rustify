@@ -591,16 +591,17 @@ impl Desk {
                 (false, false) => Icon::Plus,
             };
             // In the smallest window with a side panel the words would push the menu out of the page.
-            let words = !flat && a.width() >= x + 164.;
+            let save_w = button_width(ui, label, 14., 51., 116.);
+            let words = !flat && a.width() >= x + save_w + 48.;
             // People and podcasts are followed, which has a word there too.
             let follow = flat && matches!(kind, LibraryKind::Artist | LibraryKind::Show);
             let follow_w = ui.ctx.measure(label, 14., Weight::Bold).x + 32.;
-            let pressed = if follow { outline(ui, "save", mid(x + 4., follow_w, 32.), label) } else if words { pill(ui, "save", mid(x, 116., 36.), label, Some(i), false) } else { icon(ui, "save", mid(x, side, side), i, label, saved) };
+            let pressed = if follow { outline(ui, "save", mid(x + 4., follow_w, 32.), label) } else if words { pill(ui, "save", mid(x, save_w, 36.), label, Some(i), false) } else { icon(ui, "save", mid(x, side, side), i, label, saved) };
             if pressed {
                 let item = LibraryItem { name: name.into(), uri: uri.into(), kind, art: h.art.clone(), ..Default::default() };
                 self.change(ui.ctx, Change::Save(item, !saved))
             }
-            x += if follow { follow_w + 16. } else if words { 124. } else { step };
+            x += if follow { follow_w + 16. } else if words { save_w + 8. } else { step };
         }
         if let Some(uri) = h.download {
             let uri = canonical_uri(uri);
@@ -738,12 +739,13 @@ impl Desk {
         if play(ui, "play", sub(c, 0., 0., 44., 44.), self.playing(&e.uri), on && self.audio.audio_loading) {
             if on { self.toggle() } else { self.single(&t) }
         }
-        if pill(ui, "queue", sub(c, 58., 4., 134., 36.), tr("Add to queue"), Some(Icon::Queue), false) {
+        let queue = button_width(ui, tr("Add to queue"), 14., 51., 134.).min(c.width() - 142.);
+        if pill(ui, "queue", sub(c, 58., 4., queue, 36.), tr("Add to queue"), Some(Icon::Queue), false) {
             self.queue_track_active(&t, false);
             ui.ctx.toast(Some(Icon::Check), tr("Added to queue"))
         }
-        self.heart(ui, "like", sub(c, 198., 4., 36., 36.), &t, 1.);
-        if icon(ui, "more", sub(c, 236., 2., 40., 40.), Icon::Ellipsis, tr("More options"), false) {
+        self.heart(ui, "like", sub(c, queue + 64., 4., 36., 36.), &t, 1.);
+        if icon(ui, "more", sub(c, queue + 102., 2., 40., 40.), Icon::Ellipsis, tr("More options"), false) {
             self.popup(ui.ctx, Menu::track(t, None))
         }
         ui.space(20.);
@@ -766,11 +768,13 @@ impl Desk {
         }
         ui.space(24.);
         let a = row(ui, 32.);
-        if at > 0 && chip(ui, "newer", sub(a, 0., 0., 88., 32.), tr("Newer"), 13., false) {
+        let newer = button_width(ui, tr("Newer"), 13., 28., 88.);
+        if at > 0 && chip(ui, "newer", sub(a, 0., 0., newer, 32.), tr("Newer"), 13., false) {
             self.go(route(at.saturating_sub(size)))
         }
         if let Some(n) = older {
-            if chip(ui, "older", sub(a, if at > 0 { 96. } else { 0. }, 0., 88., 32.), tr("Older"), 13., false) {
+            let older = button_width(ui, tr("Older"), 13., 28., 88.);
+            if chip(ui, "older", sub(a, if at > 0 { newer + 8. } else { 0. }, 0., older, 32.), tr("Older"), 13., false) {
                 self.go(route(n))
             }
         }

@@ -38,6 +38,18 @@ impl Language {
         }
     }
 
+    /// What Spotify calls it.
+    fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Russian => "ru",
+            Self::Polish => "pl",
+            Self::German => "de",
+            Self::Spanish => "es",
+            Self::French => "fr",
+        }
+    }
+
     pub fn index(self) -> usize {
         match self {
             Self::English => 0,
@@ -149,6 +161,7 @@ pub fn current() -> Language {
 
 pub fn set(language: Language) {
     CURRENT.store(language.index() as u8, Ordering::Relaxed);
+    rustify_core::client::set_language(language.code());
 }
 
 pub fn lookup(language: Language, key: &str) -> Option<&'static str> {
