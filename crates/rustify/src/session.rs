@@ -1800,7 +1800,7 @@ impl Desk {
                         }
                     }
                 }
-                Event::Art(u, img) => self.art.insert(ctx, u, img),
+                Event::Art(u, img, cached) => self.art.insert_with(ctx, u, img, cached),
                 Event::Canvas(u, token, result) => {
                     if self.movie.uri == u
                         && self.movie.token == token

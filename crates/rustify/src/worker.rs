@@ -15,8 +15,9 @@ pub enum Event {
     Account(String, String),
     Saved(String, u64, bool),
     Page(Route, u64, Result<Arc<Page>, &'static str>),
-    /// `Err(true)` if the server does not have the picture.
-    Art(String, Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>),
+    /// `Err(true)` if the server does not have the picture. The bool is true
+    /// when the bytes came from a local/disk cache and should show without a fade.
+    Art(String, Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>, bool),
     SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
@@ -199,10 +200,10 @@ impl Jobs {
                 };
                 Some(slot)
             };
-            let (data, gone) = if let Some(bytes) = local_cover_bytes(&url) {
-                (Some(bytes), false)
+            let (data, gone, cached) = if let Some(bytes) = local_cover_bytes(&url) {
+                (Some(bytes), false, true)
             } else if let Some(bytes) = cover_cache::load(&url) {
-                (Some(bytes), false)
+                (Some(bytes), false, true)
             } else {
                 let data = tokio::time::timeout(
                     Duration::from_secs(14),
@@ -217,7 +218,7 @@ impl Jobs {
                 }
                 #[cfg(feature = "lab")]
                 let data = data.or_else(|| lab::fixture::image(&url));
-                (data, gone)
+                (data, gone, false)
             };
             let img = tokio::task::spawn_blocking(move || {
                 let data = data?;
@@ -249,7 +250,7 @@ impl Jobs {
             .await
             .ok()
             .flatten();
-            j.send(Event::Art(url, img.ok_or(gone)));
+            j.send(Event::Art(url, img.ok_or(gone), cached));
         });
     }
     pub fn outputs(&self) {

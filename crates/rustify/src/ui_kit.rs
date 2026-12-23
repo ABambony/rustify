@@ -963,11 +963,22 @@ pub struct Art {
     images: HashMap<String, ImageEntry>,
     bytes: usize,
     pending: HashSet<String>,
+    /// URLs already shown (or loaded from disk) in this session: their
+    /// re-insertion must not fade from a placeholder again.
+    known: HashSet<u64>,
     /// When, and whether the server said that there is no such picture.
     failed: HashMap<String, (f64, bool)>,
     wall: Option<ImageId>,
     previous: Option<ImageId>,
     since: f64,
+}
+fn url_hash(url: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in url.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 /// Every address a picture may be loaded under.
 fn urls(art: &ImageSet) -> impl Iterator<Item = Cow<'_, str>> {
@@ -1022,6 +1033,11 @@ impl Art {
         let shown = other.is_some();
         let e = if let Some(e) = self.images.get_mut(&url) {
             e.old = false;
+            // Another source was already on screen (or the morph overlay):
+            // swap to the requested one instantly instead of flashing a placeholder.
+            if shown {
+                e.born = f64::NEG_INFINITY;
+            }
             e
         } else {
             // A file that is not listed is large and may be missing: the listed one covers the wait.
@@ -1029,12 +1045,11 @@ impl Art {
                 self.request(ctx, jobs, art.pick(u32::MAX)?)
             }
             self.request(ctx, jobs, url);
-            self.images.get_mut(&*other?)?
+            let e = self.images.get_mut(&*other?)?;
+            e.born = f64::NEG_INFINITY;
+            e
         };
         e.seen = ctx.frame;
-        if shown {
-            e.born = f64::NEG_INFINITY
-        }
         Some((e.id, e.born, e.aspect))
     }
 
@@ -1077,6 +1092,16 @@ impl Art {
         u: String,
         data: Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>,
     ) {
+        self.insert_with(ctx, u, data, false);
+    }
+
+    pub fn insert_with(
+        &mut self,
+        ctx: &mut Context,
+        u: String,
+        data: Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>,
+        cached: bool,
+    ) {
         self.pending.remove(&u);
         let (w, h, bytes, avg, backdrop) = match data {
             Ok(data) => data,
@@ -1090,6 +1115,15 @@ impl Art {
             return;
         }
         self.failed.remove(&u);
+        if self.known.len() > 8192 {
+            self.known.clear();
+        }
+        let seen_before = !self.known.insert(url_hash(&u));
+        let born = if cached || seen_before {
+            f64::NEG_INFINITY
+        } else {
+            ctx.time
+        };
         let size = bytes.len() + backdrop.len();
         let light = brightest(&backdrop);
         self.bytes += size;
@@ -1100,7 +1134,7 @@ impl Art {
                 blur: ctx.add_image(80, 80, backdrop),
                 id: ctx.add_image(w, h, bytes),
                 avg,
-                born: ctx.time,
+                born,
                 seen: ctx.frame,
                 aspect: w as f32 / h as f32,
                 light,
@@ -1497,6 +1531,20 @@ mod tests {
             assert_eq!(pick(&none, 38., 1., q), "b273");
         }
         assert!(art.source(&ImageSet::default(), 38., 1., Highest, 0.).is_none());
+    }
+
+    #[test]
+    fn cached_or_reloaded_artwork_does_not_fade_from_placeholder() {
+        let (mut ctx, mut art) = (Context::new(), Art::default());
+        art.insert_with(&mut ctx, "disk".into(), Ok(pixels()), true);
+        assert_eq!(art.images["disk"].born, f64::NEG_INFINITY);
+        art.insert(&mut ctx, "net".into(), Ok(pixels()));
+        assert!(art.images["net"].born.is_finite());
+        art.images.remove("net");
+        art.insert(&mut ctx, "net".into(), Ok(pixels()));
+        assert_eq!(art.images["net"].born, f64::NEG_INFINITY);
+        art.clear(&mut ctx);
+        assert!(art.known.is_empty());
     }
 
     #[test]
