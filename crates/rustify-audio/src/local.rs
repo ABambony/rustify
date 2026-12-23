@@ -362,7 +362,14 @@ pub fn read_lyric_sidecar(audio: &Path) -> Option<(bool, Vec<u8>)> {
     // unsupported host/device path. Never inspect unrelated siblings.
     drop(open_embedded_cover_file(audio)?);
     use std::io::Read;
-    for (timed, ext) in [(true, "lrc"), (true, "LRC"), (false, "txt"), (false, "TXT")] {
+    for (timed, ext) in [
+        (false, "xml"),
+        (false, "XML"),
+        (true, "lrc"),
+        (true, "LRC"),
+        (false, "txt"),
+        (false, "TXT"),
+    ] {
         let path=audio.with_extension(ext);
         if path==audio { continue; }
         let Some(file)=open_embedded_cover_file(&path) else {continue;};
