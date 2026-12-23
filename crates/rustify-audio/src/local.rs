@@ -310,6 +310,20 @@ mod tests {
         bytes
     }
 
+    /// A square wave at almost full scale. Every lossy codec overshoots there, as with loud masters.
+    #[test]
+    fn peaks_above_full_scale_survive_the_decoder() {
+        let mut stream = StreamDecoder::open(Box::new(Cursor::new(&include_bytes!("loud.ogg")[..])), "ogg").unwrap();
+        let mut peaks = 0;
+        loop {
+            peaks += stream.samples().iter().filter(|s| s.abs() > 1.01).count();
+            if !stream.advance().unwrap() {
+                break;
+            }
+        }
+        assert!(peaks > 100, "{peaks} samples above full scale: the rest was cut off, which crackles at any volume");
+    }
+
     #[test]
     fn packet_seek_and_rewind_after_eof() {
         let mut stream = StreamDecoder::open(Box::new(Cursor::new(wav())), "wav").unwrap();

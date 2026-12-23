@@ -7,9 +7,11 @@ use pulseaudio::protocol::{
     stream::{BufferAttr, StreamFlags},
     ChannelMap, PlaybackStreamParams, Prop, Props, SampleFormat, SampleSpec,
 };
-use pulseaudio::{AsPlaybackSource, Client, PlaybackStream};
+use pulseaudio::{Client, PlaybackSource, PlaybackStream};
 use std::ffi::CString;
 use std::os::unix::net::UnixStream;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::thread;
 use std::time::Duration;
 
@@ -72,6 +74,28 @@ fn props(title: &str) -> Props {
     props
 }
 
+/// Writes whole frames only. The rest of a request waits for the next one: a part of a frame would
+/// put everything after it out of step, which is noise until the stream ends.
+struct Frames {
+    fill: Box<dyn FnMut(&mut [f32]) + Send>,
+    samples: Vec<f32>,
+}
+impl PlaybackSource for Frames {
+    fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, out: &mut [u8]) -> Poll<usize> {
+        let count = out.len() / (4 * CHANNELS as usize) * CHANNELS as usize;
+        if count == 0 {
+            return Poll::Pending;
+        }
+        let Self { fill, samples } = &mut *self;
+        samples.resize(count, 0.);
+        fill(samples);
+        for (bytes, sample) in out.chunks_exact_mut(4).zip(samples) {
+            bytes.copy_from_slice(&sample.to_le_bytes());
+        }
+        Poll::Ready(count * 4)
+    }
+}
+
 /// A stream that plays until it is dropped.
 pub struct Stream(PlaybackStream);
 
@@ -81,7 +105,7 @@ pub fn play(
     sink: Option<&str>,
     rate: u32,
     title: &str,
-    mut fill: impl FnMut(&mut [f32]) + Send + 'static,
+    fill: impl FnMut(&mut [f32]) + Send + 'static,
 ) -> Result<Stream, String> {
     let sample_spec = SampleSpec {
         format: SampleFormat::Float32Le,
@@ -104,16 +128,8 @@ pub fn play(
         props: props(title),
         ..Default::default()
     };
-    let mut samples = Vec::new();
-    let source = move |out: &mut [u8]| {
-        samples.resize(out.len() / 4, 0.);
-        fill(&mut samples);
-        for (bytes, sample) in out.chunks_exact_mut(4).zip(&samples) {
-            bytes.copy_from_slice(&sample.to_le_bytes());
-        }
-        out.len()
-    };
-    block_on(server.create_playback_stream(params, source.as_playback_source()))
+    let source = Frames { fill: Box::new(fill), samples: Vec::new() };
+    block_on(server.create_playback_stream(params, source))
         .map(Stream)
         .map_err(|e| format!("sound server: {e}"))
 }
@@ -144,6 +160,22 @@ mod tests {
     use pulseaudio::protocol::*;
     use std::io::BufReader;
     use std::time::Instant;
+
+    #[test]
+    fn a_request_for_half_a_frame_waits() {
+        let mut source = Frames { fill: Box::new(|out| out.fill(0.5)), samples: Vec::new() };
+        let mut read = |len: usize| {
+            let mut out = vec![9; len];
+            let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+            (Pin::new(&mut source).poll_read(&mut cx, &mut out), out)
+        };
+        let half = 0.5f32.to_le_bytes();
+        let (written, out) = read(18);
+        assert_eq!(written, Poll::Ready(16));
+        assert_eq!(out, [half, half, half, half].concat().into_iter().chain([9, 9]).collect::<Vec<_>>());
+        assert_eq!(read(2).0, Poll::Pending, "0 would end the stream");
+        assert_eq!(read(8).0, Poll::Ready(8));
+    }
 
     #[test]
     fn the_desktop_learns_who_plays_what_and_where() {
