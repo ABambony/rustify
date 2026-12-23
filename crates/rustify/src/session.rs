@@ -190,13 +190,22 @@ impl Desk {
     }
     pub fn new(s: AuthSession) -> Self {
         let prefs = user_data::load_preferences();
-        let mut extra: Extras = std::fs::read(extras_path())
-            .ok()
-            .and_then(|x| serde_json::from_slice(&x).ok())
-            .unwrap_or_else(|| Extras {
+        let mut extra: Extras = match std::fs::read(extras_path()) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(extra) => extra,
+                Err(_) => {
+                    let _ = std::fs::write(extras_path().with_extension("json.bak"), &bytes);
+                    Extras {
+                        lyric_size: 1,
+                        ..Default::default()
+                    }
+                }
+            },
+            Err(_) => Extras {
                 lyric_size: 1,
                 ..Default::default()
-            });
+            },
+        };
         let language_first = extra.language.is_none();
         if language_first {
             extra.language = Some(crate::i18n::Language::detect());
@@ -587,6 +596,14 @@ impl Desk {
         }
         self.ensure(&r);
         self.route = r;
+        if matches!(self.route, Route::Recents(_))
+            && self.pages.contains_key(&self.route)
+            && !self.loading.contains_key(&self.route)
+            && !self.errors.contains_key(&self.route)
+        {
+            let recents = self.route.clone();
+            self.reload(recents);
+        }
         // Refresh Home in the background while the user is on another page,
         // so returning to it never swaps the visible feed in place.
         if leave_home
@@ -1767,9 +1784,13 @@ impl Desk {
                         {
                             pick.loading = false;
                             match result {
-                                Ok(items) => pick.items = Some(items),
+                                Ok(items) => {
+                                    pick.error = None;
+                                    pick.items = Some(items);
+                                }
                                 Err(msg) => {
-                                    pick.items = Some(Vec::new());
+                                    pick.error = Some(msg);
+                                    pick.items = None;
                                     ctx.toast(Some(Icon::Warning), msg);
                                 }
                             }

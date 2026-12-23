@@ -612,7 +612,7 @@ impl Desk {
             let pressed = play(ui, ("play", i), sub(b, b.width() - 52., 14., 38., 38.), self.playing(&e.uri), on && self.audio.audio_loading);
             ui.opacity = old;
             if pressed {
-                self.play_index(&s.show.name, &s.show.uri, tracks, i)
+                self.play_index(&s.show.name, &s.show.uri, tracks, i, ui.ctx.time)
             } else if r.clicked() {
                 self.open(ui.ctx, &e.uri)
             } else if r.secondary_clicked {
@@ -1528,6 +1528,9 @@ impl Desk {
         }
         if let Some(t) = &c.track {
             if self.current(&t.uri) {
+                if self.v.recent_start.as_ref().is_some_and(|(uri, at)| uri == &t.uri && ctx.time - *at < 0.45) {
+                    return;
+                }
                 self.toggle()
             } else if self.track_blocked(t) {
                 ctx.toast(Some(Icon::Warning), tr("This artist is blocked."));
@@ -1541,6 +1544,7 @@ impl Desk {
                             (tracks.len() > 1)
                                 .then(|| (label.to_string(), uri.to_string(), tracks.to_vec(), idx))
                         });
+                self.v.recent_start = Some((t.uri.clone(), ctx.time));
                 if let Some((label, uri, ts, idx)) = context {
                     self.start(&label, &uri, &ts, idx);
                 } else {

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Draws the covers of the UI lab (scripts/ui-lab.sh) into the folder given as the argument."""
-import math, os, random, subprocess, sys
+import math, os, random, shutil, subprocess, sys
+MAGICK = ['magick'] if shutil.which('magick') else ['convert']
+MONTAGE = ['magick', 'montage'] if shutil.which('magick') else ['montage']
 
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
@@ -17,7 +19,7 @@ def svg(name, defs, body, grain=0.5, seed=1, sd=18, white=False):
     p = f'{out}/{name}.svg'
     open(p, 'w').write(doc)
     subprocess.run(['rsvg-convert', '-w', str(S), '-h', str(S), '-o', f'{out}/{name}.png', p], check=True)
-    subprocess.run(['magick', f'{out}/{name}.png', '-quality', '90', f'{out}/{name}.jpg'], check=True)
+    subprocess.run([*MAGICK, f'{out}/{name}.png', '-quality', '90', f'{out}/{name}.jpg'], check=True)
     os.remove(p)
     os.remove(f'{out}/{name}.png')
 
@@ -199,7 +201,7 @@ svg('badge', rad('a', [(0, '#4a4a52', 1), (1, '#0b0b0d', 1)], .5, .4, .7), bg('u
 
 # playlist mosaics
 def mosaic(name, a):
-    subprocess.run(['magick', 'montage', *[f'{out}/{x}.jpg' for x in a], '-tile', '2x2', '-geometry', '320x320+0+0', '-quality', '90', f'{out}/{name}.jpg'], check=True)
+    subprocess.run([*MONTAGE, *[f'{out}/{x}.jpg' for x in a], '-tile', '2x2', '-geometry', '320x320+0+0', '-quality', '90', f'{out}/{name}.jpg'], check=True)
 
 
 mosaic('m_road', ['hills', 'ferry', 'water', 'stripes'])

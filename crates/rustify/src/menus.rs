@@ -89,6 +89,7 @@ pub struct PickState {
     pub loading: bool,
     pub request: u64,
     pub focus: bool,
+    pub error: Option<&'static str>,
 }
 impl PickState {
     fn new(track: Track) -> Self {
@@ -100,6 +101,7 @@ impl PickState {
             loading: false,
             request: 0,
             focus: true,
+            error: None,
         }
     }
 }
@@ -718,6 +720,7 @@ impl Desk {
             pick.folder = Some(folder);
             pick.items = None;
             pick.loading = true;
+            pick.error = None;
             pick.query.clear();
             pick.request = request;
             pick.focus = true;
@@ -1141,6 +1144,7 @@ impl Desk {
                         pick.folder = None;
                         pick.items = None;
                         pick.loading = false;
+                        pick.error = None;
                         pick.query.clear();
                         pick.focus = true;
                     }
@@ -1401,6 +1405,34 @@ impl Desk {
                     Color::white(0.10),
                 );
                 let list_h = ui.available_height().max(60.);
+                if let Some(err) = pick.error {
+                    let mut retry = false;
+                    ScrollArea::new()
+                        .id("pick-list")
+                        .height(list_h)
+                        .show(ui, |ui| {
+                            let a = row(ui, 68.);
+                            center(ui, a, tr(err), 13.5, Weight::Regular, MUTED);
+                            let b = row(ui, 34.);
+                            let w = 132.;
+                            if pill(
+                                ui,
+                                "pick-retry",
+                                rect(b.center().x - w * 0.5, b.top(), w, 34.),
+                                tr("Try again"),
+                                Some(Icon::Repeat),
+                                false,
+                            ) {
+                                retry = true;
+                            }
+                        });
+                    if retry {
+                        if let Some(folder) = pick.folder.clone() {
+                            return Some(SubAction::Pick(PickAction::OpenFolder(folder)));
+                        }
+                    }
+                    return None;
+                }
                 if pick.loading {
                     ScrollArea::new()
                         .id("pick-list")

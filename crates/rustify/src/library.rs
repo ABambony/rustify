@@ -194,7 +194,12 @@ impl Desk {
             if let Page::Library(l) = &*lists[n].clone() {
                 for i in l.items.iter().filter(|i| i.kind == LibraryKind::Folder && seen.insert(i.uri.clone())) {
                     let folder = Route::Library(i.uri.clone());
-                    self.ensure(&folder);
+                    if self.errors.contains_key(&folder) && !self.loading.contains_key(&folder) {
+                        self.errors.remove(&folder);
+                        self.reload(folder.clone());
+                    } else {
+                        self.ensure(&folder);
+                    }
                     lists.extend(self.pages.get(&folder).cloned())
                 }
             }
@@ -296,6 +301,7 @@ impl Desk {
         // It looks into folders, and gets another chance with those that did not load.
         self.errors.retain(|r, _| !matches!(r, Route::Library(u) if !u.is_empty()));
         self.v.library_query.clear();
+        self.v.found = Default::default();
         if !on && std::mem::take(&mut self.v.library_typing) {
             ctx.set_focus(None)
         }
@@ -641,13 +647,17 @@ impl Desk {
     fn is_here(&self, u: &str, t: &Track, _idx: usize) -> bool {
         self.current(&t.uri) && self.audio.context_uri == u
     }
-    pub fn play_index(&mut self, name: &str, u: &str, ts: &[Track], idx: usize) {
+    pub fn play_index(&mut self, name: &str, u: &str, ts: &[Track], idx: usize, now: f64) {
         if ts.get(idx).is_none_or(|t| self.track_blocked(t)) {
             return;
         }
         if self.is_here(u, &ts[idx], idx) {
+            if self.v.recent_start.as_ref().is_some_and(|(uri, at)| uri == &ts[idx].uri && now - *at < 0.45) {
+                return;
+            }
             self.toggle()
         } else {
+            self.v.recent_start = Some((ts[idx].uri.clone(), now));
             self.start(name, u, ts, idx)
         }
     }
@@ -779,7 +789,7 @@ impl Desk {
                     } else {
                         ts
                     };
-                    self.play_index(list.name, list.uri, play_ts, i)
+                    self.play_index(list.name, list.uri, play_ts, i, ui.ctx.time)
                 }
             }
         }

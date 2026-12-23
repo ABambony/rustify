@@ -504,6 +504,7 @@ pub struct View {
     pub mini_requested: bool,
     pub mini_artwork: mini::MiniArtwork,
     pub mini_lyrics: mini::MiniLyricsCache,
+    pub recent_start: Option<(String, f64)>,
     pub past: Vec<Route>,
     pub forward: Vec<Route>,
     pub entered: f64,

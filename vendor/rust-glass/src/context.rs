@@ -327,6 +327,8 @@ pub struct Context {
     drawn: Vec<usize>,
     drag: Option<Drag>,
     morphs: HashMap<Id, Morph>,
+    /// Drawing a lifted drag copy: register no hits, focus targets or scroll areas.
+    pub(crate) ghost: bool,
 }
 
 /// A widget's state, with the frame and time it was last used.
@@ -410,6 +412,7 @@ impl Context {
             drawn: Vec::new(),
             drag: None,
             morphs: HashMap::new(),
+            ghost: false,
         }
     }
 
@@ -828,7 +831,7 @@ impl Context {
     /// Parts outside `clip` do not react. Only the topmost widget under the
     /// pointer is hovered.
     pub fn interact(&mut self, id: Id, rect: Rect, clip: Rect, layer: usize, sense: Sense) -> Response {
-        if self.hidden > 0 {
+        if self.hidden > 0 || self.ghost {
             return Response::idle(id, rect, None);
         }
         if self.reveal.is_some_and(|(wanted, _)| wanted == id) {
@@ -881,7 +884,7 @@ impl Context {
     /// Lets `id` take keyboard focus with Tab. Call it every frame the widget is
     /// visible.
     pub fn focusable(&mut self, id: Id) {
-        if self.hidden > 0 {
+        if self.hidden > 0 || self.ghost {
             return;
         }
         self.focus_list.push(id);

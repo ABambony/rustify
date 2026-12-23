@@ -8,7 +8,7 @@ Vorbis decoder for Project Symphonia.
 
 ## License
 
-Symphonia is provided under the MPL v2.0 license. Please refer to the LICENSE file for more details.
+Symphonia is provided under the MPL v2.0 license.
 
 ## Contributing
 

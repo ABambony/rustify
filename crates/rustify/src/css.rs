@@ -288,10 +288,17 @@ impl CssWatcher {
         let _ = std::thread::Builder::new()
             .name("rustify-css-watch".into())
             .spawn(move || {
+                let mut pending: Option<(SystemTime, u64)> = None;
                 while !stop.load(Ordering::Relaxed) {
                     if enabled.load(Ordering::Relaxed) {
                         let sig = file_signature(&path);
                         if sig != last_sig && enabled.load(Ordering::Relaxed) {
+                            if sig.is_some() && pending != sig {
+                                pending = sig;
+                                std::thread::sleep(Duration::from_millis(180));
+                                continue;
+                            }
+                            pending = None;
                             last_sig = sig;
                             let theme = if sig.is_some() {
                                 // A save can truncate the file before writing it.
@@ -313,6 +320,8 @@ impl CssWatcher {
                                     w.request_redraw();
                                 }
                             }
+                        } else if sig == last_sig {
+                            pending = None;
                         }
                     }
                     std::thread::sleep(Duration::from_millis(180));
@@ -374,31 +383,7 @@ pub fn parse_css_with_stats(input: &str) -> (CustomTheme, usize) {
     let mut rules: Vec<(Vec<String>, Vec<(String, String)>)> = Vec::new();
 
     for (selectors_raw, body_raw) in split_blocks(&cleaned) {
-        let selectors: Vec<String> = selectors_raw
-            .split(',')
-            .map(|s| normalize_selector(s))
-            .filter(|s| !s.is_empty())
-            .collect();
-        if selectors.is_empty() {
-            continue;
-        }
-        let mut decls = Vec::new();
-        for decl in split_declarations(body_raw) {
-            if let Some((prop, val)) = decl.split_once(':') {
-                let prop = prop.trim().to_ascii_lowercase();
-                let val = val.trim().to_string();
-                if prop.is_empty() || val.is_empty() {
-                    continue;
-                }
-                if prop.starts_with("--") {
-                    vars.insert(prop.clone(), val.clone());
-                }
-                decls.push((prop, val));
-            }
-        }
-        if !decls.is_empty() {
-            rules.push((selectors, decls));
-        }
+        parse_css_block(selectors_raw, body_raw, &mut vars, &mut rules);
     }
 
     let mut theme = CustomTheme::default();
@@ -422,6 +407,48 @@ pub fn parse_css_with_stats(input: &str) -> (CustomTheme, usize) {
     }
 
     (theme, count)
+}
+
+fn parse_css_block(
+    selectors_raw: &str,
+    body_raw: &str,
+    vars: &mut HashMap<String, String>,
+    rules: &mut Vec<(Vec<String>, Vec<(String, String)>)>,
+) {
+    let raw = selectors_raw.trim();
+    if raw.starts_with('@') {
+        if body_raw.contains('{') {
+            for (sel, body) in split_blocks(body_raw) {
+                parse_css_block(sel, body, vars, rules);
+            }
+        }
+        return;
+    }
+    let selectors: Vec<String> = selectors_raw
+        .split(',')
+        .map(|s| normalize_selector(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if selectors.is_empty() {
+        return;
+    }
+    let mut decls = Vec::new();
+    for decl in split_declarations(body_raw) {
+        if let Some((prop, val)) = decl.split_once(':') {
+            let prop = prop.trim().to_ascii_lowercase();
+            let val = val.trim().to_string();
+            if prop.is_empty() || val.is_empty() {
+                continue;
+            }
+            if prop.starts_with("--") {
+                vars.insert(prop.clone(), val.clone());
+            }
+            decls.push((prop, val));
+        }
+    }
+    if !decls.is_empty() {
+        rules.push((selectors, decls));
+    }
 }
 
 fn strip_comments(input: &str) -> String {
