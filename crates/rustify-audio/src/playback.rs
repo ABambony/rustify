@@ -13,6 +13,31 @@ use std::time::{Duration, Instant};
 
 const FADE_SECS: f32 = 0.12;
 
+/// Hides a cut in the sound, as after a seek or when the decoder was late: what was heard last dies
+/// away while the rest fades in from silence. A jump between the two would click.
+struct Splice {
+    last: Vec<f32>,
+    rest: Vec<f32>,
+    decay: f32,
+}
+impl Splice {
+    fn new(channels: usize, rate: u32) -> Self {
+        let silence = vec![0.; channels];
+        let decay = (-1. / (0.004 * rate.max(1) as f32)).exp();
+        Self { last: silence.clone(), rest: silence, decay }
+    }
+    fn cut(&mut self) {
+        self.rest.copy_from_slice(&self.last)
+    }
+    fn frame(&mut self, frame: &mut [f32]) {
+        for ((x, rest), last) in frame.iter_mut().zip(&mut self.rest).zip(&mut self.last) {
+            *x += *rest;
+            *rest *= self.decay;
+            *last = *x
+        }
+    }
+}
+
 pub struct Player {
     inner: PlayerInner,
 }
@@ -372,6 +397,9 @@ impl Player {
         let eq_rt = eq.clone();
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_channels as usize);
+        let mut level = initial_volume.clamp(0., 1.5);
+        let mut splice = Splice::new(out_channels as usize, out_rate);
+        let mut next = 0;
         let stream = output.play(out_rate, title, move |output: &mut [f32]| {
             fx.begin_buffer();
             let frames = output.len() / out_channels as usize;
@@ -388,6 +416,10 @@ impl Player {
             let target = if playing_now { 1.0 } else { 0.0 };
             let volume = f32::from_bits(vol.load(Ordering::Relaxed));
             let mut frame = pos.load(Ordering::Relaxed);
+            if frame != next {
+                splice.cut();
+                fade = 0.;
+            }
             for i in 0..frames {
                 if !playing_now && fade <= 0.0001 {
                     for x in &mut output[i * out_ch..] {
@@ -419,16 +451,19 @@ impl Player {
                 let i1 = (i0 + 1).min(src_frames.saturating_sub(1));
                 let base0 = i0 as usize * src_channels;
                 let base1 = i1 as usize * src_channels;
-                let effective = volume * fade;
+                level += (volume - level).clamp(-fade_step, fade_step);
                 for c in 0..out_ch {
                     let sc = c % src_channels;
                     let s0 = *source.get(base0 + sc).unwrap_or(&0.0);
                     let s1 = *source.get(base1 + sc).unwrap_or(&s0);
                     output[i * out_ch + c] = s0 + (s1 - s0) * frac;
                 }
-                fx.frame(&mut output[i * out_ch..(i + 1) * out_ch], effective);
+                let out = &mut output[i * out_ch..(i + 1) * out_ch];
+                fx.frame(out, level * fade);
+                splice.frame(out);
                 frame += 1;
             }
+            next = frame;
             pos.store(frame, Ordering::Relaxed);
             gain_state.store(fade.to_bits(), Ordering::Relaxed);
         })?;
@@ -513,6 +548,9 @@ impl Player {
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let eq_rt = shared.eq.clone();
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_ch);
+        let mut level = initial_volume.clamp(0., 1.5);
+        let mut splice = Splice::new(out_ch, out_rate);
+        let mut generation = 0;
         let stream = output.play(out_rate, title, move |output: &mut [f32]| {
             fx.begin_buffer();
             let frames = output.len() / out_ch;
@@ -536,6 +574,10 @@ impl Player {
                 output.fill(0.);
                 return;
             };
+            if std::mem::replace(&mut generation, q.generation) != q.generation {
+                splice.cut();
+                fade = 0.;
+            }
             let before = q.samples.len();
             let count = before.min(wanted * out_ch);
             let (a, b) = q.samples.as_slices();
@@ -560,10 +602,14 @@ impl Player {
                 } else {
                     (fade - fade_step).max(target)
                 };
-                fx.frame(frame, volume * fade);
+                level += (volume - level).clamp(-fade_step, fade_step);
+                fx.frame(frame, level * fade);
+                splice.frame(frame);
             }
-            if !playing_now && count < wanted * out_ch {
+            if count < output.len() {
+                splice.cut();
                 fade = 0.;
+                output[count..].chunks_exact_mut(out_ch).for_each(|frame| splice.frame(frame));
             }
             sh.gain.store(fade.to_bits(), Ordering::Relaxed);
         })?;
@@ -746,6 +792,29 @@ impl Player {
             }
         }
     }
+}
+
+#[test]
+fn a_cut_in_the_sound_does_not_click() {
+    let tone = |n: usize| (n as f32 * std::f32::consts::TAU * 220. / 44_100.).cos();
+    let mut splice = Splice::new(1, 44_100);
+    let mut heard = Vec::new();
+    let mut play = |splice: &mut Splice, x: f32| {
+        let mut frame = [x];
+        splice.frame(&mut frame);
+        heard.push(frame[0])
+    };
+    (0..801).for_each(|n| play(&mut splice, tone(n)));
+    // The decoder is late, and then goes on somewhere else.
+    splice.cut();
+    (0..400).for_each(|_| play(&mut splice, 0.));
+    splice.cut();
+    let step = 1. / (FADE_SECS * 44_100.);
+    (0..8000).for_each(|n| play(&mut splice, tone(n + 57) * (n as f32 * step).min(1.)));
+    let jump = heard.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0., f32::max);
+    assert!(jump < 0.04, "a jump of {jump}, and the tone itself makes steps of 0.03");
+    assert!(heard.iter().all(|x| x.abs() <= 1.), "and nothing gets louder than the music");
+    assert_eq!(*heard.last().unwrap(), tone(8056), "after that the music is untouched");
 }
 
 #[cfg(all(test, target_os = "linux"))]

@@ -16,9 +16,10 @@ use std::time::Duration;
 /// Starts the id of every device of the server. The name of its sink follows.
 pub const SCHEME: &str = "pulseaudio:";
 pub const CHANNELS: u16 = 2;
-/// Sound the server holds in advance: enough for a busy desktop, while pause and volume still
-/// feel immediate.
-const BUFFER: Duration = Duration::from_millis(80);
+/// Time from here to the speakers. PipeWire keeps half of what is above 40 ms for itself and asks
+/// for more once 20 ms are gone, so 80 of these are left to bridge a busy desktop. Pause and volume
+/// still feel immediate.
+const BUFFER: Duration = Duration::from_millis(160);
 
 /// Connects to the sound server. `None` without one, and then ALSA has to do.
 pub fn connect() -> Option<Client> {
@@ -192,7 +193,7 @@ mod tests {
             );
         }
         assert_eq!(params.sink_name, Some(text("phones")));
-        assert_eq!(params.buffer_attr.target_length, 44_100 * 80 / 1000 * 8);
+        assert_eq!(params.buffer_attr.target_length, 44_100 * 160 / 1000 * 8);
         let start = Instant::now();
         while !stream.is_lost() {
             assert!(
