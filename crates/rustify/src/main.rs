@@ -3,6 +3,7 @@ mod artist_modal;
 mod chrome;
 mod connect;
 mod credits;
+mod debug_info;
 mod dj;
 mod equalizer;
 mod instance;
@@ -389,7 +390,7 @@ impl App for Rustify {
             self.connect(false)
         }
     }
-    fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
+    fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         ctx.request_repaint_after(Duration::from_millis(400));
         self.measure_display();
         self.sync_tray_visibility();
@@ -415,6 +416,11 @@ impl App for Rustify {
             d.tick(ctx);
             d.shell(ctx, self.glow.unwrap());
             d.windows(self.window.as_deref());
+            if std::mem::take(&mut d.v.copy_debug_info) {
+                let text = debug_info::text(ctx, self.window.as_deref(), info, &d.extra, &d.local);
+                ctx.copy_text(text);
+                ctx.toast(Some(Icon::Copy), "Debug info copied")
+            }
             if d.v.logout {
                 if std::fs::write(signed_out(), b"").is_ok() && login::logout().is_ok() {
                     d.shutdown(ctx);

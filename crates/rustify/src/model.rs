@@ -436,6 +436,8 @@ pub struct View {
     pub sleep: Option<SleepTimer>,
     pub credits: Option<credits::Modal>,
     pub logout: bool,
+    /// Settings asked for it. `Rustify::update` has the window and the timings it needs.
+    pub copy_debug_info: bool,
     pub cache_bytes: Option<u64>,
     pub scanning: bool,
     pub rescan: bool,

@@ -261,6 +261,9 @@ pub struct Context {
     /// Appearance and accessibility settings.
     pub theme: Theme,
     pub(crate) paint: Paint,
+    /// Name, kind, API and driver of the GPU behind the window, for bug
+    /// reports. Empty without a window.
+    pub graphics: String,
     /// Text layout and fonts.
     pub text: TextEngine,
     /// Seconds since the app started.
@@ -362,6 +365,7 @@ impl Context {
             input: Input::new(),
             theme: Theme::default(),
             paint: Paint::default(),
+            graphics: String::new(),
             text: TextEngine::new(),
             time: 0.0,
             dt: 0.0,

@@ -579,6 +579,18 @@ impl Player {
         })
     }
 
+    /// What takes the sound, for bug reports.
+    pub fn backend(&self) -> &'static str {
+        let (PlayerInner::Full(FullInner { stream, .. }) | PlayerInner::Stream(StreamInner { stream, .. })) = &self.inner;
+        match stream {
+            #[cfg(feature = "lab")]
+            Stream::Silent { .. } => "silent lab output",
+            #[cfg(target_os = "linux")]
+            Stream::Server(_) => "PulseAudio protocol",
+            Stream::Device { .. } => cpal::default_host().id().name(),
+        }
+    }
+
     pub fn set_volume(&self, value: f32) {
         let bits = value.clamp(0.0, 1.5).to_bits();
         match &self.inner {

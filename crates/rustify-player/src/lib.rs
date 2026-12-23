@@ -74,6 +74,8 @@ pub struct PlayerState {
     pub error_serial: u64,
     pub error: Option<String>,
     pub format_label: String,
+    /// What the last track was played through. Empty before the first one.
+    pub audio_backend: &'static str,
     pub dj_level: f32,
     pub upcoming: Arc<Vec<UpcomingItem>>,
 }
@@ -101,6 +103,7 @@ impl Default for PlayerState {
             error_serial: 0,
             error: None,
             format_label: String::new(),
+            audio_backend: "",
             dj_level: 0.,
             upcoming: Arc::new(Vec::new()),
         }
@@ -1360,6 +1363,7 @@ impl Engine {
         self.state.position_ms = 0;
         self.state.duration_ms = duration_ms;
         self.state.format_label = Self::audio_format_label(format, sample_rate);
+        self.state.audio_backend = player.backend();
         self.state.error = None;
         if let Some((at, base, uri)) = self.transfer_sync.take() {
             if self.state.now_playing.as_ref().is_some_and(|t| t.uri == uri)
