@@ -1,8 +1,6 @@
 use super::*;
 
 const SKY: Color = Color::hex(0x49cfff);
-const AQUA: Color = Color::hex(0x38f4ee);
-const SEAFOAM: Color = Color::hex(0x65ffbf);
 
 fn disc(c: Vec2, diameter: f32) -> Rect {
     Rect::from_center_size(c, Vec2::splat(diameter))
@@ -98,52 +96,43 @@ pub(super) fn logo(ui: &mut Ui, c: Vec2, size: f32, time: f32, level: f32) {
 }
 
 pub(super) fn orbit(ui: &mut Ui, c: Vec2, size: f32, time: f32) {
+    let time = if ui.ctx.theme.reduce_motion { 0. } else { time };
+    let rings = [
+        (Color::hex(0x1ed760), 1.6),
+        (Color::hex(0x3cf2e4), -2.1),
+        (Color::hex(0xd8f3ff), 2.6),
+    ];
+    let radius = size * 0.46;
+    let width = size * 0.056;
+    let px = size * ui.ctx.pixels_per_point;
+    let steps = 2 * px.sqrt().ceil().clamp(6., 12.) as usize;
     let mut p = ui.painter();
-    let body = disc(c, size);
-    p.shadow(body, Corner::Capsule, size * 0.24, AQUA.fade(0.22));
-    p.gradient(
-        body,
-        Corner::Capsule,
-        Color::hex(0x179afa),
-        Color::hex(0x0a36ac),
-        vec2(0.5, 1.),
-    );
-    // The foreshortened halves pass behind the lit core. Each orbit has its
-    // own inclination and angular velocity; the outer one stays nearly face-on.
     for front in [false, true] {
         if front {
-            p.shadow(
-                disc(c, size * 0.38),
-                Corner::Capsule,
-                size * 0.18,
-                AQUA.fade(0.72),
-            );
-            p.gradient(
-                disc(c, size * 0.34),
-                Corner::Capsule,
-                WHITE,
-                AQUA,
-                vec2(0.3, 1.),
-            );
+            p.fill(disc(c, size * 0.25), Corner::Capsule, Color::hex(0x65ffbf));
         }
-        for (i, color) in [SKY, AQUA, SEAFOAM].into_iter().enumerate() {
-            let k = i as f32;
-            let phase = time * (1.7 + k * 0.37) + k * TAU / 3.;
-            let tilt = 0.86 - k * 0.22 + (0.1 + 0.04 * k) * phase.sin();
-            let axis = k * TAU / 6. + time * [0.85, -1.12, 1.38][i] + 0.2 * phase.cos();
+        for (i, (color, speed)) in rings.into_iter().enumerate() {
+            // Precess around a shared rotation so no two axes can line up.
+            let offset = i as f32 * TAU / 3.;
+            let phase = time * speed;
+            let axis = offset + time * 0.7 + 0.12 * phase.sin();
+            let tilt = 0.45 + 0.035 * (phase + offset).cos();
             let (sin, cos) = axis.sin_cos();
-            let point = |a: f32| {
-                let (y, x) = a.sin_cos();
-                let scale = size * (0.467 - k * 0.052) / (1. - 0.065 * y);
-                c + vec2(x * cos - y * tilt * sin, x * sin + y * tilt * cos) * scale
-            };
-            let mut last = point(0.);
-            for n in 1..=16 {
-                let angle = n as f32 * TAU / 32. * if front { 1. } else { -1. };
-                let next = point(angle);
-                let z = angle.sin();
-                let ink = color.lerp(WHITE, 0.62 * z.max(0.)).fade(0.76 + 0.24 * z);
-                p.line(last, next, size * (0.044 + 0.014 * z), ink);
+            let major = vec2(cos, sin);
+            let minor = vec2(-sin, cos) * tilt;
+            let depth = (1. - tilt * tilt).sqrt();
+            // Tint the far side as well as fading it: translucent round caps
+            // alone would brighten every join.
+            let far = BLUE.lerp(color, 0.45).fade(0.9);
+            let mut last = c + major * radius;
+            for n in 1..=steps {
+                let angle = n as f32 * TAU / (2 * steps) as f32;
+                let (y, x) = angle.sin_cos();
+                let y = if front { y } else { -y };
+                let z = y * depth;
+                let next = c + (major * x + minor * y) * (radius / (1. - 0.025 * z));
+                let ink = far.lerp(color, smoothstep(-0.4, 0.4, z));
+                p.line(last, next, width, ink);
                 last = next;
             }
         }
@@ -176,12 +165,39 @@ mod tests {
                     logo(&mut ui, vec2(x, 120.), size, time, 1.);
                     orbit(&mut ui, vec2(x, 168.), 24., time);
                 }
+
+                let panel = sub(area, 0., 192., 432., 216.);
+                ui.painter().gradient(
+                    panel,
+                    0.,
+                    BLUE.fade(0.66),
+                    Color::hex(0x1e4f9b).fade(0.86),
+                    vec2(0.24, 1.),
+                );
+                let now = ui.ctx.time;
+                for (i, time) in [0., 0.6, 1.7, 3.3, 5.2].into_iter().enumerate() {
+                    let y = panel.top() + 28. + i as f32 * 40.;
+                    for (j, size) in [20., 23., 24., 31., 34.].into_iter().enumerate() {
+                        orbit(&mut ui, vec2(252. + j as f32 * 40., y), size, time);
+                    }
+                }
+                for i in 0..3 {
+                    ui.ctx.theme.reduce_motion = i == 1;
+                    let row = sub(panel, 10., 4. + i as f32 * 84., 220., 84.);
+                    ui.in_rect(i, row, |ui| {
+                        let mut thought = Thought::new(now - 3.3, Action::Request);
+                        if i == 2 {
+                            thought.finish(now - 0.5);
+                        }
+                        thought.draw(ui, row, 1.);
+                    });
+                }
             }
         }
         let out = PathBuf::from(std::env::var_os("LAB_OUT").unwrap());
         std::fs::create_dir_all(&out).unwrap();
         for scale in [1, 2, 4] {
-            let (w, h) = (432 * scale, 192 * scale);
+            let (w, h) = (432 * scale, 408 * scale);
             let mut host = rust_glass::headless::Headless::new(w, h, scale as f32).unwrap();
             host.step(&mut Phases, 1. / 60., &[]);
             let frame = image::RgbaImage::from_raw(w, h, host.pixels()).unwrap();
@@ -191,6 +207,13 @@ mod tests {
             for x in [96, 216, 264, 312, 360, 408] {
                 let y = if x == 96 { 96 } else { 24 };
                 assert_eq!(frame.get_pixel(x * scale, y * scale).0, [11, 89, 180, 255]);
+            }
+            if scale == 4 {
+                // At 4x the gap between the core and the rings resolves to whole pixels.
+                for x in [216, 264, 312, 360, 408] {
+                    let green = |dx| frame.get_pixel(x * scale + dx, 168 * scale)[1];
+                    assert!(green(0) > 245 && green(13) < 32);
+                }
             }
         }
     }
