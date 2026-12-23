@@ -44,7 +44,7 @@ fn draw_connect_active(
         vec2(card.left() + 34., card.center().y + dy),
         34.,
         device_icon(dev.kind),
-        ACCENT,
+        accent_color(),
     );
     let tx = card.left() + 68.;
     let tw = (card.right() - tx - 16.).max(60.);
@@ -54,7 +54,7 @@ fn draw_connect_active(
         &ellipsize(&dev.name, 30),
         18.,
         Weight::Bold,
-        ACCENT,
+        accent_color(),
     );
     text(
         ui,
@@ -62,7 +62,7 @@ fn draw_connect_active(
         &ellipsize(&dev.subtitle(), 42),
         13.,
         Weight::Medium,
-        ACCENT.lerp(MUTED, 0.45),
+        accent_color().lerp(MUTED, 0.45),
     );
     ui.opacity = old;
 }
@@ -111,7 +111,7 @@ impl Desk {
             vec2(a.left() + 25., a.center().y),
             23.,
             Icon::Devices,
-            ACCENT,
+            accent_color(),
         );
         text(
             ui,
@@ -163,14 +163,14 @@ impl Desk {
                         name,
                         14.,
                         Weight::Semibold,
-                        if on { ACCENT } else { WHITE },
+                        if on { accent_color() } else { WHITE },
                     );
                     if on {
                         ui.painter().icon(
                             vec2(b.right() - 21., b.center().y),
                             20.,
                             Icon::Check,
-                            ACCENT,
+                            accent_color(),
                         )
                     }
                     if r.hovered {
@@ -306,8 +306,8 @@ impl Desk {
                     if let Some(dev) = &active {
                         let card = row(ui, 78.);
                         surface(ui, card, 20., 0.18);
-                        ui.painter().fill(card, 20., ACCENT.fade(0.10));
-                        ui.painter().stroke(card, 20., 1., ACCENT.fade(0.36));
+                        ui.painter().fill(card, 20., accent_color().fade(0.10));
+                        ui.painter().stroke(card, 20., 1., accent_color().fade(0.36));
                         if let Some(prev) = &prev_active {
                             if swap < 1. {
                                 draw_connect_active(ui, card, prev, 1. - swap, -4. * swap);
@@ -360,26 +360,26 @@ impl Desk {
                             ui.painter().fill(
                                 b,
                                 15.,
-                                Color::white(0.075 * hv).lerp(ACCENT.fade(0.19), sel),
+                                Color::white(0.075 * hv).lerp(accent_color().fade(0.19), sel),
                             );
                             if hv > 0.1 || sel > 0.01 {
                                 ui.painter().stroke(
                                     b,
                                     15.,
                                     1.,
-                                    Color::white(0.08 * hv).lerp(ACCENT.fade(0.42), sel),
+                                    Color::white(0.08 * hv).lerp(accent_color().fade(0.42), sel),
                                 );
                             }
                             let base_icon = if dev.is_offline {
                                 FAINT
                             } else {
-                                MUTED.lerp(WHITE, hv)
+                                muted_color().lerp(WHITE, hv)
                             };
                             ui.painter().icon(
                                 vec2(b.left() + 33., b.center().y),
                                 28.,
                                 device_icon(dev.kind),
-                                base_icon.lerp(ACCENT, sel),
+                                base_icon.lerp(accent_color(), sel),
                             );
                             text(
                                 ui,
@@ -387,7 +387,7 @@ impl Desk {
                                 &dev.name,
                                 15.5,
                                 Weight::Semibold,
-                                (if dev.is_offline { MUTED } else { WHITE }).lerp(ACCENT, sel),
+                                (if dev.is_offline { MUTED } else { WHITE }).lerp(accent_color(), sel),
                             );
                             text(
                                 ui,
@@ -395,7 +395,7 @@ impl Desk {
                                 &dev.subtitle(),
                                 12.5,
                                 Weight::Regular,
-                                MUTED.lerp(ACCENT, sel * 0.75),
+                                muted_color().lerp(accent_color(), sel * 0.75),
                             );
                             if spin > 0.01 {
                                 spinner(ui, vec2(b.right() - 28., b.center().y), 0.9 * spin);
@@ -417,7 +417,7 @@ impl Desk {
                                         vec2(b.right() - 22., b.center().y),
                                         16.,
                                         Icon::ChevronRight,
-                                        MUTED.lerp(WHITE, hv),
+                                        muted_color().lerp(WHITE, hv),
                                     );
                                 }
                                 ui.opacity = old;
@@ -460,7 +460,7 @@ impl Desk {
             footer_h,
         );
         let (r, h) = hit(ui, "connect-help", f, tr("Don't see your device?"));
-        let c = MUTED.lerp(WHITE, h);
+        let c = muted_color().lerp(WHITE, h);
         text(
             ui,
             sub(f, 4., 0., f.width() - 34., footer_h),
@@ -535,7 +535,7 @@ impl Desk {
         });
     }
     /// The Canvas of the current track when it has one and it is wanted, otherwise its cover.
-    fn now_art(&mut self, ui: &mut Ui, a: Rect) {
+    pub fn now_art(&mut self, ui: &mut Ui, a: Rect) {
         let video = self.extra.canvas && !self.movie.frames.is_empty() && self.audio.now_playing.as_ref().is_some_and(|t| t.uri == self.movie.uri);
         if video {
             let clip = Rect::from_center_size(a.center(), vec2(a.height() * worker::VW as f32 / worker::VH as f32, a.height()));
@@ -709,8 +709,9 @@ impl Desk {
             self.open_artist_modal(&p.uri, ui.ctx.time)
         }
     }
-    fn people(&mut self, ui: &mut Ui, song: &Track) {
-        section_title(ui, tr("Credits"));
+    pub fn people(&mut self, ui: &mut Ui, song: &Track) {
+        let a = row(ui, 32.);
+        text(ui, a, tr("Credits"), if css::spotify() { 16. } else { section_size() }, Weight::Bold, WHITE);
         for (n, a) in song.artists.iter().enumerate() {
             let b = row(ui, 44.);
             let name = sub(b, 0., 4., b.width(), 20.);

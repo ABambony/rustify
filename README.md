@@ -183,7 +183,10 @@ The packages share the desktop entry, icon, and AppStream metainfo for `io.githu
 - queue, shuffle, repeat, autoplay, and smooth track transitions;
 - Incremental playback of Ogg Vorbis, FLAC, and local files with a small audio buffer and a disk cache;
 - Basic/Pro equalizer (6/12 bands), presets, auto preamp, limiter, spectrum, and effects: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
-- Lyrics, Canvas, and Discord Rich Presence with a built-in application;
+- Two versions of the interface, Spotify and Liquid Glass, chosen on the first start and in Settings;
+- Mix: songs of a playlist blend into each other on the beat, with tempo, key and an editor for every transition;
+- Lyrics from Spotify and LRCLIB, highlighted by word, by line, or as a fill;
+- Canvas and Discord Rich Presence with a built-in application;
 - system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
 - Spotify DJ for eligible Premium accounts: open DJ beside the volume slider, then type a request, pick a suggestion, or let DJ choose. DJ's spoken introductions bypass the music equalizer. Use **Skip speech** to skip one introduction or **Auto-skip voice** to skip all of them;
 - [Spotify Connect (beta)](#spotify-connect-beta) for two-way playback control and device switching;

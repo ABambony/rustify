@@ -16,6 +16,7 @@ mod instance;
 mod lab;
 mod media;
 mod mini;
+mod mixer;
 mod model;
 mod stage;
 mod verse;
@@ -34,8 +35,10 @@ mod session;
 #[cfg(windows)]
 mod setup;
 mod shell;
+mod skin;
 #[cfg(test)]
 mod smoke;
+mod spotify;
 mod tray;
 mod ui_kit;
 mod updater;
@@ -96,6 +99,7 @@ struct Rustify {
     /// Saved interface settings used before the account session is ready.
     stored_zoom: i8,
     stored_reduce: bool,
+    stored_skin: Option<Skin>,
     mini: mini::MiniWindow,
 }
 /// The smallest window the layout is made for, in points.
@@ -418,6 +422,17 @@ impl Rustify {
         });
     }
 }
+impl Rustify {
+    /// The chosen version of the interface. `None` before the first choice.
+    fn skin(&self) -> Option<Skin> {
+        self.desk.as_ref().map_or(self.stored_skin, |d| d.extra.skin)
+    }
+    fn apply_skin(&self, ctx: &mut Context) {
+        let skin = self.skin().unwrap_or_default();
+        css::set_skin(skin);
+        Look::of(skin).apply(ctx)
+    }
+}
 impl App for Rustify {
     fn zoom(&self) -> f32 {
         USUAL
@@ -441,6 +456,8 @@ impl App for Rustify {
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
             d.poll_remote_ab_minimized(&a);
+            d.local = a.clone();
+            d.mix_tick();
             if let Some(media) = &mut d.media {
                 d.v.media_error = media.sync(&a).is_err();
             }
@@ -480,7 +497,12 @@ impl App for Rustify {
         tray::set_visible(false);
     }
     fn woken(&mut self, ctx: &mut Context) {
-        self.pump_tray(ctx)
+        self.pump_tray(ctx);
+        // A covered window gets no frames, and the next song still needs its transition.
+        if let Some(d) = self.desk.as_mut() {
+            d.local = d.player.snapshot();
+            d.mix_tick()
+        }
     }
     fn closed(&mut self) {
         if let Some(d) = &self.desk {
@@ -494,7 +516,7 @@ impl App for Rustify {
         ctx.theme.accent = ACCENT;
         ctx.theme.body_size = 15.;
         ctx.theme.scroll_bars = false;
-        Look::default().apply(ctx);
+        self.apply_skin(ctx);
         ctx.theme.reduce_motion = self.stored_reduce;
         ctx.quality = Quality::Reduced;
         self.css.poll();
@@ -519,7 +541,19 @@ impl App for Rustify {
             self.mini.observe(w);
         }
         let mut drew_mini = false;
-        if let Some(d) = self.desk.as_mut() {
+        if self.skin().is_none() {
+            if let Some(d) = self.desk.as_mut() {
+                d.tick(ctx)
+            }
+            background(ctx, self.glow.unwrap(), 0x8056fa);
+            if let Some(skin) = skin::choose(ctx) {
+                self.stored_skin = Some(skin);
+                match self.desk.as_mut() {
+                    Some(d) => d.set_skin(ctx, skin),
+                    None => skin::store(skin),
+                }
+            }
+        } else if let Some(d) = self.desk.as_mut() {
             d.tick(ctx);
             if self.mini.active() && !d.can_mini_player() {
                 if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
@@ -564,6 +598,7 @@ impl App for Rustify {
                     d.v.mini_lyrics.clear();
                     self.stored_zoom = d.extra.zoom;
                     self.stored_reduce = d.extra.reduce;
+                    self.stored_skin = d.extra.skin;
                     d.extra.local_recent.clear();
                     d.extra.hidden_recent.clear();
                     d.shutdown(ctx);
@@ -578,12 +613,14 @@ impl App for Rustify {
             if let Some(d) = self.desk.as_mut().filter(|d| d.v.reconnect) {
                 self.stored_zoom = d.extra.zoom;
                 self.stored_reduce = d.extra.reduce;
+                self.stored_skin = d.extra.skin;
                 d.shutdown(ctx);
                 self.desk = None;
                 self.connect(false);
             }
         } else {
             if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+            self.apply_skin(ctx);
             background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx)
         }
@@ -680,6 +717,7 @@ fn run_app() -> Result<(), String> {
         display: None,
         stored_zoom: stored.as_ref().map_or(0, |e| e.zoom),
         stored_reduce: stored.as_ref().is_some_and(|e| e.reduce),
+        stored_skin: stored.as_ref().and_then(|e| e.skin),
         mini: mini::MiniWindow::default(),
     };
     let result = run(
@@ -773,6 +811,7 @@ struct Desk {
     pending: Option<changes::Undo>,
     art: Art,
     movie: playback::Movie,
+    mixer: mixer::Mixer,
     updater: updater::Updater,
     news: Option<updater::News>,
     v: View,

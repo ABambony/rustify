@@ -3197,6 +3197,7 @@ dependencies = [
  "lewton",
  "libc",
  "pulseaudio",
+ "serde",
  "symphonia",
 ]
 

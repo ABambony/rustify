@@ -20,7 +20,7 @@ pub fn set_waker(waker: Option<rust_glass::context::Waker>) {
     }
 }
 
-fn wake() {
+pub fn wake() {
     if let Some(waker) = WAKER.get() {
         waker.wake()
     }

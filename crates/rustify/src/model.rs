@@ -282,6 +282,27 @@ impl ArtworkQuality {
         }
     }
 }
+/// The two versions of the interface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Skin {
+    #[default]
+    Glass,
+    Spotify,
+}
+impl Skin {
+    pub const ALL: [(Self, &'static str); 2] = [(Self::Spotify, "Spotify"), (Self::Glass, "Liquid Glass")];
+}
+/// How the line that is being sung lights up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LyricMode {
+    Word,
+    Line,
+    #[default]
+    Fill,
+}
+impl LyricMode {
+    pub const ALL: [(Self, &'static str); 3] = [(Self::Word, "By word"), (Self::Line, "By line"), (Self::Fill, "Fill")];
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CloseBehavior {
     #[default]
@@ -424,6 +445,8 @@ pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Ve
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Extras {
+    /// Version of the interface. `None` until the listener has chosen one.
+    pub skin: Option<Skin>,
     pub last_volume: Option<f32>,
     pub history: Vec<String>,
     pub discord: bool,
@@ -458,6 +481,9 @@ pub struct Extras {
     #[serde(default = "normal_size")]
     pub lyric_size: usize,
     pub offset: i32,
+    pub lyric_mode: LyricMode,
+    /// From before there were modes. [`Desk::new`] turns it into one.
+    #[serde(skip_serializing)]
     pub no_sweep: bool,
     /// Offline cache of search-history entities; listening history is separate.
     #[serde(default)]
@@ -487,6 +513,8 @@ pub struct Extras {
     pub eq_name: Option<String>,
     #[serde(default)]
     pub playlist_sort: HashMap<String, PlaylistSortSetting>,
+    /// Playlists whose songs go over into each other, by URI.
+    pub mixes: HashMap<String, mixer::Mix>,
     /// Local cover images (playlist URI -> file path inside the data dir).
     #[serde(default)]
     pub playlist_covers: HashMap<String, String>,
@@ -610,6 +638,10 @@ pub struct View {
     pub chips: Vec<HomeChip>,
     /// Glass that floats over the page: the player, and the search field of the rail.
     pub floating: [Rect; 2],
+    /// How far the page is scrolled.
+    pub page_scroll: f32,
+    /// The line of buttons in the head of a list, where the Spotify version puts its sort order.
+    pub head_actions: Rect,
     /// The button the player menu grows from, and whether volume is in reach without it.
     pub more: Rect,
     pub more_has_volume: bool,

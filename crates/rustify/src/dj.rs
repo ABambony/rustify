@@ -798,11 +798,13 @@ impl Desk {
             },
             Tuning::new(0.095, 1.),
         );
-        if !self.extra.reduce {
+        // At rest it would move by less than a pixel, and keep an idle window drawing for that.
+        let moves = !self.extra.reduce && lit > 0.01;
+        if moves {
             let ms = if self.extra.eco { 66 } else { 33 };
             ui.ctx.request_repaint_after(Duration::from_millis(ms));
         }
-        let motion = if self.extra.reduce { 0. } else { ui.ctx.time as f32 };
+        let motion = if moves { ui.ctx.time as f32 } else { 0. };
         if t > 0.36 {
             ui.interact(id.with("block"), a, Sense::Hover);
             ui.opacity = smoothstep(0.36, 0.88, t);

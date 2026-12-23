@@ -512,14 +512,16 @@ impl SpClient {
         }
     }
 
-    async fn extended_metadata(&self, uri: &str, kind: u64) -> Result<Vec<u8>, SpotifyError> {
-        let mut ent = Vec::new();
-        field_string(&mut ent, 1, uri);
+    pub(crate) async fn extended_metadata(&self, uris: &[impl AsRef<str>], kind: u64) -> Result<Vec<u8>, SpotifyError> {
         let mut query = Vec::new();
         field_varint(&mut query, 1, kind);
-        field_bytes(&mut ent, 2, &query);
         let mut body = Vec::new();
-        field_bytes(&mut body, 2, &ent);
+        for uri in uris {
+            let mut ent = Vec::new();
+            field_string(&mut ent, 1, uri.as_ref());
+            field_bytes(&mut ent, 2, &query);
+            field_bytes(&mut body, 2, &ent);
+        }
         self.api
             .post_bytes_with_headers(
                 &format!("{SPCLIENT_BASE}{PATH_EXTENDED_METADATA_V0}"),
@@ -534,7 +536,7 @@ impl SpClient {
     }
 
     async fn alternative_tracks(&self, track_uri: &str) -> Result<Vec<String>, SpotifyError> {
-        let raw = self.extended_metadata(track_uri, 10).await?;
+        let raw = self.extended_metadata(&[track_uri], 10).await?;
         parse_alternatives(extension_value(&raw)?)
     }
 
@@ -544,7 +546,7 @@ impl SpClient {
         track_uri: &str,
     ) -> Result<Vec<AudioFileEntry>, SpotifyError> {
         // Audio files = extension kind 5 (verified against live backend).
-        let raw = self.extended_metadata(track_uri, 5).await?;
+        let raw = self.extended_metadata(&[track_uri], 5).await?;
         let value_fields = parse_fields(extension_value(&raw)?)?;
 
         let mut out = Vec::new();
