@@ -201,6 +201,8 @@ impl Jobs {
             };
             let (data, gone) = if let Some(bytes) = local_cover_bytes(&url) {
                 (Some(bytes), false)
+            } else if let Some(bytes) = cover_cache::load(&url) {
+                (Some(bytes), false)
             } else {
                 let data = tokio::time::timeout(
                     Duration::from_secs(14),
@@ -210,6 +212,9 @@ impl Jobs {
                 .await;
                 let gone = matches!(&data, Ok(Err(SpotifyError::Status { status: 404, .. })));
                 let data = data.ok().and_then(Result::ok);
+                if let Some(bytes) = &data {
+                    cover_cache::store(&url, bytes);
+                }
                 #[cfg(feature = "lab")]
                 let data = data.or_else(|| lab::fixture::image(&url));
                 (data, gone)
@@ -287,6 +292,11 @@ impl Jobs {
                             bytes += entry.metadata()?.len()
                         }
                     }
+                }
+                if clear {
+                    cover_cache::clear()?;
+                } else if let Ok(cover_bytes) = cover_cache::bytes() {
+                    bytes = bytes.saturating_add(cover_bytes);
                 }
                 Ok(bytes)
             })();

@@ -952,11 +952,11 @@ struct ImageEntry {
     /// Loaded for another artwork quality, and not asked for since.
     old: bool,
 }
-// Base RGBA surfaces, before GPU mipmaps, which add a third. Holds about 160 covers of 640 px:
-// enough to bounce between Home, Recents and the library without evicting covers back to placeholders.
-const ART_BUDGET: usize = 256 * 1024 * 1024;
-const MAX_ART_IMAGES: usize = 320;
-const MAX_PENDING_ART: usize = 24;
+// Base RGBA surfaces, before GPU mipmaps, which add a third. Keep the memory
+// cache small; older covers reload quickly from the on-disk cover cache.
+const ART_BUDGET: usize = 64 * 1024 * 1024;
+const MAX_ART_IMAGES: usize = 96;
+const MAX_PENDING_ART: usize = 16;
 
 #[derive(Default)]
 pub struct Art {
