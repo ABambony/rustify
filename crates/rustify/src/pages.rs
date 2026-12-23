@@ -604,30 +604,40 @@ impl Desk {
         }
         if let Some(uri) = h.download {
             let uri = canonical_uri(uri);
-            let active = self.download.as_ref().filter(|d| d.uri == uri);
-            let (label, symbol, on, kind) = if let Some(d) = active {
-                let label = if d.canceling {
-                    tr("Canceling…").to_string()
-                } else if d.total > 0 {
-                    tf(
-                        "Downloading {done} of {total}",
-                        &[("done", &d.done.to_string()), ("total", &d.total.to_string())],
-                    )
-                } else {
-                    tr("Downloading…").to_string()
-                };
-                (label, if d.canceling { Icon::Check } else { Icon::Close }, d.canceling, 1u8)
-            } else if self.is_downloaded(&uri) {
-                (tr("Downloaded").to_string(), if flat { Icon::DownloadCircle } else { Icon::Check }, true, 2)
-            } else {
-                (tr("Download").to_string(), if flat { Icon::DownloadCircle } else { Icon::Download }, false, 0)
+            let state = match self.download.as_ref().filter(|d| d.uri == uri) {
+                Some(d) => DownloadButton::Active {
+                    done: d.done,
+                    total: d.total,
+                    canceling: d.canceling,
+                },
+                None if self.is_downloaded(&uri) => DownloadButton::Done,
+                None => DownloadButton::Idle,
+            };
+            let (label, symbol, on, kind) = match state {
+                DownloadButton::Active { done, total, canceling } => {
+                    let label = if canceling {
+                        tr("Canceling…").to_string()
+                    } else if total > 0 {
+                        tf(
+                            "Downloading {done} of {total}",
+                            &[("done", &done.to_string()), ("total", &total.to_string())],
+                        )
+                    } else {
+                        tr("Downloading…").to_string()
+                    };
+                    (label, if canceling { Icon::Check } else { Icon::Close }, canceling, 1u8)
+                }
+                DownloadButton::Done => (tr("Downloaded").to_string(), if flat { Icon::DownloadCircle } else { Icon::Check }, true, 2),
+                DownloadButton::Idle => (tr("Download").to_string(), if flat { Icon::DownloadCircle } else { Icon::Download }, false, 0),
             };
             let pill_w = ui.ctx.measure(&label, 14., Weight::Semibold).x + 51.;
             let words = !flat && a.width() >= x + pill_w + 48.;
             let icon_only = !words && a.width() >= x + 44. + 40. + 4.;
             if words || icon_only {
                 let w = if words { pill_w.max(96.) } else { side };
-                let pressed = if words {
+                let pressed = if flat {
+                    download_button(ui, "download", mid(x, side, side), state)
+                } else if words {
                     pill(ui, "download", mid(x, w, 36.), &label, Some(symbol), on)
                 } else {
                     icon(ui, "download", mid(x, side, side), symbol, &label, on)

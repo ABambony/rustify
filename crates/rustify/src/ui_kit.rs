@@ -1,4 +1,5 @@
 use super::*;
+use rust_glass::paint::Painter;
 use std::{borrow::Cow, hash::Hash};
 pub const WHITE: Color = Color::hex(0xfaf9ff);
 pub const MUTED: Color = Color::hex(0xb9b7cb);
@@ -6,6 +7,7 @@ pub const FAINT: Color = Color::hex(0x9896af);
 pub const ACCENT: Color = Color::hex(0xc0adff);
 pub const INK: Color = Color::hex(0x1b1033);
 pub const PINK: Color = Color::hex(0xff83ac);
+pub const SPOTIFY_GREEN: Color = Color::hex(0x1ed760);
 pub const UV: Rect = rect(0., 0., 1., 1.);
 pub fn accent_color() -> Color {
     css::active().accent.unwrap_or(ACCENT)
@@ -604,6 +606,112 @@ pub fn surface(ui: &mut Ui, a: Rect, r: f32, t: f32) {
     let mut p = ui.painter();
     p.gradient(a, r, top, bottom, vec2(0.4, 1.));
     p.stroke(a, r, 1., border)
+}
+/// The three states of Spotify's round download button.
+#[derive(Clone, Copy)]
+pub enum DownloadButton {
+    Idle,
+    Active { done: usize, total: usize, canceling: bool },
+    Done,
+}
+impl DownloadButton {
+    /// Screen reader label and hover hint.
+    pub fn labels(self) -> (String, String) {
+        match self {
+            Self::Idle => (tr("Download").to_string(), tr("Download").to_string()),
+            Self::Active { canceling: true, .. } => (tr("Canceling…").to_string(), tr("Canceling…").to_string()),
+            Self::Active { done, total, canceling: false } => {
+                let status = if total > 0 {
+                    tf(
+                        "Downloading {done} of {total}",
+                        &[("done", &done.to_string()), ("total", &total.to_string())],
+                    )
+                } else {
+                    tr("Downloading…").to_string()
+                };
+                (status, tr("Cancel download").to_string())
+            }
+            Self::Done => (tr("Downloaded").to_string(), tr("Remove download").to_string()),
+        }
+    }
+}
+/// Track and progress arc of a download ring, spinning while the total is unknown.
+pub fn download_ring(p: &mut Painter<'_>, center: Vec2, radius: f32, width: f32, progress: f32, total: usize, spin: f32, canceling: bool) {
+    let tau = std::f32::consts::TAU;
+    let track = Color::white(0.3);
+    p.arc(center, radius, width, 0., tau, track, track);
+    let (start, sweep) = if total > 0 {
+        let cap = width / (radius - width * 0.5);
+        (-std::f32::consts::FRAC_PI_2, (progress * tau).min(tau - cap * 0.35))
+    } else {
+        (spin, tau * 0.24)
+    };
+    if sweep > 0.002 {
+        let color = SPOTIFY_GREEN.fade(if canceling { 0.45 } else { 1. });
+        p.arc(center, radius, width, start, sweep, color.lerp(Color::WHITE, 0.12), color);
+    }
+}
+/// Draws Spotify's round download button in `a`. Returns whether it was pressed.
+pub fn download_button(ui: &mut Ui, key: impl Hash, a: Rect, state: DownloadButton) -> bool {
+    let (label, tip) = state.labels();
+    let id = ui.make_id(key);
+    let r = ui.interact(id, a, Sense::Click);
+    if r.hovered {
+        ui.ctx.cursor = rust_glass::context::Cursor::Pointer
+    }
+    ui.ctx.focusable(id);
+    if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Button, a) {
+        n.label(&label);
+    }
+    let h = ui.ctx.animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
+    let d = press(ui, &r);
+    ui.focus_ring(id, a, 12.);
+    if r.hovered {
+        tooltip(ui.ctx, r.id, r.rect, &tip);
+    }
+    let progress = match state {
+        DownloadButton::Active { done, total, .. } if total > 0 => {
+            ui.ctx
+                .animate(id.with("progress"), (done as f32 / total as f32).clamp(0., 1.), Tuning::SMOOTH)
+                .clamp(0., 1.)
+        }
+        _ => 0.,
+    };
+    if matches!(state, DownloadButton::Active { .. }) {
+        ui.ctx.request_repaint_after(Duration::from_millis(33));
+    }
+    let side = a.width().min(a.height());
+    let scale = 1. + 0.04 * h - 0.08 * d;
+    let mid = a.center();
+    let spin = ui.ctx.time as f32 * 2.4;
+    let ink = text_color();
+    let mut p = ui.painter();
+    match state {
+        DownloadButton::Idle => {
+            p.icon(mid, side * 0.62 * scale, Icon::DownloadCircle, muted_color().lerp(ink, h));
+        }
+        DownloadButton::Active { total, canceling, .. } => {
+            download_ring(&mut p, mid, side * 0.275 * scale, side * 0.052, progress, total, spin, canceling);
+            let square = side * 0.14 * scale;
+            p.fill(Rect::from_center_size(mid, Vec2::splat(square)), 1.5, ink.fade(if canceling { 0.65 } else { 1. }));
+        }
+        DownloadButton::Done => {
+            let radius = side * 0.30 * scale;
+            p.fill(
+                Rect::from_center_size(mid, Vec2::splat(radius * 2.)),
+                Corner::Capsule,
+                SPOTIFY_GREEN.lerp(Color::WHITE, 0.12 * h),
+            );
+            let (cx, cy) = (mid.x, mid.y);
+            let top = cy - radius * 0.42;
+            let bottom = cy + radius * 0.40;
+            let (dx, dy, width) = (radius * 0.34, radius * 0.34, side * 0.058);
+            p.line(vec2(cx, top), vec2(cx, bottom), width, ink);
+            p.line(vec2(cx - dx, bottom - dy), vec2(cx, bottom), width, ink);
+            p.line(vec2(cx + dx, bottom - dy), vec2(cx, bottom), width, ink);
+        }
+    }
+    r.clicked()
 }
 pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, label);

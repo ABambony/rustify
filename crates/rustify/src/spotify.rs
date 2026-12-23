@@ -212,7 +212,8 @@ impl Desk {
     fn spotify_shelf(&mut self, ui: &mut Ui) {
         let a = ui.available();
         let w = a.width() - 32.;
-        let b = sub(a, 16., 12., w, 40.);
+        let shift = self.spotify_download_header(ui, a);
+        let b = sub(a, 16., 12. + shift, w, 40.);
         let title = tr("Your Library");
         let name = ui.ctx.measure(title, 16., Weight::Bold).x + 36.;
         let (create, create_w) = (tr("Create"), ui.ctx.measure(tr("Create"), 14., Weight::Semibold).x + 48.);
@@ -230,7 +231,7 @@ impl Desk {
         if pressed {
             self.popup(ui.ctx, Menu::Create)
         }
-        let y = 72. + self.kinds(ui, sub(a, 16., 64., w, 28.));
+        let y = 72. + shift + self.kinds(ui, sub(a, 16., 64. + shift, w, 28.));
         let c = sub(a, 16., y, w, 36.);
         if self.v.library_search {
             self.library_field(ui, sub(c, 0., 0., w - 76., 36.));
@@ -253,7 +254,8 @@ impl Desk {
         if icon(ui, "unfold", b, Icon::Library, tr("Open library"), false) {
             self.fold_library(false)
         }
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 60.), max: a.max }, true)
+        let shift = self.spotify_rail_download(ui, a);
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 60. + shift), max: a.max }, true)
     }
     fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {
         let color = self.cover_color(Some((&song.art, song.color)));
