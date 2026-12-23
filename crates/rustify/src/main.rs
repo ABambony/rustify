@@ -435,7 +435,9 @@ impl Rustify {
 }
 impl App for Rustify {
     fn zoom(&self) -> f32 {
-        USUAL
+        // Spotify's 100 % is about a step smaller than the glass layout's usual size.
+        let usual = if self.skin() == Some(Skin::Spotify) { USUAL * 0.9 } else { USUAL };
+        usual
             * self.display.unwrap_or(1.)
             * self
                 .desk
