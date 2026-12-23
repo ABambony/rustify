@@ -1,5 +1,6 @@
 use super::*;
 use menus::Menu;
+use rust_glass::geometry::smoothstep;
 use rustify_player::{UpcomingItem, UpcomingSource};
 use std::hash::{Hash, Hasher};
 use worker::{FPS, VH, VW};
@@ -615,59 +616,128 @@ impl Desk {
         let right = a.right() - 14.;
         let start = x + width * 0.5 + 5.;
         let step = if small { 32. } else { 37. };
-        let n = if small { 4. } else { 5. };
+        let n = 3.;
         let mut xx = right - step * n;
         let vol = (xx - start - 50.).clamp(34., 193.);
         let start = xx - 6. - vol;
         self.dj_button(rect(start - 43., a.center().y - 19., 38., 38.));
         self.volume(ui, rect(start, a.top() + 30., vol, 34.));
-        for (i, s, on) in [
-            (
-                Icon::TrackDetails,
-                tr("Track details"),
-                self.v.pane == Pane::Details,
-            ),
+        let items = [
             (
                 Icon::Lyrics,
                 tr("Lyrics"),
                 self.v.pane == Pane::Lyrics || self.v.expanded && self.v.stage.mode == 1,
             ),
             (Icon::MusicQueue, tr("Queue"), self.v.pane == Pane::Queue),
-            (Icon::Connect, tr("Connect"), self.v.pane == Pane::Connect),
-            (
-                if self.v.expanded {
-                    Icon::ArrowsIn
-                } else {
-                    Icon::ArrowsOut
-                },
-                tr("Now Playing"),
-                self.v.expanded,
-            ),
-        ] {
-            if i == Icon::TrackDetails && small {
-                continue;
-            }
+        ];
+        for (s, label, on) in items {
             let b = rect(xx, a.center().y - step * 0.5, step, step);
-            if icon(ui, s, b, i, s, on) {
-                match i {
-                    Icon::TrackDetails => self.v.pane = if on { Pane::None } else { Pane::Details },
-                    Icon::Connect => {
-                        self.v.pane = if on {
-                            Pane::None
-                        } else {
-                            self.connect.refresh();
-                            Pane::Connect
-                        }
-                    }
+            if icon(ui, label, b, s, label, on) {
+                match s {
                     Icon::Lyrics if self.v.expanded => {
                         self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }, ui.ctx.time)
                     }
                     Icon::Lyrics => self.v.pane = if on { Pane::None } else { Pane::Lyrics },
-                    Icon::MusicQueue => self.v.pane = if on { Pane::None } else { Pane::Queue },
-                    _ => self.expand_player(ui.ctx.time),
+                    _ => self.v.pane = if on { Pane::None } else { Pane::Queue },
                 }
             }
             xx += step;
+        }
+        let b = rect(xx, a.center().y - step * 0.5, step, step);
+        self.v.player_more = Some(b);
+        let more = Id::new("player-more");
+        let progress = rust_glass::widgets::popup::popup_progress(ui.ctx, more);
+        let opacity = ui.opacity;
+        ui.opacity = opacity * (1. - smoothstep(0., 0.4, progress));
+        let clicked = icon(
+            ui,
+            "player-more",
+            b,
+            Icon::Ellipsis,
+            tr("More options"),
+            ui.ctx.popup_open(more),
+        );
+        ui.opacity = opacity;
+        if clicked {
+            self.v.search_history_open = false;
+            self.v.menu = None;
+            if self.dj.open {
+                self.dj_escape(ui.ctx);
+            }
+            ui.ctx.set_popup(more, true);
+        }
+    }
+    pub fn player_more(&mut self, ctx: &mut Context) {
+        let Some(home) = self.v.player_more else {
+            return;
+        };
+        let id = Id::new("player-more");
+        let details_on = self.v.pane == Pane::Details;
+        let connect_on = self.v.pane == Pane::Connect;
+        let expanded_on = self.v.expanded;
+        let mut action = None;
+        popup(ctx, id, home, 236., |ui| {
+            let row_h = 42.;
+            ui.spacing = 0.;
+            for (i, icon_kind, label, on) in [
+                (0u8, Icon::TrackDetails, tr("Track details"), details_on),
+                (1, Icon::Connect, tr("Connect"), connect_on),
+                (
+                    2,
+                    if expanded_on {
+                        Icon::ArrowsIn
+                    } else {
+                        Icon::ArrowsOut
+                    },
+                    tr("Now Playing"),
+                    expanded_on,
+                ),
+            ] {
+                let b = row(ui, row_h);
+                let (r, hover) = hit(ui, ("player-more-item", i), b, label);
+                ui.painter()
+                    .fill(b, 13., Color::white(if on { 0.13 } else { 0.08 * hover }));
+                let color = if on { ACCENT } else { text_color() };
+                ui.painter().icon(
+                    rect(b.left() + 14., b.center().y - 10., 20., 20.).center(),
+                    20.,
+                    icon_kind,
+                    color,
+                );
+                text(
+                    ui,
+                    sub(b, 46., 0., b.width() - 56., row_h),
+                    label,
+                    14.,
+                    Weight::Medium,
+                    color,
+                );
+                if r.clicked() {
+                    action = Some(i);
+                }
+            }
+        });
+        if let Some(a) = action {
+            ctx.set_popup(id, false);
+            match a {
+                0 => {
+                    self.v.pane = if details_on {
+                        Pane::None
+                    } else {
+                        Pane::Details
+                    }
+                }
+                1 => {
+                    if connect_on {
+                        self.v.pane = Pane::None;
+                    } else {
+                        self.connect.refresh();
+                        self.v.pane = Pane::Connect;
+                    }
+                }
+                _ => self.expand_player(ctx.time),
+            }
+            ctx.request_repaint();
         }
     }
     fn queue_group(

@@ -591,6 +591,15 @@ pub fn parse_artists(v: &Value) -> Vec<ArtistRef> {
     out
 }
 
+fn is_video_track(v: &Value) -> bool {
+    matches!(
+        v.get("trackMediaType")
+            .or_else(|| v.get("mediaType"))
+            .and_then(Value::as_str),
+        Some("VIDEO")
+    )
+}
+
 pub fn parse_track(v: &Value, fallback_uri: &str) -> Track {
     let t = v;
     let title = t
@@ -1314,8 +1323,12 @@ pub fn parse_search(v: &Value, query: &str) -> SearchData {
                 .and_then(|t| t.as_str())
                 .unwrap_or("");
             if typ == "Track" {
+                let entity = entity.unwrap_or(item);
+                if is_video_track(entity) {
+                    continue;
+                }
                 let uri = item.get("uri").and_then(|u| u.as_str()).unwrap_or("");
-                out.top = Some(TopResult::Track(parse_track(entity.unwrap_or(item), uri)));
+                out.top = Some(TopResult::Track(parse_track(entity, uri)));
                 break;
             }
             if let Some(card) = parse_card(item) {
@@ -1329,7 +1342,9 @@ pub fn parse_search(v: &Value, query: &str) -> SearchData {
             let item = it.get("item").unwrap_or(it);
             let entity = item.get("data").filter(|d| d.get("__typename").is_some());
             if let Some(entity) = entity {
-                if entity.get("__typename").and_then(|t| t.as_str()) == Some("Track") {
+                if entity.get("__typename").and_then(|t| t.as_str()) == Some("Track")
+                    && !is_video_track(entity)
+                {
                     let uri = item.get("uri").and_then(|u| u.as_str()).unwrap_or("");
                     out.tracks.push(parse_track(entity, uri));
                 }
@@ -3780,6 +3795,30 @@ mod tests {
         let titles: Vec<&str> = s.playlists.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["a", "b", "c", "d"]);
         assert!(s.next.is_empty());
+    }
+
+    #[test]
+    fn skips_video_tracks_in_search() {
+        let v = json!({"data": {"searchV2": {
+            "topResultsV2": {"itemsV2": [{"item": {"data": {
+                "__typename": "Track", "uri": "spotify:track:v", "name": "Clip",
+                "trackMediaType": "VIDEO"
+            }}}]},
+            "tracksV2": {"items": [
+                {"item": {"data": {
+                    "__typename": "Track", "uri": "spotify:track:v", "name": "Clip",
+                    "trackMediaType": "VIDEO"
+                }}},
+                {"item": {"data": {
+                    "__typename": "Track", "uri": "spotify:track:a", "name": "Song",
+                    "trackMediaType": "AUDIO"
+                }}}
+            ]}
+        }}});
+        let s = parse_search(&v, "q");
+        assert!(s.top.is_none());
+        assert_eq!(s.tracks.len(), 1);
+        assert_eq!(s.tracks[0].uri, "spotify:track:a");
     }
 
     #[test]

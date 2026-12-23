@@ -41,6 +41,8 @@ impl Desk {
                     self.close_artist_modal(now);
                 }
                 ctx.set_focus(None)
+            } else if ctx.popup_open(Id::new("player-more")) {
+                ctx.set_popup(Id::new("player-more"), false)
             } else if self.dj.open {
                 self.dj_escape(ctx);
             } else if self.v.search_history_open {
@@ -173,7 +175,11 @@ impl Desk {
             g,
             hint.or(color).unwrap_or(0x9a60ac),
         );
-        let top = if self.v.fullscreen { 12. } else { 42. };
+        let top = if self.v.fullscreen || !cfg!(windows) {
+            12.
+        } else {
+            42.
+        };
         let compact_target = w < 1010. || self.extra.compact;
         let fold = ctx
             .animate_bool(Id::new("side-fold"), compact_target, Tuning::new(0.22, 1.0))
@@ -410,6 +416,7 @@ impl Desk {
                 self.bar(ui, bar);
                 ui.opacity = opacity;
             });
+        self.player_more(ctx);
         self.dj_panel(ctx);
         self.menu(ctx);
         self.credits_modal(ctx);

@@ -811,8 +811,9 @@ impl SpClient {
         Ok((format, data))
     }
 
-    /// Official track relinking. Returns the playable track URI when Spotify
-    /// maps a track to another edition (e.g. explicit release -> clean release).
+    /// Official track relinking. Returns the playable audio track URI when
+    /// Spotify maps a track to another edition (e.g. explicit -> clean), or
+    /// provides a separate video version alongside the audio track.
     pub async fn resolved_track_uri(&self, uri: &str) -> Option<String> {
         if !uri.starts_with("spotify:track:") {
             return None;
@@ -822,16 +823,35 @@ impl SpClient {
             encode_segment(uri)
         );
         let v = self.api.get_json(&url).await.ok()?;
-        let media = v.get("media")?.as_object()?;
-        let (key, item) = media.iter().next()?;
-        let meta = item.pointer("/item/metadata")?;
-        let resolved = meta
-            .get("uri")
-            .and_then(|u| u.as_str())
+        playback_audio_uri(&v, uri)
+    }
+}
+
+/// Picks the audio track from a track-playback media response. Video versions
+/// (music videos) sit next to the audio track with `track_type: "VIDEO"` and
+/// must never be selected for playback; their audio can have extra intro/outro.
+fn playback_audio_uri(v: &Value, uri: &str) -> Option<String> {
+    let media = v.get("media")?.as_object()?;
+    let mut fallback = None;
+    for (key, entry) in media {
+        let item = entry.get("item").unwrap_or(entry);
+        let kind = item.get("track_type").and_then(Value::as_str).unwrap_or("");
+        if kind == "VIDEO" {
+            continue;
+        }
+        let resolved = item
+            .pointer("/metadata/uri")
+            .and_then(Value::as_str)
             .filter(|u| !u.is_empty())
             .unwrap_or(key.as_str());
-        (resolved != uri).then(|| resolved.to_string())
+        if kind == "AUDIO" {
+            return (resolved != uri).then(|| resolved.to_string());
+        }
+        if fallback.is_none() {
+            fallback = Some(resolved);
+        }
     }
+    fallback.filter(|r| *r != uri).map(str::to_string)
 }
 
 /// Parses the JSON returned by `/context-resolve/v1/autoplay`.
@@ -920,6 +940,44 @@ mod tests {
     fn rejects_empty_autoplay_context() {
         let raw = br#"{"uri": "spotify:station:track:x", "pages": [{"tracks": []}]}"#;
         assert!(parse_autoplay_context(raw).is_err());
+    }
+
+    #[test]
+    fn playback_media_prefers_audio_over_video_version() {
+        let v = serde_json::json!({
+            "media": {
+                "spotify:track:video": {
+                    "item": {
+                        "track_type": "VIDEO",
+                        "metadata": {"uri": "spotify:track:video"}
+                    },
+                    "video_version_uri": null
+                },
+                "spotify:track:audio": {
+                    "item": {
+                        "track_type": "AUDIO",
+                        "metadata": {"uri": "spotify:track:audio"}
+                    },
+                    "video_version_uri": "spotify:track:video"
+                }
+            }
+        });
+        assert_eq!(playback_audio_uri(&v, "spotify:track:audio"), None);
+        assert_eq!(
+            playback_audio_uri(&v, "spotify:track:relinked"),
+            Some("spotify:track:audio".into())
+        );
+        let video_only = serde_json::json!({
+            "media": {
+                "spotify:track:video": {
+                    "item": {
+                        "track_type": "VIDEO",
+                        "metadata": {"uri": "spotify:track:video"}
+                    }
+                }
+            }
+        });
+        assert_eq!(playback_audio_uri(&video_only, "spotify:track:video"), None);
     }
 
     #[test]

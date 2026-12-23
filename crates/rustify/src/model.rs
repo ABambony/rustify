@@ -519,6 +519,7 @@ pub struct View {
     pub bar_old: Option<Track>,
     pub bar_since: f64,
     pub bar_sign: f32,
+    pub player_more: Option<Rect>,
     pub connect: connect::ConnectState,
     pub remote_tracks: HashMap<String, Track>,
     pub connect_fetching: HashSet<String>,

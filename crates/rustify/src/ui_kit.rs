@@ -611,8 +611,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     } else {
         p.fill(b, Corner::Capsule, Color::white(h * 0.115 + t * 0.065));
     }
-    let side = b.width().min(b.height());
-    // Keep toolbar glyphs on the same raster and pixel grid throughout the press.
+    let side = a.width().min(a.height());
     let size = match i {
         Icon::TrackDetails
         | Icon::Lyrics
@@ -627,8 +626,8 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
             }
         }
         Icon::Volume | Icon::VolumeLow | Icon::VolumeX => 22.,
-        _ if mode => side.min(40.) * (0.63 + 0.025 * h),
-        _ => side * (0.56 + 0.035 * h),
+        _ if mode => side.min(40.) * 0.63,
+        _ => side * 0.56,
     };
     p.icon(a.center(), size, i, mut_c.lerp(txt, h).lerp(c, t));
     if r.hovered && !label.is_empty() {
