@@ -28,11 +28,23 @@ fn merge_search_history(
     out
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+/// `ms` since 1970 the way Spotify writes a time.
+pub fn iso(ms: u64) -> String {
+    let (day, s) = (ms / 86_400_000 + 719_468, ms / 1000 % 86_400);
+    // Years that begin in March have their leap day at the end, so months count evenly.
+    let (era, day) = (day / 146_097, day % 146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let (d, m) = (day - (153 * month + 2) / 5 + 1, if month < 10 { month + 3 } else { month - 9 });
+    let y = era * 400 + year + (m < 3) as u64;
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
 fn remote_image_url(raw: &str) -> Option<String> {
@@ -621,18 +633,23 @@ impl Desk {
             ctx.toast(Some(Icon::Info), "This link isn’t available in the catalog")
         }
     }
-    /// Moves a list that starts to play to the front of Recents, as the next load of the library will.
+    /// Moves a list that starts to play to the front of Recents.
     fn touch_library(&mut self) {
-        if !self.audio.is_playing() || self.audio.context_uri == self.v.library_played {
-            return;
+        if self.audio.is_playing() && self.audio.context_uri != self.v.library_last {
+            self.v.library_last = self.audio.context_uri.clone();
+            self.v.library_played.insert(self.v.library_last.clone(), iso(now_ms()));
+            self.mark_played()
         }
-        self.v.library_played = self.audio.context_uri.clone();
-        let Some(page) = self.pages.get_mut(&Route::library()) else { return };
+    }
+    /// Spotify may not know yet what has just played, so every load of the library is told again.
+    fn mark_played(&mut self) {
+        let Some(page) = self.pages.get_mut(&Route::library()).filter(|_| !self.v.library_played.is_empty()) else { return };
         if let Page::Library(l) = Arc::make_mut(page) {
-            let uri = &self.v.library_played;
-            if let Some(i) = l.items.iter_mut().find(|i| library::item_route(i).is_some_and(|r| r.uri() == uri)) {
-                // Sorts after every date Spotify sends.
-                i.played_at = format!("~{:020}", now_ms())
+            for i in &mut l.items {
+                let at = library::item_route(i).and_then(|r| self.v.library_played.get(r.uri()));
+                if let Some(at) = at.filter(|at| **at > i.played_at) {
+                    i.played_at = at.clone()
+                }
             }
         }
     }
@@ -1390,7 +1407,15 @@ impl Desk {
                             } else {
                                 Vec::new()
                             };
+                            // A search shows folders too, so any of them can change it.
+                            let (library, any) = (r == Route::library(), matches!(r, Route::Library(_)));
                             self.pages.insert(r, p);
+                            if any {
+                                self.v.found = Default::default()
+                            }
+                            if library {
+                                self.mark_played()
+                            }
                             for facet in facets {
                                 if facet != self.route
                                     && !self.pages.contains_key(&facet)
@@ -1648,8 +1673,14 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_search_history, restore_for_account, seek_target, RecentItem};
+    use super::{iso, merge_search_history, restore_for_account, seek_target, RecentItem};
 
+    #[test]
+    fn times_look_like_those_of_spotify() {
+        for (ms, text) in [(0, "1970-01-01T00:00:00Z"), (946_684_799_000, "1999-12-31T23:59:59Z"), (1_709_164_800_000, "2024-02-29T00:00:00Z"), (1_797_966_000_000, "2026-12-22T19:00:00Z"), (4_107_542_400_000, "2100-03-01T00:00:00Z")] {
+            assert_eq!(iso(ms), text);
+        }
+    }
     #[test]
     fn seeking_stays_inside_the_song() {
         assert_eq!(seek_target(74_000, 5000, 197_000), 79_000);

@@ -535,10 +535,12 @@ async fn the_library_resizes() {
     w.save("66-library-and-queue");
     // A small window folds it by itself. It opens there too, but that is not what a wide one remembers.
     let mut w = Walk::playing(SMALL).await;
+    w.desk().extra.library_width = 450.;
     assert!(w.desk().v.rail);
     w.click("Library width");
     w.wait().await;
     assert!(!w.desk().v.rail && w.find("Profile and settings").is_some() && w.desk().v.floating[0].width() >= 420.);
+    assert_eq!(w.desk().extra.library_width, 450.);
     w.save("67-small-library");
     w.tap(Key::Char('q'));
     w.wait().await;
@@ -548,6 +550,16 @@ async fn the_library_resizes() {
     w.click("Show covers only");
     w.wait().await;
     assert!(w.desk().v.rail && !w.desk().extra.compact);
+    // A tile that never has room for it keeps the way to Settings and back in the rail.
+    let mut w = Walk::playing((632, 900)).await;
+    assert!(w.find("Library width").is_none());
+    w.click("Profile and settings");
+    w.wait().await;
+    assert_eq!(w.desk().route, Route::Settings);
+    w.save("67-narrow-tile");
+    w.click("Back");
+    w.wait().await;
+    assert_eq!(w.desk().route, Route::home());
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -630,6 +642,16 @@ async fn the_library_sorts_and_searches() {
     assert!(!w.desk().v.library_search && w.shelf() == recent, "Esc shows everything again");
     w.play("mikro", 0, 1_000, false).await;
     assert_eq!(w.shelf()[3], "Études for Small Rooms");
+    // Spotify learns that later, so a load in between must not undo it. A like brings one, for example.
+    w.desk().reload(Route::library());
+    w.wait().await;
+    assert_eq!(w.shelf()[3], "Études for Small Rooms");
+    // What was just saved is the latest of all, before Spotify has answered.
+    let new = LibraryItem { uri: "spotify:album:lime".into(), name: "LOOP 04".into(), kind: LibraryKind::Album, ..Default::default() };
+    w.app.0.change(&mut w.host.ctx, crate::changes::Change::Save(new, true));
+    w.events(&[]);
+    assert_eq!(w.shelf()[3], "LOOP 04");
+    w.wait().await;
     // Lists in folders are found, and only once.
     w.click("Search in Library");
     w.text("rain");

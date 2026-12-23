@@ -267,9 +267,11 @@ impl Desk {
         if side_open {
             self.v.last_pane = self.v.pane;
         }
-        let room = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN - if side_open { t.side + gap } else { 0. };
+        let most = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN;
+        let room = most - if side_open { t.side + gap } else { 0. };
         // Zoom leaves the smallest window a hair short of its size.
         let fits = room > SHELF_MIN - 0.5;
+        self.v.library_stuck = most <= SHELF_MIN - 0.5;
         // What is opened by hand in a narrow window folds again with the next wide one.
         self.v.library_narrow = s.width() < if side_open { NARROW_WITH_PANE } else { NARROW };
         self.v.library_open &= self.v.library_narrow;
@@ -339,17 +341,19 @@ impl Desk {
         let r = ctx.interact(id, self.v.library_edge, Rect::EVERYTHING, layer, Sense::Drag);
         let (folded, open) = (self.v.rail, self.library_width(room));
         let now = if folded { RAIL } else { open };
-        let mut to = None;
+        // Opening it is not a wish for the width it happens to have in this window.
+        let mut unfold = false;
+        let mut to = ctx.take_access_number(id).map(|w| w as f32);
         if r.pressed {
             self.v.library_pull = now
         } else if r.held && r.delta.x != 0. {
             self.v.library_pull += r.delta.x;
             to = Some(self.v.library_pull)
-        } else if r.released && folded && (self.v.library_pull - RAIL).abs() < 4. {
-            to = Some(open)
+        } else if r.released && folded {
+            unfold = (self.v.library_pull - RAIL).abs() < 4.
         }
         if r.focused && folded && (ctx.input.take_key(Key::Right) || ctx.input.take_key(Key::Enter)) {
-            to = Some(open)
+            unfold = true
         } else if r.focused && !folded {
             if ctx.input.take_key(Key::Right) {
                 to = Some(now + 20.)
@@ -362,6 +366,8 @@ impl Desk {
             let w = shelf_at(w.round(), room);
             self.fold_library(w.is_none());
             self.extra.library_width = w.unwrap_or(self.extra.library_width)
+        } else if unfold {
+            self.fold_library(false)
         }
         if r.released || to.is_some() && !r.held {
             self.save()

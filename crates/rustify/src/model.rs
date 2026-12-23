@@ -419,13 +419,16 @@ pub struct View {
     pub library_query: String,
     /// The button that the menu of sort orders and views grows from.
     pub library_sort: Rect,
-    /// The list that played last, so Recents notices the next one.
-    pub library_played: String,
+    /// The list that played last, and since when which ones did. Spotify learns that later.
+    pub library_last: String,
+    pub library_played: HashMap<String, String>,
     /// The library shows covers only.
     pub rail: bool,
     /// The window is narrow enough to fold the library by itself, and the listener opened it.
     pub library_narrow: bool,
     pub library_open: bool,
+    /// The window is too narrow for the library to open at all, as in a small tile.
+    pub library_stuck: bool,
     /// Where the edge of the library was drawn, and how far it is dragged, past limits too.
     pub library_edge: Rect,
     pub library_pull: f32,

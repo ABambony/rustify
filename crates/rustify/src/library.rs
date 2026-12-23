@@ -268,6 +268,8 @@ impl Desk {
     pub fn search_library(&mut self, ctx: &mut Context, on: bool) {
         self.v.library_search = on;
         self.v.library_focus = on;
+        // It looks into folders, and gets another chance with those that did not load.
+        self.errors.retain(|r, _| !matches!(r, Route::Library(u) if !u.is_empty()));
         self.v.library_query.clear();
         if !on && std::mem::take(&mut self.v.library_typing) {
             ctx.set_focus(None)
@@ -378,6 +380,7 @@ impl Desk {
             if ui.ctx.try_get::<Id>(key) != Some(now) {
                 ui.ctx.set(key, now);
                 set_scroll_offset(ui, if grid { "covers" } else { "items" }, Vec2::ZERO);
+                self.v.shelf_row = 0
             }
             if grid {
                 // The filter stays, so several matches can be opened in a row.
@@ -508,8 +511,15 @@ impl Desk {
         let find = (Icon::Search, "Search", Route::Search(String::new()), matches!(self.route, Route::Search(_)));
         let all = (Icon::Library, "Library", Route::library(), matches!(self.route, Route::Library(_)));
         let places = std::iter::once(find).chain(self.places()).chain([all]);
+        let mut y = 12.;
+        if self.v.library_stuck {
+            // There is no way to the open library, so what else is only there has to be here.
+            self.me(ui, sub(a, a.width() * 0.5 - 15., y + 2., 30., 30.));
+            self.history_buttons(ui, sub(a, a.width() * 0.5 - 26., y + 40., 52., 32.));
+            y += 76.
+        }
         for (n, (i, label, route, on)) in places.enumerate() {
-            let b = sub(a, a.width() * 0.5 - 22., 12. + n as f32 * 36., 44., 34.);
+            let b = sub(a, a.width() * 0.5 - 22., y + n as f32 * 36., 44., 34.);
             let (r, h) = hit(ui, label, b, label);
             let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
             ui.painter().fill(b, 12., Color::white(0.14 * t + 0.07 * h * (1. - t)));
@@ -522,7 +532,7 @@ impl Desk {
                 self.visit(route)
             }
         }
-        let mut y = 192.;
+        y += 180.;
         self.dj_button(sub(a, a.width() * 0.5 - 17., y + 2., 34., 34.));
         if self.dj_access == Some(true) {
             y += 40.

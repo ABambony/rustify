@@ -124,7 +124,7 @@ impl Change {
             Page::Library(lib) => {
                 let items = &mut lib.items;
                 match self {
-                    Save(i, true) if root => items.insert(0, i.clone()),
+                    Save(i, true) if root => items.insert(0, LibraryItem { added_at: session::iso(session::now_ms()), ..i.clone() }),
                     Save(i, false) => items.retain(|x| x.uri != i.uri),
                     Delete(u) => items.retain(|x| x.uri != *u),
                     Create(n, f) if root => items.insert(
@@ -137,6 +137,7 @@ impl Change {
                                 LibraryKind::Playlist
                             },
                             subtitle: "Saving…".into(),
+                            added_at: session::iso(session::now_ms()),
                             ..Default::default()
                         },
                     ),

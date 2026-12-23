@@ -177,7 +177,7 @@ fn library() -> LibraryV3 {
     items.push(item(BAD_EMPTY.into(), LibraryKind::Playlist, "Новый плейлист", "You", "", false));
     // Played in the order they stand in and saved in another. Folders and what is pinned have no dates.
     for (n, i) in items.iter_mut().enumerate().filter(|(_, i)| !i.pinned && i.kind != LibraryKind::Folder) {
-        i.played_at = format!("2026-{:02}-{:02}T19:00:00Z", 12 - n / 28, 28 - n % 28);
+        i.played_at = format!("2026-{:02}-{:02}T19:00:00Z", 11 - n / 28, 28 - n % 28);
         i.added_at = format!("2025-{:02}-11T08:00:00Z", 1 + n * 5 % 12);
     }
     LibraryV3 { total_count: items.len() as u64, items }
