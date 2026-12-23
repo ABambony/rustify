@@ -676,10 +676,10 @@ impl Desk {
             p.fill(thumb, Corner::Capsule, c);
             ui.focus_ring(id, thumb, Corner::Capsule);
             // Too narrow for a number each: one at a time, and every other frequency.
-            let tight = dx < 28.;
+            let tight = dx < 34.;
             if !tight {
                 let gain = if dx < 43. { 11.5 } else { 12.5 };
-                center(ui, rect(x - 24., graph.top() - 24., 48., 20.), &signed(v), gain, Weight::Semibold, if v == 0. { MUTED } else { WHITE });
+                center(ui, rect(x - 24., graph.top() - 24., 48., 20.), &signed(v), gain, Weight::Semibold, if v == 0. || !self.extra.eq_enabled { MUTED } else { WHITE });
             } else if r.hovered || r.held || ui.ctx.shows_focus(id) {
                 readout(ui, graph, x, PRO_FREQ[i], v);
             }

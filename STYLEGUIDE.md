@@ -19,7 +19,7 @@ The library comes first. Most sessions start with something already saved, so th
 | Part | Size | Behavior |
 | --- | --- | --- |
 | Library column | 304 wide, from 280 to what the page leaves by its edge | Folds to a 70 wide rail of covers below 940, below 1100 with a side panel open, or by hand: with its button, or by dragging the edge past the middle between the two. A press on the edge opens it again, also in a narrow window. The rail holds places and covers, nothing else: no picture, Back or Forward |
-| Page | the rest | Tables stop at 1560 (`PAGE`), text at 880 (`TEXT`), covers use the full width. Every page keeps the same left edge, only Settings are centered |
+| Page | the rest | Tables stop at 2200 (`PAGE`), text at 880 (`TEXT`), covers use the full width. Every page keeps the same left edge, only Settings are centered |
 | Player | 76 high, up to 980 wide | Below 860 the volume moves into the menu, below 620 Lyrics and Queue do, and below a 560 wide page it becomes two lines, 104 high |
 | Side panel | 304 wide | Queue, Lyrics and Details share it; Devices and Audio output open in it from the menu |
 

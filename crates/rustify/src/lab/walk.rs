@@ -1064,7 +1064,7 @@ async fn zoom_in_settings() {
     let mut w = Walk::playing(NORMAL).await;
     w.go(Route::Settings).await;
     w.scroll_to("100%", 420.).await;
-    for (label, expected) in [("120%", 1.2), ("70%", 0.7), ("Spacious", 1.3), ("Dense", 0.7), ("Default", 1.), ("90%", 0.9)] {
+    for (label, expected) in [("120%", 1.2), ("70%", 0.7), ("Spacious zoom", 1.3), ("Dense zoom", 0.7), ("Default zoom", 1.), ("90%", 0.9)] {
         w.scroll_to("100%", 300.).await;
         w.click(label);
         w.wait().await;
@@ -1127,7 +1127,7 @@ async fn settings_at_every_size() {
             let (a, bar) = (w.node("100%").expect("the usual size").rect, w.desk().v.floating[0]);
             assert!((a.center().x - bar.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
             assert!(a.width() >= 30. && a.height() >= 30.);
-            let first = w.node("Dense").expect("a picture").rect;
+            let first = w.node("Dense zoom").expect("a picture").rect;
             assert!(first.left() >= bar.left(), "{tag}{also}: the pictures leave the page");
             w.save(&format!("91-{tag}{also}-zoom"));
             w.scroll_to(CLOSE, 200.).await;
@@ -1225,6 +1225,15 @@ async fn playback_shortcuts() {
     w.wait().await;
     assert!(w.desk().audio.volume > 0. && w.desk().audio.position_ms == at);
     w.desk().player.set_volume(0.);
+    // Back and Forward have no button while the library is folded.
+    let page = w.desk().route.clone();
+    w.go(list("m_rain")).await;
+    for (key, route) in [(Key::Left, page), (Key::Right, list("m_rain"))] {
+        w.events(&[E::Modifiers(Modifiers { alt: true, ..Default::default() }), E::Key(key)]);
+        w.events(&[E::Modifiers(Modifiers::default())]);
+        w.wait().await;
+        assert_eq!(w.desk().route, route, "{key:?}");
+    }
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]

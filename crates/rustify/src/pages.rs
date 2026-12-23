@@ -7,7 +7,7 @@ use rust_glass::widgets::scroll::{scroll_offset, scroll_to};
 use std::hash::Hash;
 
 /// Lines of a table get no longer than this on a very wide window.
-const PAGE: f32 = 1560.;
+const PAGE: f32 = 2200.;
 /// Settings and other pages of text and switches.
 const TEXT: f32 = 880.;
 /// Height of a page head, which is also its cover.
@@ -825,6 +825,7 @@ impl Desk {
     pub fn over(&self, ui: &Ui, a: Rect) -> bool {
         let above = |p| {
             self.v.menu.is_some()
+                || [Self::sort_id(), Self::more_id()].iter().any(|id| ui.ctx.popup_open(*id))
                 || self.v.search_history_open
                 || self.v.floating.iter().any(|r| r.contains(p))
                 || self.dj.open && self.dj.bounds.contains(p)

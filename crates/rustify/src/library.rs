@@ -13,7 +13,7 @@ const RAIL_ITEM: f32 = 54.;
 /// Widths that covers in the column come close to, with a name below them and without.
 const COVER: f32 = 124.;
 const SMALL_COVER: f32 = 80.;
-const SHORTCUTS: [(&str, &str); 14] = [
+const SHORTCUTS: [(&str, &str); 15] = [
     ("Space", "Play or pause"),
     ("Ctrl ← →", "Previous or next"),
     ("Shift ← →", "5 seconds back or ahead"),
@@ -22,12 +22,13 @@ const SHORTCUTS: [(&str, &str); 14] = [
     ("Ctrl ↑ ↓", "Volume"),
     ("M", "Mute"),
     ("Ctrl K", "Search"),
+    ("Alt ← →", "Back or forward"),
     ("L", "Lyrics"),
     ("Q", "Queue"),
     ("F11", "Full screen"),
     ("Esc", "Close"),
     ("Ctrl + −", "Zoom"),
-    ("Ctrl 0", "Usual size"),
+    ("Ctrl 0", "Default size"),
 ];
 
 /// A filtered and sorted library, kept until something it is made of changes.
@@ -240,7 +241,7 @@ impl Desk {
         let b = sub(a, 16., 172., w, 28.);
         text(ui, sub(b, 0., 0., 72., 28.), "Library", 17., Weight::Bold, WHITE);
         let name = ui.ctx.measure("Library", 17., Weight::Bold).x;
-        if icon(ui, "fold", sub(b, name + 4., 0., 28., 28.), Icon::ChevronLeft, "Show covers only", false) {
+        if icon(ui, "fold", sub(b, name + 4., 0., 28., 28.), Icon::Sidebar, "Show covers only", false) {
             self.fold_library(true)
         }
         if icon(ui, "search", sub(b, w - 92., 0., 28., 28.), Icon::Search, "Search in Library", self.v.library_search) {
@@ -291,7 +292,9 @@ impl Desk {
         if anchor.width() < 1. && ctx.popup_open(Self::sort_id()) {
             ctx.set_popup(Self::sort_id(), false)
         }
-        rust_glass::widgets::popup::popup(ctx, Self::sort_id(), anchor, 208., |ui| {
+        // Next to the column, or it would cover what it sorts.
+        let at = (!self.v.rail).then(|| vec2(self.v.library_edge.right(), anchor.top()));
+        rust_glass::widgets::popup::popup_at(ctx, Self::sort_id(), anchor, at, 208., |ui| {
             let title = |ui: &mut Ui, s: &str| {
                 let a = row(ui, 28.);
                 text(ui, sub(a, 12., 2., a.width() - 24., 26.), s, 12.5, Weight::Semibold, MUTED)
@@ -1073,7 +1076,7 @@ impl Desk {
             let a = row(ui, 26.);
             for (n, (key, what)) in pair.iter().enumerate() {
                 let x = n as f32 * half;
-                text(ui, sub(a, x + 2., 0., 96., 26.), key, 14., Weight::Medium, WHITE);
+                text(ui, sub(a, x, 0., 98., 26.), key, 14., Weight::Medium, WHITE);
                 text(ui, sub(a, x + 102., 0., half - 110., 26.), what, 14., Weight::Regular, MUTED);
             }
         }
@@ -1084,7 +1087,7 @@ impl Desk {
         );
         para(ui, &about);
         let u = row(ui, 42.);
-        text(ui, sub(u, 2., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
+        text(ui, sub(u, 0., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
         if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), "Copy debug info", Some(Icon::Copy), false) {
             self.v.copy_debug_info = true
         }
@@ -1092,7 +1095,7 @@ impl Desk {
         let u = row(ui, 42.);
         text(
             ui,
-            sub(u, 2., 0., u.width() - 180., 42.),
+            sub(u, 0., 0., u.width() - 180., 42.),
             &self.updater.summary(),
             14.,
             Weight::Medium,
@@ -1137,7 +1140,7 @@ impl Desk {
         let top = a.top() + hint.size.y + 56.;
         for (n, name, (cols, lines, tall), covers) in [(-3, "Dense", (3, 3, 4.), 6), (0, "Default", (2, 2, 7.), 4), (3, "Spacious", (2, 2, 13.), 3)] {
             let b = rect(x(n) - 42. * k, top + 66. * (1. - k), 84. * k, 66. * k).snap(ui.ctx.pixels_per_point);
-            let (r, h, t) = choice(ui, name, sub(b, 0., 0., b.width(), b.height() + 26.), name, n == now);
+            let (r, h, t) = choice(ui, name, sub(b, 0., 0., b.width(), b.height() + 26.), &format!("{name} zoom"), n == now);
             let c = color(h, t);
             let mut p = ui.painter();
             p.fill(b, 9., Color::black(0.2));
@@ -1189,7 +1192,8 @@ impl Desk {
         }
     }
     fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
-        let size = (ui.available_width() * 0.47).min(266.);
+        // Three choices next to each other need the lower limit. The label wraps then.
+        let size = (ui.available_width() * 0.47).clamp(190., 266.);
         self.setting_with(ui, label, size)
     }
     /// A line with a control of width `size` at its end. A label without enough room wraps.

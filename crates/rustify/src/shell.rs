@@ -98,11 +98,19 @@ impl Desk {
         if ctx.input.take_key(Key::F11) {
             self.full_screen()
         }
-        if ctx.input.take_back() {
+        // Where words are the step, a text field keeps these.
+        let editing = self.v.editing;
+        let alt = |ctx: &mut Context, k: Key| {
+            let keys = &mut ctx.input.keys;
+            let count = keys.len();
+            keys.retain(|(key, m)| editing || !(*key == k && m.alt && !m.command && !m.shift));
+            keys.len() != count
+        };
+        if ctx.input.take_back() || alt(ctx, Key::Left) {
             self.history_back();
             return;
         }
-        if ctx.input.take_forward() {
+        if ctx.input.take_forward() || alt(ctx, Key::Right) {
             self.history_forward();
             return;
         }
@@ -737,7 +745,9 @@ impl Desk {
         self.cover(ui, a, &art, true, Icon::User);
         let on = self.route == Route::Settings;
         ui.painter().stroke(a.expand(2.), Corner::Capsule, 1.5, Color::white(h * 0.8).lerp(ACCENT, on as u8 as f32));
-        if r.hovered {
+        if r.hovered && self.v.rail {
+            beside(ui, r.id, a, "Profile and settings")
+        } else if r.hovered {
             tooltip(ui.ctx, r.id, a, "Profile and settings")
         }
         if r.clicked() {
