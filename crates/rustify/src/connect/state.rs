@@ -107,6 +107,45 @@ pub(super) fn controllable(s: &PlayerState) -> bool {
     })
 }
 
+/// The quality fields reported to Spotify Connect, taken from the stream
+/// Rustify is actually playing rather than fixed constants.
+fn playback_quality(
+    quality: rustify_core::spclient::AudioQuality,
+    format: Option<u32>,
+    sample_rate: u32,
+) -> PlaybackQuality {
+    use rustify_core::spclient::AudioQuality;
+    // BitrateLevel: unknown 0, low 1, normal 2, high 3, very_high 4,
+    // hifi 5, hifi24 6. HiFiStatus: none 0, off 1, on 2.
+    let (bitrate_level, hifi_status, bit_depth) = match format {
+        Some(22) => (6, 2, 24),
+        Some(16) => (5, 2, 16),
+        Some(2) => (4, 1, 0),
+        Some(1) => (3, 1, 0),
+        Some(0) => (2, 1, 0),
+        _ => (0, 1, 0),
+    };
+    let target = match quality {
+        AudioQuality::Auto => bitrate_level,
+        AudioQuality::Lossless => 5,
+        AudioQuality::High => 4,
+        AudioQuality::Normal => 3,
+        AudioQuality::Low => 2,
+    };
+    let local = format == Some(100);
+    PlaybackQuality {
+        bitrate_level,
+        // best_matching for streams, local_file for a local track.
+        strategy: if local { 5 } else { 1 },
+        target_bitrate_level: target,
+        target_bitrate_available: target != 0 && bitrate_level >= target,
+        hifi_status,
+        playing_sample_rate_hz: sample_rate as i32,
+        playing_bit_depth: bit_depth,
+        ..Default::default()
+    }
+}
+
 pub(super) struct Publisher {
     pub request: PutStateRequest,
     previous: Arc<PlayerState>,
@@ -284,18 +323,11 @@ impl Publisher {
                 referrer_identifier: "app_integration".into(),
                 ..Default::default()
             });
-            p.playback_quality = MessageField::some(PlaybackQuality {
-                bitrate_level: 3,
-                strategy: 4,
-                target_bitrate_level: 3,
-                target_bitrate_available: true,
-                hifi_status: 1,
-                highest_available_quality: 6,
-                file_origin: 1,
-                playing_sample_rate_hz: 44100,
-                hardware_sample_rate_hz: 48000,
-                ..Default::default()
-            });
+            p.playback_quality = MessageField::some(playback_quality(
+                rustify_core::spclient::audio_quality(),
+                s.stream_format,
+                s.sample_rate,
+            ));
             p.index = MessageField::some(ContextIndex {
                 track: s.context_index as u32,
                 ..Default::default()
@@ -476,5 +508,51 @@ mod tests {
         assert!(!state.request.is_active);
         assert!(!state.request.device.player_state.track.is_some());
         assert!(state.request.device.transfer_data.is_empty());
+    }
+
+    #[test]
+    fn reports_the_format_that_is_playing() {
+        use rustify_core::spclient::AudioQuality;
+        let flac24 = playback_quality(AudioQuality::Lossless, Some(22), 96_000);
+        assert_eq!(flac24.bitrate_level, 6);
+        assert_eq!(flac24.hifi_status, 2);
+        assert_eq!(flac24.playing_sample_rate_hz, 96_000);
+        assert_eq!(flac24.playing_bit_depth, 24);
+        assert_eq!((flac24.target_bitrate_level, flac24.target_bitrate_available), (5, true));
+
+        let vorbis = playback_quality(AudioQuality::High, Some(2), 44_100);
+        assert_eq!((vorbis.bitrate_level, vorbis.hifi_status, vorbis.playing_bit_depth), (4, 1, 0));
+        assert_eq!(vorbis.playing_sample_rate_hz, 44_100);
+        assert!(vorbis.target_bitrate_available);
+
+        // Lossless fell back to 160 kbps: report what plays, not the setting.
+        let fallback = playback_quality(AudioQuality::Lossless, Some(1), 44_100);
+        assert_eq!(fallback.bitrate_level, 3);
+        assert!(!fallback.target_bitrate_available);
+
+        let local = playback_quality(AudioQuality::Auto, Some(100), 48_000);
+        assert_eq!((local.bitrate_level, local.strategy), (0, 5));
+
+        let unknown = playback_quality(AudioQuality::Auto, None, 0);
+        assert_eq!((unknown.bitrate_level, unknown.playing_sample_rate_hz), (0, 0));
+    }
+
+    #[test]
+    fn connect_publishes_the_playing_format() {
+        let s = PlayerState {
+            now_playing: Some(Track {
+                uri: "spotify:track:3zOYmiNOuyDL0ClxJcEJ0T".into(),
+                ..Default::default()
+            }),
+            playing: true,
+            stream_format: Some(22),
+            sample_rate: 96_000,
+            ..Default::default()
+        };
+        let mut state = Publisher::new("desk", Arc::new(PlayerState::default()));
+        assert!(state.update(Arc::new(s)));
+        let q = state.request.device.player_state.playback_quality.as_ref().unwrap();
+        assert_eq!((q.bitrate_level, q.hifi_status, q.playing_bit_depth), (6, 2, 24));
+        assert_eq!(q.playing_sample_rate_hz, 96_000);
     }
 }
