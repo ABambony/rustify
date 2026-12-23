@@ -626,7 +626,13 @@ impl EqRuntime {
     pub(crate) fn frame(&mut self, frame: &mut [f32], volume: f32) {
         let mut peak = 0f32;
         for (c, x) in frame.iter_mut().enumerate() {
-            *x = self.process(c, *x) * volume;
+            *x = self.process(c, *x);
+        }
+        if self.capture {
+            self.shared.tap.push(frame);
+        }
+        for x in frame.iter_mut() {
+            *x *= volume;
             peak = peak.max(x.abs());
         }
         if self.enabled
@@ -649,9 +655,6 @@ impl EqRuntime {
                     *s = (*s * self.limit).clamp(-1., 1.);
                 }
             }
-        }
-        if self.capture {
-            self.shared.tap.push(frame);
         }
     }
 }

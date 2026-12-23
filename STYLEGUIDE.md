@@ -34,6 +34,7 @@ Margins and gaps are 12, panel corners 26. The player lies on content, so a scro
 - `WHITE` for titles and values, `MUTED` for everything secondary, `ACCENT` (violet) for what is playing or selected, `PINK` only for likes. `FAINT` is for labels on dark glass and never sits on the backdrop.
 - The accent means state. Do not use it for decoration or for a button that is merely important; the one main action of a view is the light `play` or `pill(.., true)`.
 - The backdrop is the blurred cover, so it can be any color. `Look::light` (54) caps how bright it may get, which keeps `MUTED` at 4.5:1 or better even on a tile over a white cover. Text that is new on the backdrop has to pass on `27-light-cover.png`.
+- In the equalizer white is what you set and violet is what plays. Nothing else there has a color.
 - The DJ keeps its blue, but its button stays pale until the DJ is open, speaks or is pointed at.
 
 ## Type
@@ -62,6 +63,8 @@ Use what `ui_kit.rs` has before drawing something new: `icon`, `play`, `pill`, `
 
 - `hit` takes a label: it is the name for screen readers and for the lab walks. A control without a name fails `every_page`.
 - `icon` shows its label as a tooltip. In the rail use `beside`, which puts it to the right and off the neighbor.
+- The spectrum is the mark of the app: five capsules for each band, the third on its frequency. It shows real samples or rests as dots, and never moves on its own.
+- A plot lies straight on its panel, without a fill, a border or a glow.
 - Click targets are at least 30 high, in the player 34 to 36.
 
 ## States

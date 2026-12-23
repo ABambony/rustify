@@ -816,3 +816,201 @@ async fn every_monitor() {
         w.save(&format!("78-{tag}-playlist"));
     }
 }
+/// Plays noise and a few tones under the cover of an album: the songs of the fixture are silent,
+/// and nothing but sound moves the bars.
+async fn play_sound(w: &mut Walk, album: &str) {
+    let uri = "spotify:local:sound";
+    let path = local_files::registry_path().with_file_name("sound.wav");
+    let (rate, len) = (44_100u32, 44_100 * 300u32);
+    let mut wav = Vec::with_capacity(len as usize * 2 + 44);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend((len * 2 + 36).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend([rate, rate * 2].map(u32::to_le_bytes).concat());
+    wav.extend_from_slice(b"\x02\0\x10\0data");
+    wav.extend((len * 2).to_le_bytes());
+    let (mut seed, mut low) = (1u32, 0f32);
+    for n in 0..len {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = seed as f32 / u32::MAX as f32 - 0.5;
+        low = low * 0.985 + noise * 0.05;
+        let t = n as f64 / rate as f64;
+        let tones: f64 = [(55., 0.2), (110., 0.12), (330., 0.05), (880., 0.03), (2_640., 0.012)].map(|(hz, k)| k * (t * hz * std::f64::consts::TAU).sin()).iter().sum();
+        wav.extend((((low + noise * 0.03 + tones as f32) * 24_000.) as i16).to_le_bytes());
+    }
+    std::fs::write(&path, wav).expect("a profile to write to");
+    let r = Route::item(&format!("spotify:album:{album}"));
+    w.desk().ensure(&r);
+    w.wait().await;
+    let page = w.desk().pages[&r].clone();
+    let mut track = page.playback().expect("a playable page").2[1].clone();
+    (track.uri, track.duration_ms) = (uri.into(), len as u64 * 1000 / rate as u64);
+    let file = local_files::LocalFile { uri: uri.into(), path, title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms };
+    local_files::save_registry(&[file]).expect("a profile to write to");
+    w.desk().start("Sound", uri, &[track], 0);
+    w.wait().await;
+    assert!(w.desk().audio.is_playing(), "{:?}", w.desk().audio.error);
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn equalizer() {
+    let band = |w: &Walk, hz: u32| w.node(&format!("{hz} Hz equalizer")).expect("a band").rect;
+    let mut w = Walk::new(NORMAL).await;
+    play_sound(&mut w, "water").await;
+    w.go(Route::Settings).await;
+    w.at(vec2(780., 300.));
+    w.events(&[E::Scroll(vec2(0., -370.))]);
+    w.wait().await;
+    let rest = vec2(330., 40.);
+    w.at(rest);
+    w.wait().await;
+    w.save("90-equalizer-off");
+    assert!(w.desk().v.eq.levels.iter().any(|v| *v > 0.3), "the bars move at volume 0");
+    w.click("Equalizer");
+    w.click("Flat");
+    w.wait().await;
+    w.click("Bass Booster");
+    w.at(rest);
+    w.wait().await;
+    assert!(w.desk().extra.eq_enabled && w.desk().extra.eq_gains[0] > 0.);
+    w.save("91-equalizer-basic");
+    // One band by hand: drag, arrows, double click, undo.
+    let a = band(&w, 1000);
+    w.at(a.center());
+    w.wait().await;
+    w.save("92-equalizer-hover");
+    w.events(&[E::PointerDown]);
+    w.at(vec2(a.center().x, a.top() + 30.));
+    w.wait().await;
+    w.save("93-equalizer-drag");
+    w.events(&[E::PointerUp]);
+    let gain = w.desk().extra.eq_gains[3];
+    assert!(gain > 3., "{gain}");
+    let id = w.node("1000 Hz equalizer").expect("a band").id;
+    w.host.ctx.set_focus(Some(id));
+    w.tap(Key::Down);
+    assert_eq!(w.desk().extra.eq_gains[3], gain - 0.5);
+    w.wait().await;
+    w.press(a.center() + vec2(0., 30.));
+    w.press(a.center() + vec2(0., 30.));
+    w.frames(2);
+    assert_eq!(w.desk().extra.eq_gains[3], 0., "a double click resets");
+    w.click("Undo");
+    w.frames(2);
+    assert_ne!(w.desk().extra.eq_gains[3], 0.);
+    // Pro, with the preamp by hand and a name.
+    w.click("Pro");
+    w.wait().await;
+    for (hz, dy) in [(30, -50.), (95, 24.), (250, -14.), (630, 40.), (4800, -36.), (8000, 60.)] {
+        let p = band(&w, hz).center() + vec2(0., dy);
+        w.press(p);
+        w.frames(2);
+    }
+    w.click("Auto preamp");
+    w.at(rest);
+    w.wait().await;
+    w.save("94-equalizer-pro");
+    w.click("Equalizer");
+    w.wait().await;
+    w.save("94-equalizer-pro-off");
+    w.click("Equalizer");
+    w.click("Save as preset");
+    w.wait().await;
+    w.click("Preset name");
+    w.text("Kitchen");
+    w.wait().await;
+    w.save("95-equalizer-naming");
+    w.tap(Key::Enter);
+    w.wait().await;
+    assert_eq!(w.desk().extra.eq_name.as_deref(), Some("Kitchen"));
+    // The response, by pointer and by key.
+    w.click("Response");
+    w.wait().await;
+    let line = w.node("Frequency response").expect("the response").clone();
+    w.at(line.rect.center() + vec2(-40., 0.));
+    w.wait().await;
+    w.save("96-equalizer-response");
+    w.click("Equalizer");
+    w.wait().await;
+    w.save("96-equalizer-response-off");
+    w.click("Equalizer");
+    w.at(rest);
+    w.click("Response");
+    w.click("Response");
+    w.frames(2);
+    w.tap(Key::Tab);
+    let mut presses = 0;
+    while !w.host.ctx.shows_focus(line.id) {
+        w.tap(Key::Tab);
+        w.frames(1);
+        presses += 1;
+        assert!(presses < 80, "Tab never gets to the response");
+    }
+    w.wait().await;
+    let before = w.node("Frequency response").and_then(|n| n.value.clone());
+    w.tap(Key::Left);
+    w.frames(2);
+    assert_ne!(w.node("Frequency response").and_then(|n| n.value.clone()), before);
+    w.save("97-equalizer-response-by-key");
+    // Paused, the bars rest.
+    w.click("Response");
+    w.desk().player.send(PlayerCommand::SetPaused(true));
+    w.at(rest);
+    w.wait().await;
+    w.save("98-equalizer-paused");
+    // The hardest backdrop there is.
+    play_sound(&mut w, "harbor").await;
+    w.save("99-equalizer-light-cover");
+}
+/// The smallest window, and the narrowest card with everything it can hold.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn equalizer_in_small_windows() {
+    let mut w = Walk::new(SMALL).await;
+    play_sound(&mut w, "harbor").await;
+    let extra = &mut w.desk().extra;
+    (extra.eq_enabled, extra.eq_preamp, extra.eq_gains) = (true, Some(-3.5), [4.5, -2.5, 0., 1.5, -6., 6.]);
+    (extra.eq_preset, extra.eq_effect) = (EQ_CUSTOM, 2);
+    w.go(Route::Settings).await;
+    w.at(vec2(400., 200.));
+    w.events(&[E::Scroll(vec2(0., -390.))]);
+    w.at(Vec2::ZERO);
+    w.wait().await;
+    w.save("9a-equalizer-small");
+    for (width, tag) in [(856, "narrow"), (760, "narrowest")] {
+        let mut w = Walk::new((width, 900)).await;
+        play_sound(&mut w, "harbor").await;
+        let extra = &mut w.desk().extra;
+        (extra.eq_enabled, extra.eq_pro, extra.eq_preamp, extra.eq_gains) = (true, true, Some(-3.5), [4.5, -2.5, 0., 1.5, -5.5, 6.]);
+        (extra.eq_detail, extra.eq_preset, extra.eq_effect) = ([-1.5, 3.5, -4.5, 2.5, -3.5, 5.5], EQ_CUSTOM, 2);
+        w.desk().v.pane = Pane::Queue;
+        w.go(Route::Settings).await;
+        w.at(vec2(300., 300.));
+        w.events(&[E::Scroll(vec2(0., -390.))]);
+        w.at(Vec2::ZERO);
+        w.wait().await;
+        w.click("Save as preset");
+        w.frames(2);
+        w.click("Preset name");
+        w.text("A name of 24 letters, ok");
+        w.tap(Key::Enter);
+        w.wait().await;
+        w.save(&format!("9b-equalizer-{tag}"));
+        w.click("Response");
+        w.at(vec2(300., 300.));
+        w.wait().await;
+        w.save(&format!("9c-equalizer-{tag}-response"));
+        w.click("Response");
+        // Another device plays: there are no samples to show, so there is a way to get them.
+        w.desk().player.send(PlayerCommand::SetPaused(true));
+        w.wait().await;
+        w.desk().extra.no_connect = false;
+        let device = crate::connect::DeviceView { id: "tv".into(), name: "Living room".into(), is_active: true, ..Default::default() };
+        let cluster = crate::connect::ClusterView { active_device_id: "tv".into(), devices: vec![device], ..Default::default() };
+        w.desk().v.connect = crate::connect::ConnectState { enabled: true, connected: true, cluster: Some(cluster), ..Default::default() };
+        w.wait().await;
+        w.save(&format!("9d-equalizer-{tag}-remote"));
+        w.click("Play on Rustify to see the spectrum");
+        assert!(w.desk().v.pane == Pane::Connect);
+    }
+}
