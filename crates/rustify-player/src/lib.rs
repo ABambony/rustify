@@ -1003,9 +1003,15 @@ impl Engine {
                     let Ok(permit) = permits.acquire_owned().await else {
                         return;
                     };
-                    let resolved = resolve_track_uri(&sp, &job.uri).await;
-                    if job.cache.open(&resolved).is_none() {
-                        let _ = sp.fetch_decrypted_ogg_cached(&resolved, Some(&job.cache)).await;
+                    let resolved = if job.cache.open(&job.uri).is_some() {
+                        None
+                    } else {
+                        Some(resolve_track_uri(&sp, &job.uri).await)
+                    };
+                    if let Some(resolved) = resolved {
+                        if job.cache.open(&resolved).is_none() {
+                            let _ = sp.fetch_decrypted_ogg_cached(&resolved, Some(&job.cache)).await;
+                        }
                     }
                     drop(permit);
                     if let Ok(mut guard) = job.prefetching.lock() {
@@ -1411,21 +1417,27 @@ impl Engine {
                 }
                 return;
             }
-            let play_uri = self.rt.block_on(resolve_track_uri(&self.sp, &track.uri));
-            let fetched = if let Some((format, file)) = self.cache.open(&play_uri) {
+            let fetched = if let Some((format, file)) = self.cache.open(&track.uri) {
+                // Pinned downloads and cached audio are playable without a
+                // network relink lookup or token refresh.
                 Ok((format, StreamDecoder::cached(file)))
             } else {
-                self.rt
-                    .block_on(self.sp.fetch_decrypted_ogg_cached(&play_uri, Some(&self.cache)))
-                    .map(|(format, data)| {
-                        // On a cache miss the download has just been written to disk.
-                        // Release its buffer before starting a long playback session.
-                        let decoder = match self.cache.open(&play_uri) {
-                            Some((f, file)) if f == format => StreamDecoder::cached(file),
-                            _ => StreamDecoder::audio(data),
-                        };
-                        (format, decoder)
-                    })
+                let play_uri = self.rt.block_on(resolve_track_uri(&self.sp, &track.uri));
+                if let Some((format, file)) = self.cache.open(&play_uri) {
+                    Ok((format, StreamDecoder::cached(file)))
+                } else {
+                    self.rt
+                        .block_on(self.sp.fetch_decrypted_ogg_cached(&play_uri, Some(&self.cache)))
+                        .map(|(format, data)| {
+                            // On a cache miss the download has just been written to disk.
+                            // Release its buffer before starting a long playback session.
+                            let decoder = match self.cache.open(&play_uri) {
+                                Some((f, file)) if f == format => StreamDecoder::cached(file),
+                                _ => StreamDecoder::audio(data),
+                            };
+                            (format, decoder)
+                        })
+                }
             };
             if self.drain_during_load() {
                 if self.take_loaded_pending(&mut track, &mut auto) {

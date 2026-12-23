@@ -23,6 +23,7 @@ mod changes;
 mod library;
 mod menus;
 mod native;
+mod offline;
 mod pages;
 mod playback;
 mod session;
@@ -42,7 +43,9 @@ use rust_glass::{context::HostCommand, input::Key, prelude::*};
 use rustify_core::{
     actions, canvas,
     catalog::*,
-    discord, local_files, login, lyrics,
+    discord,
+    downloads::{canonical_uri, OfflineManifest, OfflinePlaylist},
+    local_files, login, lyrics,
     podcast::{self, ShowPage},
     user_data::{self, Preferences},
     ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
@@ -55,7 +58,7 @@ use std::{
     time::{Duration, Instant},
 };
 use ui_kit::*;
-use worker::{Event, Jobs};
+use worker::{DownloadOutcome, Event, Jobs};
 
 enum Auth {
     Checking,
@@ -680,6 +683,8 @@ struct Desk {
     local: Arc<PlayerState>,
     prefs: Preferences,
     extra: Extras,
+    downloads: OfflineManifest,
+    download: Option<offline::ActiveDownload>,
     presence: Option<discord::DiscordPresence>,
     route: Route,
     pages: Pages,

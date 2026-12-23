@@ -233,6 +233,11 @@ impl Desk {
             AudioCache::default_dir().dir(),
             prefs.audio_cache_limit_mb.clamp(64, 16384) * 1024 * 1024,
         );
+        let mut downloads = OfflineManifest::load_default();
+        if downloads.prune_missing(&cache) {
+            let _ = downloads.save_default();
+        }
+        downloads.cleanup_orphans(&cache);
         let player = Player::spawn_with(s.clone(), cache);
         let audio = player.snapshot();
         player.set_volume(prefs.volume);
@@ -276,6 +281,8 @@ impl Desk {
             local: audio,
             prefs,
             extra,
+            downloads,
+            download: None,
             presence: None,
             route: Route::home(),
             pages: Pages::new(),
@@ -1913,6 +1920,12 @@ impl Desk {
                     if self.v.remote_tracks.len() > 400 {
                         self.v.remote_tracks.clear();
                     }
+                }
+                Event::DownloadProgress(uri, title, done, total) => {
+                    self.download_progress(ctx, &uri, &title, done, total);
+                }
+                Event::DownloadDone(uri, outcome) => {
+                    self.download_done(ctx, &uri, outcome);
                 }
             }
         }

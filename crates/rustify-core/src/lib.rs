@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod client;
 pub mod discord;
 pub mod dj;
+pub mod downloads;
 pub mod error;
 pub mod local_files;
 pub mod login;

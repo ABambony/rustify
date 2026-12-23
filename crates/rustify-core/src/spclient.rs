@@ -1039,4 +1039,25 @@ mod tests {
         assert_eq!(AudioQuality::from_index(2), AudioQuality::High);
         assert_eq!(AudioQuality::High.cache_tag(), "high");
     }
+
+    #[tokio::test]
+    async fn pinned_download_is_read_without_network_or_auth() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustify-spclient-pin-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::new(&dir, 1024);
+        let uri = "spotify:track:pinned-offline";
+        let data = vec![6u8; 256];
+        cache.put_pinned(uri, 2, &data).unwrap();
+        let sp = SpClient::new(ApiClient::new(""));
+        let (format, out) = sp
+            .fetch_decrypted_ogg_cached(uri, Some(&cache))
+            .await
+            .expect("pinned audio");
+        assert_eq!(format, 2);
+        assert_eq!(&*out, &data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

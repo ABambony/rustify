@@ -191,6 +191,9 @@ enum Do {
     Credits(Box<Track>),
     Cover(String),
     CoverReset(String),
+    Download(String),
+    DownloadCancel(String),
+    DownloadRemove(String),
 }
 use Menu::*;
 
@@ -581,6 +584,29 @@ impl Desk {
                             Icon::Trash,
                             tr("Remove custom cover"),
                             Do::CoverReset(u.clone()),
+                        ));
+                    }
+                    if self
+                        .download
+                        .as_ref()
+                        .is_some_and(|d| canonical_uri(&d.uri) == canonical_uri(&u))
+                    {
+                        list.push(Entry::new(
+                            Icon::Close,
+                            tr("Cancel download"),
+                            Do::DownloadCancel(u.clone()),
+                        ));
+                    } else if self.is_downloaded(&u) {
+                        list.push(Entry::new(
+                            Icon::Trash,
+                            tr("Remove download"),
+                            Do::DownloadRemove(u.clone()),
+                        ));
+                    } else {
+                        list.push(Entry::new(
+                            Icon::Download,
+                            tr("Download for offline listening"),
+                            Do::Download(u.clone()),
                         ));
                     }
                 }
@@ -1328,6 +1354,9 @@ impl Desk {
                 Do::Credits(track) => self.open_credits(ctx, *track),
                 Do::Cover(u) => self.choose_playlist_cover(ctx, &u),
                 Do::CoverReset(u) => self.set_playlist_cover(ctx, &u, None),
+                Do::Download(u) => self.start_download(ctx, &u),
+                Do::DownloadCancel(u) => self.cancel_download(ctx, &u),
+                Do::DownloadRemove(u) => self.remove_download(ctx, &u),
             }
         } else if close {
             self.v.submenu = None;

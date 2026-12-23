@@ -43,13 +43,22 @@ impl AudioCache {
         self.max_bytes
     }
 
-    fn key(uri: &str) -> String {
+    fn sanitize(uri: &str) -> String {
         let raw = uri.strip_prefix("spotify:track:").unwrap_or(uri);
         let clean: String = raw
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
             .collect();
-        format!("{clean}.{}", crate::spclient::audio_quality().cache_tag())
+        clean
+    }
+
+    fn key(uri: &str) -> String {
+        format!("{}.{}", Self::sanitize(uri), crate::spclient::audio_quality().cache_tag())
+    }
+
+    /// Stable key for pinned audio, independent of the streaming quality setting.
+    pub fn pin_key(uri: &str) -> String {
+        Self::sanitize(uri)
     }
 
     fn data_path(&self, uri: &str) -> PathBuf {
@@ -60,17 +69,37 @@ impl AudioCache {
         self.dir.join(format!("{}.fmt", Self::key(uri)))
     }
 
-    /// Keep a handle to the same file even if the cache is pruned during playback.
-    pub fn open(&self, uri: &str) -> Option<(u32, fs::File)> {
-        let file = fs::File::open(self.data_path(uri)).ok()?;
+    pub fn pinned_dir(&self) -> PathBuf {
+        self.dir.join("pinned")
+    }
+
+    fn pinned_data_path(&self, uri: &str) -> PathBuf {
+        self.pinned_dir()
+            .join(format!("{}.ogg", Self::pin_key(uri)))
+    }
+
+    fn pinned_format_path(&self, uri: &str) -> PathBuf {
+        self.pinned_dir()
+            .join(format!("{}.fmt", Self::pin_key(uri)))
+    }
+
+    fn read_entry(data_path: &Path, format_path: &Path) -> Option<(u32, fs::File)> {
+        let file = fs::File::open(data_path).ok()?;
         if file.metadata().ok()?.len() < 64 {
             return None;
         }
-        let format = fs::read_to_string(self.format_path(uri))
+        let format = fs::read_to_string(format_path)
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(1);
         Some((format, file))
+    }
+
+    /// Keep a handle to the same file even if the cache is pruned during playback.
+    /// Pinned downloads take priority and live outside the streaming cache limit.
+    pub fn open(&self, uri: &str) -> Option<(u32, fs::File)> {
+        Self::read_entry(&self.pinned_data_path(uri), &self.pinned_format_path(uri))
+            .or_else(|| Self::read_entry(&self.data_path(uri), &self.format_path(uri)))
     }
 
     pub fn get(&self, uri: &str) -> Option<(u32, Vec<u8>)> {
@@ -103,6 +132,75 @@ impl AudioCache {
     pub fn remove(&self, uri: &str) {
         let _ = fs::remove_file(self.data_path(uri));
         let _ = fs::remove_file(self.format_path(uri));
+    }
+
+    pub fn is_pinned(&self, uri: &str) -> bool {
+        fs::metadata(self.pinned_data_path(uri))
+            .is_ok_and(|m| m.is_file() && m.len() >= 64)
+    }
+
+    /// Writes decrypted audio into the pinned store. Pinned files are never
+    /// pruned by the cache limit or cache clearing.
+    pub fn put_pinned(&self, uri: &str, format: u32, data: &[u8]) -> Result<(), SpotifyError> {
+        if data.len() < 64 {
+            return Err(SpotifyError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "audio download is too small",
+            )));
+        }
+        let dir = self.pinned_dir();
+        fs::create_dir_all(&dir)?;
+        let data_path = self.pinned_data_path(uri);
+        let fmt_path = self.pinned_format_path(uri);
+        let tmp = data_path.with_extension("ogg.tmp");
+        let fmt_tmp = fmt_path.with_extension("fmt.tmp");
+        let write = || -> Result<(), SpotifyError> {
+            fs::write(&tmp, data)?;
+            fs::rename(&tmp, &data_path)?;
+            fs::write(&fmt_tmp, format.to_string())?;
+            fs::rename(&fmt_tmp, &fmt_path)?;
+            Ok(())
+        };
+        if let Err(e) = write() {
+            let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_file(&fmt_tmp);
+            // Do not leave a half-written pin behind.
+            let _ = fs::remove_file(&data_path);
+            let _ = fs::remove_file(&fmt_path);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub fn remove_pin(&self, uri: &str) {
+        let _ = fs::remove_file(self.pinned_data_path(uri));
+        let _ = fs::remove_file(self.pinned_format_path(uri));
+    }
+
+    /// Removes pinned entries whose stable key is not in `keep`.
+    pub fn remove_pins_not_in(&self, keep: &std::collections::HashSet<String>) -> usize {
+        let dir = self.pinned_dir();
+        let Ok(read) = fs::read_dir(&dir) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in read.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("ogg") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if keep.contains(stem) {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+                let _ = fs::remove_file(path.with_extension("fmt"));
+            }
+        }
+        removed
     }
 
     fn prune(&self) {
@@ -167,6 +265,56 @@ mod tests {
         std::io::Read::read_to_end(&mut reader, &mut read).unwrap();
         assert_eq!(read, data);
         drop(reader);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pinned_audio_survives_prune_and_unpin() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustify-cache-pin-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = AudioCache::new(&dir, 256);
+        let uri = "spotify:track:pinned";
+        let data = vec![9u8; 700];
+        cache.put_pinned(uri, 2, &data).unwrap();
+        assert!(cache.is_pinned(uri));
+        assert_eq!(cache.get(uri).map(|(f, d)| (f, d.len())), Some((2, 700)));
+        // Fill and prune the ordinary cache well past its byte limit.
+        for i in 0..8 {
+            let other = format!("spotify:track:fill{i}");
+            cache.put(&other, 1, &vec![3u8; 600]).unwrap();
+            let _ = cache.open(&other);
+        }
+        assert!(cache.is_pinned(uri));
+        assert_eq!(cache.get(uri).map(|(f, d)| (f, d.len())), Some((2, 700)));
+        // Removing the regular cache name must not touch the pinned copy.
+        cache.remove(uri);
+        assert!(cache.open(uri).is_some());
+        cache.remove_pin(uri);
+        assert!(!cache.is_pinned(uri));
+        assert!(cache.open(uri).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pin_cleanup_keeps_referenced_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustify-cache-pin-clean-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = AudioCache::new(&dir, 1024);
+        let data = vec![5u8; 128];
+        cache.put_pinned("spotify:track:keep", 1, &data).unwrap();
+        cache.put_pinned("spotify:track:drop", 1, &data).unwrap();
+        let mut keep = std::collections::HashSet::new();
+        keep.insert(AudioCache::pin_key("spotify:track:keep"));
+        assert_eq!(cache.remove_pins_not_in(&keep), 1);
+        assert!(cache.is_pinned("spotify:track:keep"));
+        assert!(!cache.is_pinned("spotify:track:drop"));
+        assert!(cache.put_pinned("spotify:track:short", 1, &[0u8; 8]).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }
