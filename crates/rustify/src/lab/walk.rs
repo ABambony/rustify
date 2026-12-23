@@ -3,6 +3,7 @@
 //! Widgets are found by their accessible name, so the scripts survive changes of layout, and
 //! a control that loses its name fails them.
 use super::*;
+use rustify_player::{EqBlend, FilterBlend, VolumeBlend};
 use fixture::{BAD_EMPTY, BAD_ENDLESS, BAD_FIELDS, BAD_HUGE, BAD_OFFLINE};
 use rust_glass::{accessibility::Node, headless::Headless, input::{Event as E, Modifiers}};
 
@@ -118,6 +119,11 @@ impl Walk {
     /// Center of the topmost widget with this accessible name. The player is drawn after the page.
     fn find(&self, label: &str) -> Option<Vec2> {
         self.node(label).map(|n| n.rect.center())
+    }
+    /// Center of the uppermost widget with this name.
+    fn top(&self, label: &str) -> Vec2 {
+        let all = self.host.ctx.access_nodes().iter().filter(|n| n.label == label);
+        all.map(|n| n.rect.center()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap_or_else(|| panic!("no widget named {label:?}"))
     }
     fn at(&mut self, p: Vec2) {
         self.events(&[E::PointerMoved(p)]);
@@ -296,6 +302,216 @@ async fn every_size() {
         w.tap(Key::Escape);
         w.wait().await;
         assert!(!w.desk().v.expanded && !w.desk().v.fullscreen);
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn songs_are_mixed() {
+    for (skin, size, tag) in [(Skin::Spotify, NORMAL, "sp"), (Skin::Glass, NORMAL, "glass"), (Skin::Spotify, SMALL, "sp-small"), (Skin::Glass, SMALL, "glass-small")] {
+        let mut w = Walk::playing(size).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        w.go(list("m_road")).await;
+        w.click("Mix");
+        w.wait().await;
+        w.save(&format!("mix-40-{tag}-list"));
+        if size == SMALL {
+            w.at(vec2(size.0 as f32 * 0.6, 200.));
+            w.events(&[E::Scroll(vec2(0., -240.))]);
+            w.wait().await;
+        }
+        let first = w.top("Transition: Auto");
+        w.press(first);
+        w.wait().await;
+        w.save(&format!("mix-41-{tag}-editor"));
+        let chosen = |w: &mut Walk| w.desk().extra.mixes.values().next().unwrap().pairs.values().next().copied();
+        assert_eq!(chosen(&mut w), None);
+        // The same word names an equalizer further down.
+        let rise = w.top("Rise");
+        w.press(rise);
+        w.wait().await;
+        let t = chosen(&mut w).unwrap();
+        assert_eq!((t.volume, t.eq, t.filter, t.shift), (VolumeBlend::Overlap, EqBlend::Rise, FilterBlend::HighPass, [0, 0]));
+        w.save(&format!("mix-43-{tag}-rise"));
+        // The first song leaves four beats earlier, moved by keys instead of the hand.
+        let lane = w.host.ctx.access_nodes().iter().find(|n| n.role == rust_glass::accessibility::Role::Slider && (60. ..90.).contains(&n.rect.height())).expect("a waveform").rect.center();
+        w.press(lane);
+        for _ in 0..4 {
+            w.tap(Key::Right)
+        }
+        w.wait().await;
+        assert_eq!(chosen(&mut w).unwrap().shift, [-4, 0]);
+        w.save(&format!("mix-42-{tag}-custom"));
+        let nameless: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role.clickable() && n.label.is_empty()).map(|n| n.rect).collect();
+        assert!(nameless.is_empty(), "{tag}: controls without a name at {nameless:?}");
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert!(w.find("Transition: Custom").is_some() && w.desk().route == list("m_road"), "{tag}: only the dialog closes");
+        let custom = w.top("Transition: Custom");
+        w.press(custom);
+        w.wait().await;
+        let auto = w.top("Auto");
+        w.press(auto);
+        w.wait().await;
+        assert_eq!(chosen(&mut w), None, "{tag}: nothing is kept for an automatic transition");
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert!(w.find("Transition: Auto").is_some());
+        w.desk().toggle_mix("spotify:playlist:m_road");
+        w.wait().await;
+        assert!(w.find("Transition: Auto").is_none());
+    }
+}
+/// The whole way: a list with Mix on, the tempos, the plan, and the player that follows it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn a_mix_plays_through() {
+    let mut w = Walk::new(NORMAL).await;
+    let route = list("m_road");
+    w.go(route.clone()).await;
+    let page = w.desk().pages[&route].clone();
+    let (label, uri, tracks) = page.playback().expect("a playable page");
+    w.desk().toggle_mix(uri);
+    let short = rustify_core::mix::Transition { bars: 2, ..Default::default() };
+    w.desk().extra.mixes.get_mut(uri).unwrap().pairs.insert(format!("{} {}", tracks[0].uri, tracks[1].uri), short);
+    w.desk().start(label, uri, tracks, 0);
+    w.wait().await;
+    let (_, songs, blend) = w.desk().mixer.sent.clone().expect("the player knows how the first song ends");
+    assert_eq!(songs, [tracks[0].uri.clone(), tracks[1].uri.clone()]);
+    assert!(blend.length_ms > 3_000 && blend.length_ms < 4_500, "{blend:?}");
+    w.desk().player.seek_ms(blend.leave_ms - 3_000);
+    let (start, mut mixed) = (Instant::now(), false);
+    loop {
+        w.frames(1);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let a = w.desk().local.clone();
+        mixed |= a.mixing;
+        assert!(!a.audio_loading || !mixed, "the next song has to be there already");
+        if a.now_playing.as_ref().is_some_and(|t| t.uri == tracks[1].uri) {
+            assert!(mixed, "the songs were never heard together");
+            let half = blend.enter_ms + (blend.length_ms as f32 * blend.speed * 0.5) as u64;
+            assert!(a.position_ms.abs_diff(half) < 400, "at {} instead of {half}", a.position_ms);
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 15, "still at {} of the first song, blend {blend:?}", a.position_ms);
+    }
+    w.save("mix-50-playing");
+    w.wait().await;
+    let next = w.desk().mixer.sent.clone().expect("and how the second one does").1;
+    assert_eq!(next, [tracks[1].uri.clone(), tracks[2].uri.clone()]);
+    // Whoever wants to fall asleep at the end of a song gets to hear that.
+    w.desk().v.sleep = Some(SleepTimer::EndOfTrack { uri: tracks[1].uri.clone() });
+    w.wait().await;
+    assert!(w.desk().mixer.sent.is_none());
+}
+/// The choice of the first start, on its own.
+struct Choice(Option<Skin>);
+impl App for Choice {
+    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+        let all = ctx.screen;
+        ctx.background().fill(all, 0., Color::hex(0x15131f));
+        self.0 = self.0.or(skin::choose(ctx));
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn spotify_version() {
+    let mut w = Walk::playing(NORMAL).await;
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+    for (name, route) in [
+        ("01-home", Route::home()),
+        ("02-playlist", list("m_road")),
+        ("03-album", Route::item("spotify:album:water")),
+        ("04-artist", Route::item("spotify:artist:juno")),
+        ("05-library", Route::library()),
+        ("06-search", Route::Search("ода".into())),
+        ("07-liked", Route::item(LIKED)),
+        ("08-error", Route::item(BAD_OFFLINE)),
+        ("10-empty", Route::item(BAD_EMPTY)),
+        ("11-broken", Route::item(BAD_FIELDS)),
+        ("12-show", Route::item("spotify:show:pod_city")),
+        ("13-episode", Route::item("spotify:episode:pod_city0")),
+        ("15-browse", Route::Search(String::new())),
+        ("16-recents", Route::Recents(0)),
+        ("18-listener", Route::User("spotify:user:loop".into())),
+        ("20-settings", Route::Settings),
+    ] {
+        w.go(route).await;
+        w.save(&format!("sp-{name}"));
+        let mut ids = HashSet::new();
+        let twice = w.host.ctx.access_nodes().iter().find(|n| !ids.insert(n.id)).map(|n| n.label.clone());
+        assert!(twice.is_none(), "{name}: two widgets share the state of {twice:?}");
+    }
+    w.go(list("m_road")).await;
+    for (name, pane) in [("22-queue", Pane::Queue), ("23-lyrics", Pane::Lyrics), ("24-details", Pane::Details), ("25-devices", Pane::Connect), ("26-output", Pane::AudioOutput)] {
+        w.desk().v.pane = pane;
+        w.wait().await;
+        w.save(&format!("sp-{name}"));
+    }
+    let nameless: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role.clickable() && n.label.is_empty()).map(|n| n.rect).collect();
+    assert!(nameless.is_empty(), "controls without a name at {nameless:?}");
+    // Opening a page closes the lyrics that lie over it.
+    w.desk().v.pane = Pane::Lyrics;
+    w.go(Route::home()).await;
+    assert!(w.desk().v.pane == Pane::None);
+    // And back, with everything that belongs to the glass.
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
+    w.wait().await;
+    assert!(w.host.ctx.theme.flat.is_none() && w.desk().look == Look::default());
+    w.save("sp-29-back-to-glass");
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn spotify_version_at_every_size() {
+    let titles: HashSet<String> = fixture::all_tracks().into_iter().map(|t| t.title).collect();
+    for (size, tag, rows) in [(SMALL, "small", 1), ((1000, 640), "medium", 2), (WIDE, "wide", 7), ((2560, 1400), "huge", 14)] {
+        let mut w = Walk::playing(size).await;
+        w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+        w.wait().await;
+        w.save(&format!("sp-30-{tag}-home"));
+        w.go(list("m_rain")).await;
+        w.save(&format!("sp-31-{tag}-playlist"));
+        let seen = w.seen(&titles, f32::MAX);
+        assert!(seen >= rows, "{tag}: {seen} tracks are in view, {rows} have to be");
+        w.at(Vec2::ZERO);
+        w.desk().v.pane = Pane::Details;
+        w.wait().await;
+        w.save(&format!("sp-32-{tag}-now-playing"));
+        w.desk().v.pane = Pane::Lyrics;
+        w.wait().await;
+        w.save(&format!("sp-33-{tag}-lyrics"));
+        w.desk().v.pane = Pane::None;
+        w.go(Route::Settings).await;
+        w.save(&format!("sp-34-{tag}-settings"));
+        w.desk().expand_player();
+        w.wait().await;
+        w.save(&format!("sp-35-{tag}-stage"));
+        w.tap(Key::Char('l'));
+        w.wait().await;
+        w.save(&format!("sp-36-{tag}-stage-lyrics"));
+        let screen = w.host.ctx.screen;
+        let outside: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role.clickable() && !screen.expand(1.).contains(n.rect.max) && n.rect.top() < screen.bottom() && n.rect.right() > screen.right() + 1.).map(|n| n.label.clone()).collect();
+        assert!(outside.is_empty(), "{tag}: {outside:?} are cut off");
+    }
+}
+#[test]
+#[ignore = "needs a GPU"]
+fn the_first_start_asks_for_a_version() {
+    for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
+        let mut host = Headless::new(size.0, size.1, 1.).expect("a GPU");
+        host.ctx.theme.dark = true;
+        host.ctx.set_accessibility(true);
+        let mut app = Choice(None);
+        host.settle(&mut app, 0.5);
+        let image = image::RgbaImage::from_raw(size.0, size.1, host.pixels()).expect("a full frame");
+        let out = PathBuf::from(std::env::var("LAB_OUT").unwrap_or("target/ui-lab/shots".into()));
+        image.save(out.join(format!("sp-00-{tag}-choice.png"))).expect("a writable folder");
+        let card = host.ctx.access_nodes().iter().find(|n| n.label == "Spotify").expect("a card").rect;
+        assert!(host.ctx.screen.contains(card.min) && host.ctx.screen.contains(card.max), "{tag}: {card:?}");
+        for e in [E::PointerMoved(card.center()), E::PointerDown, E::PointerUp] {
+            host.step(&mut app, 1. / 60., &[e]);
+        }
+        host.step(&mut app, 1. / 60., &[]);
+        assert_eq!(app.0, Some(Skin::Spotify));
     }
 }
 #[tokio::test(flavor = "multi_thread")]

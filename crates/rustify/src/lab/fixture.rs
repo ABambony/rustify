@@ -303,7 +303,13 @@ fn recents() -> Page {
 }
 fn words(uri: &str) -> Page {
     let timed = uri.ends_with("water1");
-    let lines = LYRICS.iter().enumerate().map(|(i, w)| lyrics::LyricLine { start_ms: 9_000 + i as u64 * 5_400, words: w.to_string(), ..Default::default() }).collect();
+    let line = |(i, w): (usize, &&str)| {
+        let start_ms = 9_000 + i as u64 * 5_400;
+        let begins = w.char_indices().filter(|(at, _)| *at == 0 || w[..*at].ends_with(' '));
+        let syllables = begins.enumerate().filter(|_| timed).map(|(n, (start, _))| lyrics::Syllable { start, start_ms: start_ms + n as u64 * 560, end_ms: None }).collect();
+        lyrics::LyricLine { start_ms, words: w.to_string(), syllables, ..Default::default() }
+    };
+    let lines = LYRICS.iter().enumerate().map(line).collect();
     Page::Lyrics(lyrics::Lyrics { sync_type: if timed { "LINE_SYNCED" } else { "UNSYNCED" }.into(), lines, provider_display_name: Some("Rustify fixtures".into()), ..Default::default() })
 }
 fn build(r: &Route) -> Option<Page> {
@@ -357,6 +363,24 @@ fn build(r: &Route) -> Option<Page> {
         })),
         Route::Files => None,
     }
+}
+/// A tempo between 118 and 133 and some key for each song, the same on every run.
+pub fn tempos(uris: &[String]) -> HashMap<String, rustify_core::mix::Tempo> {
+    let of = |u: &String| {
+        let n = u.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b as u32));
+        rustify_core::mix::Tempo { bpm: 118. + (n % 16) as f32, key: format!("{}{}", n / 16 % 12 + 1, if n % 2 == 0 { "A" } else { "B" }), color: None }
+    };
+    uris.iter().map(|u| (u.clone(), of(u))).collect()
+}
+pub fn grid(uri: &str) -> rustify_core::mix::Grid {
+    let beat = 60_000. / tempos(&[uri.into()])[uri].bpm;
+    let length = all_tracks().iter().find(|t| t.uri == uri).map_or(180_000, |t| t.duration_ms) as f32;
+    let beats = (0..(length / beat) as usize).map(|n| ((n as f32 * beat) as u32, n % 4 == 0)).collect();
+    let wave = (0..(length / 25.) as usize).map(|n| {
+        let (kick, slow) = (1. - (n as f32 * 25. / beat).fract(), 0.6 + 0.4 * (n as f32 * 0.004).sin());
+        [(230. * kick * slow) as u8, (120. * slow) as u8, 60]
+    });
+    rustify_core::mix::Grid { beats, wave: wave.collect() }
 }
 /// Answers a route from the fixtures. `None` means fixtures are off and the network applies.
 pub async fn page(r: &Route) -> Option<Result<Page, SpotifyError>> {

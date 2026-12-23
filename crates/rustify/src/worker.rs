@@ -171,7 +171,8 @@ impl Jobs {
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
         })
     }
-    pub fn image(&self, url: String, avatar: bool) {
+    /// `full` keeps up to 1280 pixels instead of [`COVER_PX`].
+    pub fn image(&self, url: String, avatar: bool, full: bool) {
         fn local_cover_bytes(url: &str) -> Option<Vec<u8>> {
             use std::path::Component;
             let raw = url.strip_prefix("rustify-cover:")?;
@@ -234,8 +235,9 @@ impl Jobs {
                     }
                 }
                 // The big player at a scale of 2. Larger originals only cost memory.
-                let img = if img.width().max(img.height()) > 1280 {
-                    img.resize(1280, 1280, image::imageops::FilterType::Lanczos3)
+                let most = if full { 1280 } else { COVER_PX };
+                let img = if img.width().max(img.height()) > most {
+                    img.resize(most, most, image::imageops::FilterType::Lanczos3)
                 } else {
                     img
                 };
@@ -251,6 +253,38 @@ impl Jobs {
             .ok()
             .flatten();
             j.send(Event::Art(url, img.ok_or(gone), cached));
+        });
+    }
+    pub fn tempos(&self, uris: Vec<String>, tx: mpsc::Sender<mixer::Loaded>) {
+        let sp = SpClient::new(self.api.clone());
+        tokio::spawn(async move {
+            #[cfg(feature = "lab")]
+            if lab::fixture::active() {
+                let _ = tx.send(mixer::Loaded::Tempos(Some(lab::fixture::tempos(&uris))));
+                return;
+            }
+            // What has arrived stays, also when a later request of a long list fails.
+            for batch in uris.chunks(rustify_core::mix::TEMPO_BATCH) {
+                let tempos = sp.tempos(batch).await.ok();
+                let failed = tempos.is_none();
+                let _ = tx.send(mixer::Loaded::Tempos(tempos));
+                if failed {
+                    break;
+                }
+            }
+        });
+    }
+    pub fn grid(&self, uri: String, tx: mpsc::Sender<mixer::Loaded>) {
+        let sp = SpClient::new(self.api.clone());
+        tokio::spawn(async move {
+            #[cfg(feature = "lab")]
+            if lab::fixture::active() {
+                let grid = lab::fixture::grid(&uri);
+                let _ = tx.send(mixer::Loaded::Grid(uri, Some(grid)));
+                return;
+            }
+            let grid = sp.grid(&uri).await.ok();
+            let _ = tx.send(mixer::Loaded::Grid(uri, grid));
         });
     }
     pub fn outputs(&self) {

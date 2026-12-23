@@ -44,17 +44,26 @@ pub struct Look {
     pub row: f32,
     /// Width of a cover in a shelf.
     pub card: f32,
+    /// Space between covers.
+    pub space: f32,
 }
 impl Default for Look {
     fn default() -> Self {
-        Self { blur: 28., tint: 0.22, light: 54., radius: 26., gap: 12., side: 304., row: 48., card: 168. }
+        Self { blur: 28., tint: 0.22, light: 54., radius: 26., gap: 12., side: 304., row: 48., card: 168., space: 18. }
     }
 }
 impl Look {
+    pub fn of(skin: Skin) -> Self {
+        match skin {
+            Skin::Glass => Self::default(),
+            Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 56., card: 172., space: 24., ..Self::default() },
+        }
+    }
     pub fn apply(&self, ctx: &mut Context) {
         ctx.theme.thick.blur = self.blur;
         ctx.theme.regular.blur = self.blur * 0.75;
         ctx.theme.glass_tint = self.tint;
+        ctx.theme.flat = css::spotify().then_some(Color::hex(0x282828));
     }
 }
 pub fn glow(ctx: &mut Context) -> ImageId {
@@ -141,8 +150,8 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
         p.gradient(
             bar,
             Corner::Capsule,
-            Color::hex(0xffdbff).fade(alpha),
-            Color::hex(0x9670ff).fade(alpha),
+            if css::spotify() { accent_color() } else { Color::hex(0xffdbff) }.fade(alpha),
+            if css::spotify() { accent_color() } else { Color::hex(0x9670ff) }.fade(alpha),
             vec2(0.2, 1.),
         );
     }
@@ -611,7 +620,12 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     let c = if i == Icon::Heart { PINK } else { acc };
     let mode = matches!(i, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne);
     let mut p = ui.painter();
-    if mode {
+    if css::spotify() {
+        if mode {
+            let dot = Rect::from_center_size(vec2(a.center().x, a.bottom() - 2.), vec2(4., 4.));
+            p.fill(dot, Corner::Capsule, acc.fade(t))
+        }
+    } else if mode {
         p.gradient(
             b,
             Corner::Capsule,
@@ -650,6 +664,10 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     r.clicked()
 }
 pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bool {
+    play_in(ui, key, a, on, loading, false)
+}
+/// The play button. `plain` is the one of the player, which Spotify keeps white.
+pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, plain: bool) -> bool {
     let (r, h) = hit(ui, key, a, if on { tr("Pause") } else { tr("Play") });
     let d = press(ui, &r);
     let t = ui.ctx.animate_bool(r.id.with("play"), on, Tuning::PRESS);
@@ -673,6 +691,7 @@ pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bo
         .or(theme.button_active_color)
         .unwrap_or_else(ink_color)
         .fade(op);
+    let (top, bottom, fg) = if plain && css::spotify() { (text_color(), text_color(), ink_color()) } else { (top, bottom, fg) };
     let mut p = ui.painter();
     p.shadow(b, Corner::Capsule, 12., Color::black(0.28 * op));
     p.gradient(b, Corner::Capsule, top, bottom, vec2(0.25, 1.));
@@ -755,6 +774,13 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
         label.min.x += 23.;
     }
     center(ui, label, s, 14., Weight::Semibold, c);
+    r.clicked()
+}
+/// A button that is only an outline, as Spotify draws Follow.
+pub fn outline(ui: &mut Ui, key: impl Hash, a: Rect, s: &str) -> bool {
+    let (r, h) = hit(ui, key, a, s);
+    ui.painter().stroke(a.expand(h), Corner::Capsule, 1., muted_color().lerp(text_color(), h));
+    center(ui, a, s, 14., Weight::Bold, WHITE);
     r.clicked()
 }
 pub fn action(ui: &mut Ui, label: &str, i: Icon, primary: bool) -> bool {
@@ -873,9 +899,13 @@ pub fn page_title(ui: &mut Ui, s: &str) {
     text(ui, a, s, 30., Weight::Bold, WHITE)
 }
 
+/// Text size of a section title.
+pub fn section_size() -> f32 {
+    if css::spotify() { 24. } else { 20. }
+}
 pub fn section_title(ui: &mut Ui, s: &str) {
     let a = row(ui, 32.);
-    text(ui, a, s, 20., Weight::Bold, WHITE)
+    text(ui, a, s, section_size(), Weight::Bold, WHITE)
 }
 
 /// A small choice in a line of choices. The chosen one is filled.
@@ -898,7 +928,18 @@ pub fn beside(ui: &mut Ui, id: Id, a: Rect, label: &str) {
 /// Corner radius of a square cover. Spotify prints labels into the corners of its own covers,
 /// so it has to stay small.
 pub fn cover_radius(width: f32) -> f32 {
+    if css::spotify() {
+        return if width > 90. { 6. } else { 4. };
+    }
     (width * 0.05).clamp(6., 20.)
+}
+/// Colors of a cover that is not there yet.
+fn placeholder(fallback: Icon) -> (u32, u32) {
+    match fallback {
+        Icon::Heart => (0x6439ed, 0xe7beff),
+        _ if css::spotify() => (0x333333, 0x282828),
+        _ => (0x50496d, 0x211e32),
+    }
 }
 pub fn folder_art(ui: &mut Ui, a: Rect) {
     ui.painter().fill(a, cover_radius(a.width()), Color::white(0.1));
@@ -957,6 +998,9 @@ struct ImageEntry {
 const ART_BUDGET: usize = 64 * 1024 * 1024;
 const MAX_ART_IMAGES: usize = 96;
 const MAX_PENDING_ART: usize = 16;
+/// Covers are kept no larger than this until one is shown larger. A power of two, because older
+/// GPUs round textures with mipmaps up to one: 640 pixels take as much memory as 1024.
+pub const COVER_PX: u32 = 512;
 
 #[derive(Default)]
 pub struct Art {
@@ -966,6 +1010,8 @@ pub struct Art {
     /// URLs already shown (or loaded from disk) in this session: their
     /// re-insertion must not fade from a placeholder again.
     known: HashSet<u64>,
+    /// Pictures that were shown larger than [`COVER_PX`], and are loaded in full since.
+    full: HashSet<String>,
     /// When, and whether the server said that there is no such picture.
     failed: HashMap<String, (f64, bool)>,
     wall: Option<ImageId>,
@@ -1014,13 +1060,14 @@ impl Art {
         // 30 is how large `Desk::me` draws it.
         let url = self.source(art, 30., ctx.pixels_per_point, quality, ctx.time);
         if let Some(url) = url.filter(|url| self.reserve(url, ctx.time, true)) {
-            jobs.image(url, true);
+            jobs.image(url, true, false);
         }
     }
 
     fn request(&mut self, ctx: &Context, jobs: &Jobs, url: String) {
         if self.reserve(&url, ctx.time, false) {
-            jobs.image(url, false);
+            let full = self.full.contains(&url);
+            jobs.image(url, false, full);
         }
     }
 
@@ -1029,6 +1076,14 @@ impl Art {
     /// another size appeared at minus infinity, so it does not fade in again.
     fn picture(&mut self, ctx: &Context, jobs: &Jobs, art: &ImageSet, side: f32, quality: ArtworkQuality) -> Option<(ImageId, f64, f32)> {
         let url = self.source(art, side, ctx.pixels_per_point, quality, ctx.time)?;
+        // As in `source`, a picture has to be a bit larger than it is drawn.
+        let failed = self.failed.get(&url).is_some_and(|(t, _)| ctx.time - t <= 60.);
+        if side * ctx.pixels_per_point * 1.3 > COVER_PX as f32 && !failed && !self.full.contains(&url) && !self.pending.contains(&url) {
+            self.full.insert(url.clone());
+            if self.images.contains_key(&url) && self.pending.insert(url.clone()) {
+                jobs.image(url.clone(), false, true)
+            }
+        }
         let other = urls(art).filter(|u| *u != url).filter_map(|u| Some((self.images.get(&*u)?.bytes, u))).max_by_key(|x| x.0).map(|x| x.1);
         let shown = other.is_some();
         let e = if let Some(e) = self.images.get_mut(&url) {
@@ -1106,15 +1161,29 @@ impl Art {
         let (w, h, bytes, avg, backdrop) = match data {
             Ok(data) => data,
             Err(gone) => {
+                self.full.remove(&u);
                 self.failed.retain(|_, (t, gone)| *gone || ctx.time - *t <= 60.);
                 self.failed.insert(u, (ctx.time, gone));
                 return ctx.request_repaint();
             }
         };
-        if self.images.contains_key(&u) {
+        // Nothing there is blurred, and one pixel stands in for the backdrop.
+        let backdrop = if css::spotify() { vec![0; 4] } else { backdrop };
+        let size = bytes.len() + backdrop.len();
+        self.failed.remove(&u);
+        if let Some(e) = self.images.get_mut(&u) {
+            // The same picture in full. Its backdrop may be the wallpaper right now, and stays.
+            if size > e.bytes {
+                let full = ctx.add_image(w, h, bytes);
+                ctx.remove_image(std::mem::replace(&mut e.id, full));
+                self.bytes += size - e.bytes;
+                e.bytes = size;
+                e.born = f64::NEG_INFINITY;
+                self.trim(ctx);
+                ctx.request_repaint()
+            }
             return;
         }
-        self.failed.remove(&u);
         if self.known.len() > 8192 {
             self.known.clear();
         }
@@ -1124,14 +1193,14 @@ impl Art {
         } else {
             ctx.time
         };
-        let size = bytes.len() + backdrop.len();
         let light = brightest(&backdrop);
+        let edge = (backdrop.len() as f32 / 4.).sqrt() as u32;
         self.bytes += size;
         self.images.insert(
             u,
             ImageEntry {
                 bytes: size,
-                blur: ctx.add_image(80, 80, backdrop),
+                blur: ctx.add_image(edge, edge, backdrop),
                 id: ctx.add_image(w, h, bytes),
                 avg,
                 born,
@@ -1368,11 +1437,7 @@ impl Desk {
             p.shadow(a, corner, 19., Color::black(0.38))
         }
         if loaded.is_none() || (!instant && alpha < 1.) {
-            let (hi, lo) = if fallback == Icon::Heart {
-                (0x6439ed, 0xe7beff)
-            } else {
-                (0x50496d, 0x211e32)
-            };
+            let (hi, lo) = placeholder(fallback);
             p.gradient(a, corner, Color::hex(hi), Color::hex(lo), vec2(0.65, 1.));
             p.icon(
                 a.center(),
@@ -1404,7 +1469,9 @@ impl Desk {
         if shade > 0.001 {
             p.fill(a, corner, Color::black(shade));
         }
-        p.stroke(a, corner, 1., Color::white(0.12))
+        if !css::spotify() {
+            p.stroke(a, corner, 1., Color::white(0.12))
+        }
     }
 
     /// Floating artwork used by shared-element page transitions. Prefers the
@@ -1441,11 +1508,7 @@ impl Desk {
             };
             p.image(a, corner, id, rect(ux, uy, uw, uh), WHITE.fade(alpha.min(1.)));
         } else {
-            let (hi, lo) = if fallback == Icon::Heart {
-                (0x6439ed, 0xe7beff)
-            } else {
-                (0x50496d, 0x211e32)
-            };
+            let (hi, lo) = placeholder(fallback);
             p.gradient(a, corner, Color::hex(hi), Color::hex(lo), vec2(0.65, 1.));
             p.icon(
                 a.center(),
@@ -1454,7 +1517,9 @@ impl Desk {
                 WHITE.fade(alpha),
             );
         }
-        p.stroke(a, corner, 1., Color::white(0.12 * alpha));
+        if !css::spotify() {
+            p.stroke(a, corner, 1., Color::white(0.12 * alpha));
+        }
     }
 }
 
@@ -1618,6 +1683,36 @@ mod tests {
         ctx.frame += 2;
         art.trim(&mut ctx);
         assert!(art.images.is_empty() && art.bytes == 0);
+    }
+
+    #[tokio::test]
+    async fn a_cover_is_loaded_in_full_once_it_is_shown_large() {
+        let jobs = Jobs { api: ApiClient::new(""), user: String::new(), tx: mpsc::channel().0, limit: Arc::new(tokio::sync::Semaphore::new(0)), tracks: Default::default() };
+        let (mut ctx, mut art, set) = (Context::new(), Art::default(), listed(&[("b273", Some(640))]));
+        let url = set.pick(640).unwrap();
+        let (quality, side) = (ArtworkQuality::Default, COVER_PX as f32);
+        let picture = |px: usize| (px as u32, px as u32, vec![0; px * px * 4], 7, vec![0; 80 * 80 * 4]);
+        assert!(art.picture(&ctx, &jobs, &set, 200., quality).is_none());
+        art.insert(&mut ctx, url.clone(), Ok(picture(8)));
+        assert!(art.picture(&ctx, &jobs, &set, 200., quality).is_some() && art.pending.is_empty());
+        let small = art.picture(&ctx, &jobs, &set, side, quality).unwrap().0;
+        assert_eq!(art.pending, HashSet::from([url.clone()]), "the small one is shown while the large one loads");
+        art.insert(&mut ctx, url.clone(), Ok(picture(16)));
+        let (large, born, _) = art.picture(&ctx, &jobs, &set, side, quality).unwrap();
+        assert!(large != small && born == f64::NEG_INFINITY && art.pending.is_empty(), "it takes over without fading, and only once");
+        assert_eq!((art.images.len(), art.bytes), (1, 16 * 16 * 4 + 80 * 80 * 4));
+        // Shown large while the small one was still on its way: asked for again once that is there.
+        let mut art = Art::default();
+        assert!(art.picture(&ctx, &jobs, &set, 200., quality).is_none() && art.picture(&ctx, &jobs, &set, side, quality).is_none());
+        art.insert(&mut ctx, url.clone(), Ok(picture(8)));
+        art.picture(&ctx, &jobs, &set, side, quality);
+        assert_eq!(art.pending, HashSet::from([url.clone()]));
+        // A failure leaves the small one, and another try for later.
+        art.insert(&mut ctx, url.clone(), Err(false));
+        assert!(art.picture(&ctx, &jobs, &set, side, quality).is_some() && art.pending.is_empty());
+        ctx.time += 61.;
+        art.picture(&ctx, &jobs, &set, side, quality);
+        assert_eq!(art.pending, HashSet::from([url]));
     }
 
     #[test]

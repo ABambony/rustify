@@ -338,7 +338,7 @@ impl Desk {
         let b = if tiny { sub(card, 16., 48., w - 164., 36.) } else if narrow { line(44., 20.) } else { sub(head, title + 14., 1., w - title - 246., 36.) };
         if !narrow {
             if let Some(icon_pos) = (b.left() >= head.left()).then_some(vec2(b.left() + 8., b.center().y)) {
-                ui.painter().icon(icon_pos, 16., Icon::Devices, MUTED);
+                ui.painter().icon(icon_pos, 16., Icon::Devices, muted_color());
             }
         }
         let device_text = if !narrow { sub(b, if b.width() > 24. { 22. } else { 0. }, 0., (b.width() - 22.).max(0.), b.height()) } else { b };
@@ -526,7 +526,7 @@ impl Desk {
             self.extra.eq_effect = effect as u8;
         }
         let fx = EqEffect::ALL.get(effect).copied().unwrap_or(EqEffect::None);
-        let fx_color = if fx != EqEffect::None && self.extra.eq_enabled { ACCENT } else { MUTED };
+        let fx_color = if fx != EqEffect::None && self.extra.eq_enabled { accent_color() } else { MUTED };
         text(ui, sub(b, 244., 0., if tiny { 0. } else { (w - 244.).max(0.) }, 36.), effect_hint(fx), 12.5, Weight::Regular, fx_color);
 
         if before != self.extra.profile() {
@@ -720,13 +720,13 @@ impl Desk {
             let thumb = Rect::from_center_size(vec2(x, y), vec2(width, 7. + 2. * hot - down));
             let rail = (width * 0.38).min(9.);
             let floor = mid + EQ_MAX_DB * scale;
-            let tint = ACCENT.lerp(WHITE, 0.32 + hot * 0.25);
+            let tint = accent_color().lerp(WHITE, 0.32 + hot * 0.25);
             let mut p = ui.painter();
             p.fill(rect(x - rail * 0.5, mid - EQ_MAX_DB * scale, rail, 2. * EQ_MAX_DB * scale),
                 Corner::Capsule, Color::white(0.08 + 0.09 * hot));
             if floor > y {
                 p.gradient(rect(x - rail * 0.5, y, rail, floor - y), Corner::Capsule,
-                    tint.fade(dim), ACCENT.fade(0.42 * dim), vec2(0., 1.));
+                    tint.fade(dim), accent_color().fade(0.42 * dim), vec2(0., 1.));
             }
             p.shadow(thumb, Corner::Capsule, 4., Color::black(0.36 * dim));
             p.fill(thumb, Corner::Capsule, WHITE.fade(dim));
@@ -739,7 +739,7 @@ impl Desk {
                 readout(ui, graph, x, PRO_FREQ[i], v);
             }
             if !tight || k % 2 == 0 {
-                center(ui, rect(x - 24., graph.bottom() + 6., 48., 20.), LABELS[i], 12., Weight::Medium, MUTED.lerp(WHITE, hot));
+                center(ui, rect(x - 24., graph.bottom() + 6., 48., 20.), LABELS[i], 12., Weight::Medium, muted_color().lerp(WHITE, hot));
             }
         }
         changed
@@ -786,8 +786,8 @@ impl Desk {
             let height = (level * range).max(1.5);
             let x = graph.left() + (i as f32 + 0.5) * pitch;
             ui.painter().gradient(rect(x - width * 0.5, floor - height, width, height),
-                Corner::Capsule, ACCENT.lerp(WHITE, 0.36).fade(0.12 + 0.42 * level),
-                ACCENT.fade(0.10), vec2(0., 1.));
+                Corner::Capsule, accent_color().lerp(WHITE, 0.36).fade(0.12 + 0.42 * level),
+                accent_color().fade(0.10), vec2(0., 1.));
         }
     }
 }
@@ -799,7 +799,7 @@ fn switch(ui: &mut Ui, key: &str, a: Rect, on: &mut bool, label: &str) -> bool {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer
     }
     *on ^= line.clicked();
-    let r = ui.in_rect(key, sub(a, 0., 4.5, 52., 27.5), |ui| ui.add(Toggle::new(on).scale(0.86).tint(ACCENT)));
+    let r = ui.in_rect(key, sub(a, 0., 4.5, 52., 27.5), |ui| ui.add(Toggle::new(on).scale(0.86).tint(accent_color())));
     ui.ctx.access_label(r.id, label);
     before != *on
 }
@@ -812,7 +812,7 @@ fn undo_button(ui: &mut Ui, a: Rect, redo: bool) -> bool {
     let (r, hot) = hit(ui, "eq-undo", a, label);
     let scale = (1. - 0.1 * press(ui, &r)) * if redo { -1. } else { 1. };
     let point = |x: f32, y: f32| a.center() + vec2(x * scale, y);
-    let c = MUTED.lerp(WHITE, hot);
+    let c = muted_color().lerp(WHITE, hot);
     let mut p = ui.painter();
     p.fill(a, Corner::Capsule, Color::white(0.1 * hot));
     for (x, y) in [(-3., -8.), (-3., 0.), (2., -4.)] {
