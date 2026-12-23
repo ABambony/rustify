@@ -639,6 +639,8 @@ pub struct Updater {
     offer: Option<UpdateRelease>,
     transfer: Option<Transfer>,
     ready: Option<StagedUpdate>,
+    /// The new version has started and takes over once this one is gone.
+    pub installed: bool,
     failed: Option<String>,
     status: String,
     opened: f64,
@@ -653,6 +655,7 @@ impl Default for Updater {
             offer: None,
             transfer: None,
             ready: None,
+            installed: false,
             failed: None,
             status: String::new(),
             opened: 0.,
@@ -994,6 +997,7 @@ impl Updater {
                 let mut staged = self.ready.take().unwrap();
                 match staged.install() {
                     Ok(()) => {
+                        self.installed = true;
                         ctx.host_commands
                             .push(rust_glass::context::HostCommand::Close);
                     }

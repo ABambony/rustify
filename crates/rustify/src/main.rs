@@ -452,7 +452,8 @@ impl App for Rustify {
         let minimize = self
             .desk
             .as_ref()
-            .is_none_or(|d| d.extra.close_behavior == CloseBehavior::MinimizeToTray);
+            // The new version waits for this one to be gone.
+            .is_none_or(|d| d.extra.close_behavior == CloseBehavior::MinimizeToTray && !d.updater.installed);
         if tray::enabled() && !tray::exiting() && minimize {
             ctx.hide_window();
             tray::set_visible(false);
