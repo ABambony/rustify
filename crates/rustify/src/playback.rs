@@ -524,19 +524,25 @@ impl Desk {
             }
             return;
         }
-        let roomy = w >= 860.;
-        // Without room for them, Lyrics and Queue are in the menu.
         let panes = w >= 620.;
-        let (tools, mid_w) = if roomy { (268., 368.) } else if panes { (124., 248.) } else { (52., 248.) };
-        let mid = if roomy { w * 0.5 } else { w - tools - 12. - mid_w * 0.5 };
-        let room = mid - mid_w * 0.5 - 12. - 74.;
+        let mid_w = (w * 0.36).clamp(220., 368.);
+        // Keep room for at least a short track line, then centre the transport.
+        // When the full tool row would squeeze it, let the transport give way
+        // just enough instead of jumping to a breakpoint.
+        let track_min = 150.;
+        let needed = 74. + track_min + 12. + mid_w * 0.5;
+        let volume_fits = needed <= w - 260. - 12. - mid_w * 0.5;
+        let tools = if volume_fits { 260. } else if panes { 124. } else { 52. };
+        let limit = w - tools - 12. - mid_w * 0.5;
+        let mid = (w * 0.5).clamp(needed, limit.max(needed));
+        let room = (mid - mid_w * 0.5 - 12. - 74.).max(0.);
         self.track_line(ui, sub(a, 74., 17., room, 42.), 14.5);
         self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.82);
         if !speaking {
             self.progress(ui, sub(a, mid - mid_w * 0.5, 43., mid_w, 32.));
         }
         let x = w - 122.;
-        if roomy {
+        if volume_fits {
             self.volume(ui, sub(a, x - 138., 21., 126., 34.))
         }
         if panes {
@@ -546,7 +552,7 @@ impl Desk {
                 }
             }
         }
-        self.more_button(ui, sub(a, x + 72., 20., 36., 36.), roomy)
+        self.more_button(ui, sub(a, x + 72., 20., 36., 36.), volume_fits)
     }
     fn steps(&mut self, ui: &mut Ui, mid: Vec2) {
         let busy = self.audio.audio_loading || self.v.pending_play.is_some();

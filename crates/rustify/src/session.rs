@@ -556,16 +556,10 @@ impl Desk {
         };
         let old_route = self.route.clone();
         let old_page = self.pages.get(&old_route).cloned();
-        let keep_home_nav = matches!(r, Route::Home(_)) && matches!(old_route, Route::Home(_));
         if self.v.edit_when_ready.as_deref() != Some(r.uri()) {
             self.v.edit_when_ready = None;
         }
         let leave_home = matches!(old_route, Route::Home(_)) && !matches!(r, Route::Home(_));
-        if !keep_home_nav {
-            self.v.home_prev = None;
-            self.v.home_pending = false;
-            self.v.home_fade_only = false;
-        }
         let transition = self
             .v
             .next_transition
@@ -578,12 +572,10 @@ impl Desk {
         self.v.page_in_at = 0.;
         self.v.hero_current = None;
         self.v.rendering_old = false;
-        if !keep_home_nav
-            && matches!(
-                transition,
-                Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
-            )
-        {
+        if matches!(
+            transition,
+            Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
+        ) {
             self.v.prev_route = Some(old_route.clone());
             self.v.prev_page = old_page;
         } else {
@@ -631,12 +623,6 @@ impl Desk {
             self.go(r);
             return;
         }
-        let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
-        if same_home {
-            self.v.home_prev = None;
-            self.v.home_pending = false;
-            self.v.home_fade_only = false;
-        }
         let old = self.v.side_index;
         let dir = if index > old {
             1.
@@ -646,11 +632,7 @@ impl Desk {
             1.
         };
         self.v.side_index = index;
-        self.v.next_transition = Some(if same_home {
-            Transition::None
-        } else {
-            Transition::Slide(dir)
-        });
+        self.v.next_transition = Some(Transition::Slide(dir));
         self.go(r);
     }
     fn reverse_morph_for(&self, target: &Route, old: &Route) -> Option<CoverMorph> {
@@ -712,19 +694,14 @@ impl Desk {
             _ => -1.,
         };
         let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
-        if matches!(r, Route::Home(_)) {
-            self.v.home_prev = None;
-            self.v.home_pending = false;
-            self.v.home_fade_only = false;
-        }
         let reverse = self
             .reverse_morph_for(&r, &self.route)
             .filter(|_| !same_home);
-        self.v.next_transition = Some(if same_home {
-            Transition::None
-        } else if let Some(m) = reverse {
+        self.v.next_transition = Some(if let Some(m) = reverse {
             self.v.cover_morph = Some(m);
             Transition::Morph
+        } else if same_home {
+            Transition::SlideX(-1.)
         } else {
             Transition::Slide(dir)
         });
@@ -746,19 +723,14 @@ impl Desk {
             _ => 1.,
         };
         let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
-        if matches!(r, Route::Home(_)) {
-            self.v.home_prev = None;
-            self.v.home_pending = false;
-            self.v.home_fade_only = false;
-        }
         let forward = self
             .forward_morph_for(&r, &self.route)
             .filter(|_| !same_home);
-        self.v.next_transition = Some(if same_home {
-            Transition::None
-        } else if let Some(m) = forward {
+        self.v.next_transition = Some(if let Some(m) = forward {
             self.v.cover_morph = Some(m);
             Transition::Morph
+        } else if same_home {
+            Transition::SlideX(1.)
         } else {
             Transition::Slide(dir)
         });
