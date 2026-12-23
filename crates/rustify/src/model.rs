@@ -665,6 +665,9 @@ pub struct View {
     pub sleep: Option<SleepTimer>,
     pub credits: Option<credits::Modal>,
     pub logout: bool,
+    pub proxy: proxy::Form,
+    /// The proxy changed, so the session has to be built again.
+    pub reconnect: bool,
     /// Settings asked for it. `Rustify::update` has the window and the timings it needs.
     pub copy_debug_info: bool,
     pub cache_bytes: Option<u64>,

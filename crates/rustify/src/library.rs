@@ -1323,6 +1323,14 @@ impl Desk {
                 self.popup(ui.ctx, Menu::Clear)
             }
         });
+        group(ui, tr("Proxy"));
+        let a = self.setting(ui, tr("Proxy type"));
+        self.v.proxy.mode(ui, a);
+        self.v.proxy.fields(ui);
+        self.v.editing |= self.v.proxy.typing;
+        if self.v.proxy.ready() && action(ui, tr("Apply and reconnect"), Icon::Check, true) {
+            self.v.reconnect = self.v.proxy.apply(ui.ctx)
+        }
         group(ui, tr("Keyboard"));
         let columns = if ui.available_width() < 560. { 1 } else { 2 };
         let half = ui.available_width() / columns as f32;

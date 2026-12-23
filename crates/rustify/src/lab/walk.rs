@@ -1413,6 +1413,52 @@ async fn settings_at_every_size() {
     w.scroll_to("Check for updates", 500.).await;
     w.save("94-shortcuts");
 }
+/// Never applies what it enters: that would write to the profile.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn proxy_in_settings() {
+    const APPLY: &str = "Apply and reconnect";
+    for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
+        let mut w = Walk::playing(size).await;
+        w.go(Route::Settings).await;
+        w.scroll_to("Auto", 160.).await;
+        w.save(&format!("97-{tag}-proxy-auto"));
+        w.click("Auto");
+        w.wait().await;
+        w.save(&format!("97-{tag}-proxy-types"));
+        w.click("SOCKS5");
+        w.wait().await;
+        w.save(&format!("97-{tag}-proxy-empty"));
+        assert!(w.find(APPLY).is_none(), "there is no address yet");
+        let volume = w.desk().audio.volume;
+        w.click("Host");
+        w.tap(Key::Char('m'));
+        w.text("m.example.com");
+        w.wait().await;
+        assert_eq!(w.desk().audio.volume, volume, "M is a letter here");
+        for (label, text) in [("Port", "1080"), ("Username", "listener"), ("Password", "secret")] {
+            w.click(label);
+            w.text(text);
+            w.wait().await;
+        }
+        assert_eq!(w.node("Host").and_then(|n| n.value.clone()).as_deref(), Some("m.example.com"));
+        assert!(w.find(APPLY).is_some());
+        w.save(&format!("97-{tag}-proxy-filled"));
+        // SOCKS4 has no login. What was typed there comes back with SOCKS5.
+        w.click("SOCKS5");
+        w.wait().await;
+        w.click("SOCKS4");
+        w.wait().await;
+        assert!(w.find("Username").is_none());
+        w.save(&format!("97-{tag}-proxy-socks4"));
+        w.click("SOCKS4");
+        w.wait().await;
+        w.click("SOCKS5");
+        w.wait().await;
+        assert_eq!(w.node("Username").and_then(|n| n.value.clone()).as_deref(), Some("listener"));
+        assert!(!w.desk().v.reconnect);
+    }
+}
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn playback_shortcuts() {

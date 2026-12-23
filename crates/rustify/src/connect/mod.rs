@@ -10,19 +10,24 @@ use futures_util::{SinkExt, StreamExt};
 include!(concat!(env!("OUT_DIR"), "/connect/mod.rs"));
 use protobuf::{Message, MessageField};
 use serde_json::{json, Value};
+use std::future::Future;
 use std::io::Read;
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{client::IntoClientRequest, http::HeaderValue, Message as Frame},
-    MaybeTlsStream, WebSocketStream,
+    tungstenite::{
+        handshake::{client::generate_key, derive_accept_key},
+        http::HeaderValue,
+        protocol::Role,
+        Message as Frame,
+    },
+    WebSocketStream,
 };
 use uuid::Uuid;
 use wire::*;
 
 const BASE: &str = "https://spclient.wg.spotify.com/connect-state/v1";
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+type Socket = WebSocketStream<reqwest::Upgraded>;
 type Result<T> = std::result::Result<T, &'static str>;
 
 fn timestamp() -> u64 {
@@ -479,6 +484,32 @@ fn payload(value: &Value) -> Option<Vec<u8>> {
     (out.len() <= LIMIT).then_some(out)
 }
 
+/// Opens a WebSocket through `http`, because tungstenite knows no proxies.
+async fn dealer_socket(http: &reqwest::Client, url: reqwest::Url) -> Result<Socket> {
+    let key = generate_key();
+    // Never propagate transport errors: the handshake URL contains a bearer token.
+    let response = http
+        .get(url)
+        .header("Connection", "Upgrade")
+        .header("Upgrade", "websocket")
+        .header("Sec-WebSocket-Version", "13")
+        .header("Sec-WebSocket-Key", &key)
+        .header("User-Agent", rustify_core::client::SPOTIFY_USER_AGENT)
+        .header("App-Platform", "Win32")
+        .header("Spotify-App-Version", rustify_core::client::SPOTIFY_DESKTOP_VERSION)
+        .send()
+        .await
+        .map_err(|_| "Dealer unavailable")?;
+    let accept = response.headers().get("Sec-WebSocket-Accept");
+    if response.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS
+        || accept.is_none_or(|a| a.as_bytes() != derive_accept_key(key.as_bytes()).as_bytes())
+    {
+        return Err("Dealer unavailable");
+    }
+    let upgraded = response.upgrade().await.map_err(|_| "Dealer unavailable")?;
+    Ok(WebSocketStream::from_raw_socket(upgraded, Role::Client, None).await)
+}
+
 async fn receive(socket: &mut Socket) -> Result<Value> {
     loop {
         match socket.next().await {
@@ -518,28 +549,16 @@ struct Link {
 
 impl Link {
     async fn open(session: &AuthSession, id: &str) -> Result<Self> {
-        // Never propagate transport errors: the handshake URL contains a bearer token.
         let token = session.token().await.map_err(|_| "Sign in again")?;
-        let mut url = reqwest::Url::parse("wss://dealer.g2.spotify.com:443/").unwrap();
+        let mut url = reqwest::Url::parse("https://dealer.g2.spotify.com:443/").unwrap();
         url.query_pairs_mut().append_pair("access_token", &token);
-        let mut request = url
-            .as_str()
-            .into_client_request()
-            .map_err(|_| "Dealer unavailable")?;
-        request.headers_mut().insert(
-            "user-agent",
-            HeaderValue::from_static(rustify_core::client::SPOTIFY_USER_AGENT),
-        );
-        request
-            .headers_mut()
-            .insert("app-platform", HeaderValue::from_static("Win32"));
-        request.headers_mut().insert(
-            "spotify-app-version",
-            HeaderValue::from_static(rustify_core::client::SPOTIFY_DESKTOP_VERSION),
-        );
-        let (mut socket, _) = connect_async(request)
-            .await
-            .map_err(|_| "Dealer unavailable")?;
+        // No redirects: the next request would carry this URL as its referer.
+        let http = rustify_core::proxy::client_builder()
+            .http1_only()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| "HTTP unavailable")?;
+        let mut socket = dealer_socket(&http, url).await?;
         let hello = receive(&mut socket).await?;
         let connection = hello["headers"]["Spotify-Connection-Id"]
             .as_str()
@@ -547,7 +566,7 @@ impl Link {
             .ok_or("Missing connection ID")?;
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("app-platform", HeaderValue::from_static("Win32"));
-        let http = reqwest::Client::builder()
+        let http = rustify_core::proxy::client_builder()
             .timeout(Duration::from_secs(8))
             .pool_idle_timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
@@ -567,12 +586,13 @@ impl Link {
         })
     }
 
-    async fn put(&self, state: &PutStateRequest) -> Result<Cluster> {
-        self.client.put(state).await
+    // Not `async`: the future would hold the socket, which is not `Sync`, and could not be spawned.
+    fn put<'a>(&'a self, state: &'a PutStateRequest) -> impl Future<Output = Result<Cluster>> + 'a {
+        self.client.put(state)
     }
 
-    async fn cluster(&self) -> Result<Cluster> {
-        self.client.cluster().await
+    fn cluster(&self) -> impl Future<Output = Result<Cluster>> + '_ {
+        self.client.cluster()
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -1396,6 +1416,9 @@ async fn handle_request(req: Request, client: &Client, view: &watch::Sender<Conn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustify_core::proxy::{ProxyMode, ProxySettings};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     #[test]
     fn dealer_gzip_and_invalid_request() {
@@ -1406,6 +1429,91 @@ mod tests {
         let request = json!({"payload":{"compressed":STANDARD.encode(gz.finish().unwrap())}});
         assert_eq!(command(&request), Some(body));
         assert!(command(&json!({"payload":{"compressed":"!"}})).is_none());
+    }
+
+    /// Serves one SOCKS5 client without a login and returns after it disconnects.
+    async fn socks5_proxy(listener: TcpListener) {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut greeting = [0; 2];
+        client.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(greeting[0], 5);
+        client.read_exact(&mut vec![0; greeting[1] as usize]).await.unwrap();
+        client.write_all(&[5, 0]).await.unwrap();
+        let mut request = [0; 4];
+        client.read_exact(&mut request).await.unwrap();
+        assert_eq!(request[..3], [5, 1, 0]);
+        let host = if request[3] == 1 {
+            std::net::Ipv4Addr::from(client.read_u32().await.unwrap()).to_string()
+        } else {
+            assert_eq!(request[3], 3);
+            let mut name = vec![0; client.read_u8().await.unwrap() as usize];
+            client.read_exact(&mut name).await.unwrap();
+            String::from_utf8(name).unwrap()
+        };
+        let port = client.read_u16().await.unwrap();
+        let mut server = TcpStream::connect((host, port)).await.unwrap();
+        client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+    }
+
+    #[tokio::test]
+    async fn dealer_socket_goes_through_the_proxy() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/?access_token=test", server.local_addr().unwrap());
+        let http = ProxySettings {
+            mode: ProxyMode::Socks5,
+            host: "127.0.0.1".into(),
+            port: proxy.local_addr().unwrap().port(),
+            ..Default::default()
+        }
+        .client_builder()
+        .http1_only()
+        .build()
+        .unwrap();
+        let proxy = tokio::spawn(socks5_proxy(proxy));
+        let server = tokio::spawn(async move {
+            let (stream, _) = server.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.send(Frame::text(r#"{"type":"hello"}"#)).await.unwrap();
+            socket.next().await.unwrap().unwrap()
+        });
+        timeout(Duration::from_secs(10), async {
+            let mut socket = dealer_socket(&http, url.parse().unwrap()).await.unwrap();
+            assert_eq!(receive(&mut socket).await.unwrap()["type"], "hello");
+            socket.send(Frame::text("reply")).await.unwrap();
+            assert_eq!(server.await.unwrap(), Frame::text("reply"));
+            drop(socket);
+            // Ends without a panic only after it carried the connection.
+            proxy.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dealer_socket_refuses_a_failed_handshake() {
+        for answer in [
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: wrong\r\n\r\n",
+        ] {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", server.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = server.accept().await.unwrap();
+                let _ = stream.read(&mut [0; 4096]).await.unwrap();
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                stream
+            });
+            let http = ProxySettings { mode: ProxyMode::Off, ..Default::default() }
+                .client_builder()
+                .http1_only()
+                .build()
+                .unwrap();
+            let opened = timeout(Duration::from_secs(10), dealer_socket(&http, url.parse().unwrap()));
+            assert_eq!(opened.await.unwrap().err(), Some("Dealer unavailable"));
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
