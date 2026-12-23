@@ -75,7 +75,7 @@ impl Desk {
         if std::mem::take(&mut self.v.copy_debug_info) {
             let text = text(ctx, window, frame, &self.extra, &self.local);
             ctx.copy_text(text);
-            ctx.toast(Some(Icon::Copy), "Debug info copied")
+            ctx.toast(Some(Icon::Copy), crate::i18n::tr("Debug info copied"))
         }
     }
 }

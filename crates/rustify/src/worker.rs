@@ -10,6 +10,7 @@ pub enum Event {
     Page(Route, u64, Result<Arc<Page>, &'static str>),
     /// `Err(true)` if the server does not have the picture.
     Art(String, Result<(u32, u32, Vec<u8>, u32, Vec<u8>), bool>),
+    SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
@@ -19,7 +20,7 @@ pub enum Event {
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),
-    Radio(String, String, Result<Vec<Track>, &'static str>),
+    Radio(String, String, u64, Result<Vec<Track>, &'static str>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
     ConnectTracks(Vec<String>, Vec<Track>),
@@ -64,9 +65,23 @@ impl Jobs {
         tokio::spawn(async move {
             let data = tokio::time::timeout(Duration::from_secs(40), j.fetch(&r))
                 .await
-                .map_err(|_| "Request timed out. Try again.")
+                .map_err(|_| tr("Request timed out. Try again."))
                 .and_then(|x| x.map(Arc::new).map_err(|e| friendly(&e.to_string())));
             j.send(Event::Page(r, id, data));
+        });
+    }
+    pub fn search_more(&self, r: Route, query: String, group: SearchGroup, offset: u64) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let pf = Pathfinder::new(j.api.clone());
+            let data = tokio::time::timeout(
+                Duration::from_secs(40),
+                load_search_page(&pf, &query, group, offset),
+            )
+            .await
+            .map_err(|_| tr("Request timed out. Try again."))
+            .and_then(|x| x.map_err(|e| friendly(&e.to_string())));
+            j.send(Event::SearchMore(r, group, offset, data));
         });
     }
     pub(crate) async fn fetch(&self, r: &Route) -> Result<Page, SpotifyError> {
@@ -232,7 +247,10 @@ impl Jobs {
         let j = self.clone();
         tokio::spawn(async move {
             let pf = Pathfinder::new(j.api.clone());
-            let searches = load_recent_searches(&pf).await.ok();
+            let searches = tokio::time::timeout(Duration::from_secs(40), load_recent_searches(&pf))
+                .await
+                .ok()
+                .and_then(Result::ok);
             j.send(Event::History(searches));
         });
     }
@@ -250,7 +268,7 @@ impl Jobs {
             let _ = save_recent_searches(&pf, &[uri]).await;
         });
     }
-    pub fn radio(&self, label: String, context: String, seed: String) {
+    pub fn radio(&self, label: String, context: String, seed: String, request: u64) {
         let j = self.clone();
         tokio::spawn(async move {
             let sp = SpClient::new(j.api.clone());
@@ -270,8 +288,8 @@ impl Jobs {
             }
             let result = load_autoplay(&sp, &j.api, &context, &seed)
                 .await
-                .map_err(|_| "Couldn't start radio. Try again.");
-            j.send(Event::Radio(label, context, result));
+                .map_err(|_| tr("Couldn't start radio. Try again."));
+            j.send(Event::Radio(label, context, request, result));
         });
     }
     pub fn library_folder(&self, folder: String, request: u64) {
@@ -279,10 +297,16 @@ impl Jobs {
         tokio::spawn(async move {
             let pf = Pathfinder::new(j.api.clone());
             let user = (!j.user.is_empty()).then_some(j.user.as_str());
-            let result = load_library_folder(&pf, user, Some(&folder))
-                .await
-                .map(|library| library.items)
-                .map_err(|_| "Couldn't load this folder.");
+            let result = tokio::time::timeout(
+                Duration::from_secs(40),
+                load_library_folder(&pf, user, Some(&folder)),
+            )
+            .await
+            .map_err(|_| tr("Request timed out. Try again."))
+            .and_then(|x| {
+                x.map(|library| library.items)
+                    .map_err(|_| tr("Couldn't load this folder."))
+            });
             j.send(Event::LibraryFolder(folder, request, result));
         });
     }
@@ -290,9 +314,13 @@ impl Jobs {
         let j = self.clone();
         tokio::spawn(async move {
             let pf = Pathfinder::new(j.api.clone());
-            let result = load_track_credits(&pf, &uri)
-                .await
-                .map_err(|_| "Couldn't load credits.");
+            let result = tokio::time::timeout(
+                Duration::from_secs(40),
+                load_track_credits(&pf, &uri),
+            )
+            .await
+            .map_err(|_| tr("Request timed out. Try again."))
+            .and_then(|x| x.map_err(|_| tr("Couldn't load credits.")));
             j.send(Event::Credits(uri, result));
         });
     }

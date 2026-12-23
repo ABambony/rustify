@@ -874,6 +874,10 @@ impl Context {
         }
     }
 
+    /// Lets only the widgets drawn after this take keyboard focus (for modal dialogs).
+    pub fn clear_focus_list(&mut self) {
+        self.focus_list.clear();
+    }
     /// Lets `id` take keyboard focus with Tab. Call it every frame the widget is
     /// visible.
     pub fn focusable(&mut self, id: Id) {
@@ -1340,6 +1344,20 @@ impl Context {
     pub fn set_popup(&mut self, id: Id, open: bool) {
         self.open_popups.insert(id, open);
         self.repaint = true;
+    }
+    /// Closes every open popup. Returns whether any popup was open.
+    pub fn close_popups(&mut self) -> bool {
+        let mut any = false;
+        for open in self.open_popups.values_mut() {
+            if *open {
+                *open = false;
+                any = true;
+            }
+        }
+        if any {
+            self.repaint = true;
+        }
+        any
     }
     /// Opens the popup `id` if it is closed, and closes it if it is open.
     pub fn toggle_popup(&mut self, id: Id) {

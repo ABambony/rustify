@@ -177,11 +177,14 @@ pub fn tooltip(ctx: &mut Context, id: Id, anchor: Rect, text: &str) {
         s.t = ctx.time;
     }
     s.frame = ctx.frame;
-    ctx.set(key, s);
-    let wait = 0.45;
     if ctx.input.down {
+        // A press dismisses the hint and restarts its delay once released.
+        s.t = ctx.time;
+        ctx.set(key, s);
         return;
     }
+    ctx.set(key, s);
+    let wait = 0.45;
     let t = ((ctx.time - s.t - wait) / 0.16).clamp(0.0, 1.0) as f32;
     if t < 1.0 {
         ctx.request_repaint();

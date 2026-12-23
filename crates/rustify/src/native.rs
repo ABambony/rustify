@@ -11,6 +11,24 @@ use windows::{
     Win32::{Media::MediaFoundation::*, System::Com::*, UI::Shell::*},
 };
 
+/// Every track needs a few short-lived buffers of many megabytes. After the
+/// first ones glibc raises its mmap threshold and serves the rest from
+/// per-thread arenas, which rarely shrink. A fixed threshold keeps large
+/// buffers in their own mappings, returned to the system when freed.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn tune_allocator() {
+    extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_MMAP_THRESHOLD: i32 = -3;
+    unsafe {
+        mallopt(M_MMAP_THRESHOLD, 1 << 20);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn tune_allocator() {}
+
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn pick_folder() -> Option<String> {
     use std::process::Command;
@@ -35,9 +53,12 @@ pub fn pick_folder() -> Option<String> {
 #[cfg(target_os = "macos")]
 pub fn pick_folder() -> Option<String> {
     use std::process::Command;
-    let script = r#"POSIX path of (choose folder with prompt "Choose a music folder")"#;
+    let script = format!(
+        r#"POSIX path of (choose folder with prompt "{}")"#,
+        crate::i18n::tr("Choose a music folder")
+    );
     let out = Command::new("osascript")
-        .args(["-e", script])
+        .args(["-e", script.as_str()])
         .output()
         .ok()?;
     if !out.status.success() {

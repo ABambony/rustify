@@ -123,13 +123,13 @@ fn fetch_latest() -> Result<Option<UpdateRelease>, String> {
         .find(|a| a.name == wanted)
         .ok_or_else(|| format!("release {} has no asset {wanted}", release.tag_name))?;
     if asset.size == 0 || asset.size > MAX_UPDATE_BYTES {
-        return Err("release asset has an invalid size".into());
+        return Err(tr("release asset has an invalid size").into());
     }
     let sums_asset = release
         .assets
         .iter()
         .find(|a| a.name == "SHA256SUMS.txt")
-        .ok_or("release has no SHA256SUMS.txt")?;
+        .ok_or(tr("release has no SHA256SUMS.txt"))?;
     let sums = client
         .get(&sums_asset.browser_download_url)
         .send()
@@ -259,7 +259,7 @@ fn download_to_part(
         if progress.cancel.load(Ordering::Relaxed) {
             drop(file);
             let _ = fs::remove_file(part);
-            return Err("Canceled".into());
+            return Err(tr("Canceled").into());
         }
         let n = match response.read(&mut buf) {
             Ok(0) => break,
@@ -274,7 +274,7 @@ fn download_to_part(
         if total > release.size || total > MAX_UPDATE_BYTES {
             drop(file);
             let _ = fs::remove_file(part);
-            return Err("Downloaded update has an unexpected size".into());
+            return Err(tr("Downloaded update has an unexpected size").into());
         }
         if let Err(e) = file.write_all(&buf[..n]) {
             drop(file);
@@ -305,14 +305,14 @@ fn download_to_part(
         .collect();
     if hex != release.sha256 {
         let _ = fs::remove_file(part);
-        return Err("Update checksum mismatch".into());
+        return Err(tr("Update checksum mismatch").into());
     }
     Ok(())
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn finalize_update(_r: &UpdateRelease, _part: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
-    Err("Automatic updates aren't supported on this platform".into())
+    Err(tr("Automatic updates aren't supported on this platform").into())
 }
 
 #[cfg(target_os = "windows")]
@@ -401,7 +401,7 @@ fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, Stri
     if !status.success() {
         let _ = fs::remove_dir_all(&extract);
         let _ = fs::remove_file(part);
-        return Err("Couldn't unpack the update".into());
+        return Err(tr("Couldn't unpack the update").into());
     }
     let mut app = None;
     if let Ok(entries) = fs::read_dir(&extract) {
@@ -416,7 +416,7 @@ fn finalize_update(r: &UpdateRelease, part: &Path) -> Result<StagedInstall, Stri
     let Some(found) = app else {
         let _ = fs::remove_dir_all(&extract);
         let _ = fs::remove_file(part);
-        return Err("Update archive has no Rustify.app".into());
+        return Err(tr("Update archive has no Rustify.app").into());
     };
     let new_app = work.join(format!("Rustify-{}.app", r.version));
     if new_app.exists() {
@@ -645,6 +645,7 @@ pub struct Updater {
     status: String,
     opened: f64,
     closing_at: Option<f64>,
+    restarting: bool,
 }
 
 impl Default for Updater {
@@ -660,6 +661,7 @@ impl Default for Updater {
             status: String::new(),
             opened: 0.,
             closing_at: None,
+            restarting: false,
         }
     }
 }
@@ -686,7 +688,7 @@ impl Updater {
         }
         self.failed = None;
         self.ready = None;
-        self.status = "Checking for updates…".into();
+        self.status = tr("Checking for updates…").into();
         self.manual = manual;
         let (tx, rx) = mpsc::channel();
         self.check_rx = Some(rx);
@@ -712,29 +714,43 @@ impl Updater {
         self.offer.is_some() && self.closing_at.is_none()
     }
 
+    pub fn checking(&self) -> bool {
+        self.check_rx.is_some()
+    }
+
+    pub fn restarting(&self) -> bool {
+        self.restarting
+    }
+
     pub fn summary(&self) -> String {
-        if self.check_rx.is_some() {
-            return "Checking for updates…".into();
+        if self.checking() {
+            return tr("Checking for updates…").into();
         }
         if let Some(t) = &self.transfer {
             let total = self.offer.as_ref().map_or(1, |r| r.size.max(1));
             let pct = (t.progress.bytes.load(Ordering::Relaxed) as f32 / total as f32 * 100.)
                 .clamp(0., 100.);
-            return format!("Downloading update… {:.0}%", pct);
+            return tf(
+                "Downloading update… {pct}%",
+                &[("pct", &format!("{pct:.0}"))],
+            );
         }
         if self.ready.is_some() {
-            return "Update ready to install".into();
+            return tr("Update ready to install").into();
         }
         if self.failed.is_some() {
-            return "Couldn’t update. Try again.".into();
+            return tr("Couldn’t update. Try again.").into();
         }
         if let Some(r) = &self.offer {
             if self.closing_at.is_none() {
-                return format!("Update available: Rustify {}", r.version);
+                return tf(
+                    "Update available: Rustify {version}",
+                    &[("version", &r.version)],
+                );
             }
         }
         if self.status.is_empty() {
-            "Updates arrive through GitHub Releases".into()
+            tr("Updates arrive through GitHub Releases").into()
         } else {
             self.status.clone()
         }
@@ -749,6 +765,7 @@ impl Updater {
         }
         self.ready = None;
         self.failed = None;
+        self.status.clear();
         self.closing_at = Some(now);
     }
 
@@ -778,7 +795,9 @@ impl Updater {
             let polled = match self.check_rx.as_ref().unwrap().try_recv() {
                 Ok(r) => Some(Ok(r)),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err("update check stopped".to_string())),
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err(tr("update check stopped").to_string()))
+                }
             };
             match polled {
                 None => ctx.request_repaint_after(Duration::from_millis(120)),
@@ -786,7 +805,10 @@ impl Updater {
                     self.check_rx = None;
                     match result {
                         Ok(Ok(Some(release))) => {
-                            self.status = format!("Update available: Rustify {}", release.version);
+                            self.status = tf(
+                                "Update available: Rustify {version}",
+                                &[("version", &release.version)],
+                            );
                             self.offer = Some(release);
                             self.opened = now;
                             self.closing_at = None;
@@ -794,15 +816,15 @@ impl Updater {
                             self.ready = None;
                         }
                         Ok(Ok(None)) => {
-                            self.status = "Rustify is up to date".into();
+                            self.status = tr("Rustify is up to date").into();
                             if self.manual {
-                                ctx.toast(Some(Icon::Check), "Rustify is up to date");
+                                ctx.toast(Some(Icon::Check), tr("Rustify is up to date"));
                             }
                         }
                         Ok(Err(_)) | Err(_) => {
-                            self.status = "Couldn’t check for updates".into();
+                            self.status = tr("Couldn’t check for updates").into();
                             if self.manual {
-                                ctx.toast(Some(Icon::Warning), "Couldn’t check for updates");
+                                ctx.toast(Some(Icon::Warning), tr("Couldn’t check for updates"));
                             }
                         }
                     }
@@ -814,7 +836,9 @@ impl Updater {
             let polled = match self.transfer.as_ref().unwrap().rx.try_recv() {
                 Ok(r) => Some(r),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err("update download stopped".to_string())),
+                Err(TryRecvError::Disconnected) => {
+                    Some(Err(tr("update download stopped").to_string()))
+                }
             };
             match polled {
                 None => ctx.request_repaint_after(Duration::from_millis(50)),
@@ -824,11 +848,11 @@ impl Updater {
                         Ok(staged) => {
                             self.ready = Some(staged);
                             self.failed = None;
-                            self.status = "Update ready to install".into();
+                            self.status = tr("Update ready to install").into();
                         }
                         Err(e) => {
                             self.failed = Some(e);
-                            self.status = "Couldn’t download the update".into();
+                            self.status = tr("Couldn’t download the update").into();
                         }
                     }
                 }
@@ -854,6 +878,7 @@ impl Updater {
             self.closing_at = None;
             self.failed = None;
             self.ready = None;
+            self.status.clear();
             return false;
         }
         if t < 1. {
@@ -924,7 +949,7 @@ impl Updater {
                 center(
                     ui,
                     sub(full, 16., 24., full.width() - 32., 40.),
-                    "Update Available",
+                    tr("Update Available"),
                     27.,
                     Weight::Bold,
                     WHITE,
@@ -933,21 +958,26 @@ impl Updater {
                     format!(
                         "{}  ·  {:.0}%",
                         if paused {
-                            "Paused"
+                            tr("Paused")
                         } else {
-                            "Downloading update"
+                            tr("Downloading update")
                         },
                         fraction * 100.
                     )
                 } else if ready {
-                    format!("Rustify {}  ·  Download complete", release.version)
+                    tf(
+                        "Rustify {version}  ·  Download complete",
+                        &[("version", &release.version)],
+                    )
                 } else if failed {
-                    "Couldn’t download the update".to_string()
+                    tr("Couldn’t download the update").to_string()
                 } else {
-                    format!(
-                        "Rustify {}  ·  {:.1} MB",
-                        release.version,
-                        release.size as f64 / 1_000_000.
+                    tf(
+                        "Rustify {version}  ·  {size} MB",
+                        &[
+                            ("version", &release.version),
+                            ("size", &format!("{:.1}", release.size as f64 / 1_000_000.)),
+                        ],
                     )
                 };
                 center(
@@ -960,16 +990,16 @@ impl Updater {
                 );
                 let primary_label = if downloading {
                     if paused {
-                        "Resume"
+                        tr("Resume")
                     } else {
-                        "Pause"
+                        tr("Pause")
                     }
                 } else if ready {
-                    "Update & Restart"
+                    tr("Update & Restart")
                 } else if failed {
-                    "Try Again"
+                    tr("Try Again")
                 } else {
-                    "Update Now"
+                    tr("Update Now")
                 };
                 clicked_primary = update_primary(
                     ui,
@@ -980,11 +1010,11 @@ impl Updater {
                     paused,
                 );
                 let secondary = if downloading {
-                    "Cancel"
+                    tr("Cancel")
                 } else if ready {
-                    "Not Now"
+                    tr("Not Now")
                 } else {
-                    "Not Now"
+                    tr("Not Now")
                 };
                 clicked_secondary =
                     update_secondary(ui, sub(full, 26., 188., full.width() - 52., 52.), secondary);
@@ -998,13 +1028,14 @@ impl Updater {
                 match staged.install() {
                     Ok(()) => {
                         self.installed = true;
+                        self.restarting = true;
                         ctx.host_commands
                             .push(rust_glass::context::HostCommand::Close);
                     }
                     Err(e) => {
                         drop(staged);
                         self.failed = Some(e);
-                        self.status = "Couldn’t install the update".into();
+                        self.status = tr("Couldn’t install the update").into();
                     }
                 }
             } else if let Some(release) = self.offer.clone() {
@@ -1065,19 +1096,36 @@ pub(super) fn update_primary(
         ui.ctx.request_repaint();
     }
     let body = r.shrink(press * 1.5);
+    let theme = css::active();
+    let op = theme.button_opacity.unwrap_or(1.0);
+    let fg = theme.button_active_color.unwrap_or(Color::WHITE).fade(op);
     {
         let mut p = ui.painter();
         if t < 0.98 {
-            let base = Color::hex(0x4f95ff).lerp(Color::hex(0x6cb2ff), hover);
-            let bottom = Color::hex(0x2f70f2).lerp(Color::hex(0x4e92ff), hover);
-            p.shadow(
-                body,
-                Corner::Capsule,
-                15.,
-                Color::hex(0x3f7dff).fade((0.28 + 0.12 * hover) * (1. - t)),
-            );
+            let default_base = Color::hex(0x4f95ff).lerp(Color::hex(0x6cb2ff), hover);
+            let default_bottom = Color::hex(0x2f70f2).lerp(Color::hex(0x4e92ff), hover);
+            let base = theme
+                .button_active_bg
+                .map(|c| c.lerp(Color::white(c.a), hover * 0.14))
+                .unwrap_or(default_base)
+                .fade(op);
+            let bottom = theme
+                .button_active_bg_bottom
+                .or(theme.button_active_bg)
+                .map(|c| c.lerp(Color::white(c.a), hover * 0.14))
+                .unwrap_or(default_bottom)
+                .fade(op);
+            let glow = theme
+                .button_active_bg
+                .unwrap_or(Color::hex(0x3f7dff))
+                .fade((0.28 + 0.12 * hover) * (1. - t) * op);
+            let border = theme
+                .button_border
+                .unwrap_or_else(|| Color::white(0.18 * (1. - t)))
+                .fade(op);
+            p.shadow(body, Corner::Capsule, 15., glow);
             p.gradient(body, Corner::Capsule, base, bottom, vec2(0.15, 1.));
-            p.stroke(body, Corner::Capsule, 1., Color::white(0.18 * (1. - t)));
+            p.stroke(body, Corner::Capsule, 1., border);
         }
         if t > 0.01 {
             let c = Color::white(t);
@@ -1102,7 +1150,7 @@ pub(super) fn update_primary(
     }
     if t < 0.6 {
         let alpha = ((0.6 - t) / 0.6).clamp(0., 1.);
-        center(ui, body, label, 18., Weight::Bold, Color::WHITE.fade(alpha));
+        center(ui, body, label, 18., Weight::Bold, fg.fade(alpha));
     }
     ui.focus_ring(id, r, Corner::Capsule);
     response.clicked()
@@ -1125,17 +1173,39 @@ pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
         .ctx
         .animate_bool(id.with("down"), response.held, Tuning::PRESS);
     let body = slot.shrink(press * 1.5);
+    let theme = css::active();
+    let op = theme.button_opacity.unwrap_or(1.0);
+    let base_top = theme
+        .button_bg
+        .unwrap_or_else(|| Color::white(0.13 + 0.07 * hover));
+    let base_bottom = theme
+        .button_bg_bottom
+        .or(theme.button_bg)
+        .unwrap_or_else(|| Color::white(0.085 + 0.06 * hover));
+    let (top, bottom) = if let Some(hov) = theme.button_hover_bg {
+        (base_top.lerp(hov, hover), base_bottom.lerp(hov, hover))
+    } else {
+        (base_top, base_bottom)
+    };
+    let border = theme
+        .button_border
+        .unwrap_or_else(|| Color::white(0.10 + 0.08 * hover))
+        .fade(op);
+    let fg = theme
+        .button_color
+        .unwrap_or_else(|| Color::WHITE.fade(0.94))
+        .fade(op);
     let mut p = ui.painter();
     p.gradient(
         body,
         Corner::Capsule,
-        Color::white(0.13 + 0.07 * hover),
-        Color::white(0.085 + 0.06 * hover),
+        top.fade(op),
+        bottom.fade(op),
         vec2(0.15, 1.),
     );
-    p.stroke(body, Corner::Capsule, 1., Color::white(0.10 + 0.08 * hover));
+    p.stroke(body, Corner::Capsule, 1., border);
     drop(p);
-    center(ui, body, label, 17., Weight::Bold, Color::WHITE.fade(0.94));
+    center(ui, body, label, 17., Weight::Bold, fg);
     ui.focus_ring(id, slot, Corner::Capsule);
     response.clicked()
 }
@@ -1239,8 +1309,8 @@ impl News {
                 let a = ui.available();
                 welcome_header(
                     ui,
-                    "Rustify updated",
-                    &format!("What’s new in {CURRENT_VERSION}"),
+                    tr("Rustify updated"),
+                    &tf("What’s new in {version}", &[("version", CURRENT_VERSION)]),
                     t,
                     false,
                 );
@@ -1258,8 +1328,14 @@ impl News {
                         WHITE,
                     );
                 }
-                done |=
-                    update_primary(ui, sub(a, 0., 306., a.width(), 58.), "OK", false, 0., false);
+                done |= update_primary(
+                    ui,
+                    sub(a, 0., 306., a.width(), 58.),
+                    tr("OK"),
+                    false,
+                    0.,
+                    false,
+                );
             });
         if t >= 0.95 || done {
             if let Some(dir) = self.pending.take() {

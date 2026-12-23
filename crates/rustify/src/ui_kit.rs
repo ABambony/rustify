@@ -7,6 +7,21 @@ pub const ACCENT: Color = Color::hex(0xc0adff);
 pub const INK: Color = Color::hex(0x1b1033);
 pub const PINK: Color = Color::hex(0xff83ac);
 pub const UV: Rect = rect(0., 0., 1., 1.);
+pub fn accent_color() -> Color {
+    css::active().accent.unwrap_or(ACCENT)
+}
+pub fn text_color() -> Color {
+    css::active().text.unwrap_or(WHITE)
+}
+pub fn muted_color() -> Color {
+    css::active().muted.unwrap_or(MUTED)
+}
+pub fn faint_color() -> Color {
+    css::active().faint.unwrap_or(FAINT)
+}
+pub fn ink_color() -> Color {
+    css::active().ink.unwrap_or(INK)
+}
 /// Sizes and glass of the layout, in points. The lab build changes them while the app runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "lab", derive(serde::Serialize, serde::Deserialize))]
@@ -57,21 +72,21 @@ pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
     let (w, h) = (s.width(), s.height());
     let (hue, sat, _) = Color::hex(color).to_hsv();
     let c = Color::from_hsv(hue, sat.max(0.52), 0.84);
+    let theme = css::active();
+    let top = theme.bg_top.unwrap_or(Color::hex(0x211c38));
+    let bottom = theme.bg_bottom.unwrap_or(Color::hex(0x090911));
+    let glow_col = theme.bg_glow.unwrap_or_else(|| c.fade(0.46));
     let mut p = ctx.background();
-    p.gradient(
-        s,
-        0.,
-        Color::hex(0x211c38),
-        Color::hex(0x090911),
-        vec2(0.25, 1.),
-    );
-    p.image(
-        Rect::from_center_size(vec2(w * 0.68, h * 0.04), vec2(w * 1.7, h * 1.6)),
-        0.,
-        g,
-        UV,
-        c.fade(0.46),
-    );
+    p.gradient(s, 0., top, bottom, vec2(0.25, 1.));
+    if glow_col.a > 0.001 {
+        p.image(
+            Rect::from_center_size(vec2(w * 0.68, h * 0.04), vec2(w * 1.7, h * 1.6)),
+            0.,
+            g,
+            UV,
+            glow_col,
+        );
+    }
 }
 pub fn welcome_panel(id: impl Hash, screen: Rect, t: f32, offset: f32) -> Panel {
     let area = Rect::from_center_size(
@@ -139,11 +154,27 @@ pub fn row(ui: &mut Ui, h: f32) -> Rect {
 pub fn sub(a: Rect, x: f32, y: f32, w: f32, h: f32) -> Rect {
     rect(a.left() + x, a.top() + y, w, h)
 }
+fn themed_text_color(c: Color) -> Color {
+    let theme = css::active();
+    if c == WHITE {
+        theme.text.unwrap_or(c)
+    } else if c == MUTED {
+        theme.muted.unwrap_or(c)
+    } else if c == FAINT {
+        theme.faint.unwrap_or(c)
+    } else if c == ACCENT {
+        theme.accent.unwrap_or(c)
+    } else if c == INK {
+        theme.ink.unwrap_or(c)
+    } else {
+        c
+    }
+}
 pub fn text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color) {
-    draw_text(ui, a, s, size, weight, c, false)
+    draw_text(ui, a, s, size, weight, themed_text_color(c), false)
 }
 pub fn center(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color) {
-    draw_text(ui, a, s, size, weight, c, true)
+    draw_text(ui, a, s, size, weight, themed_text_color(c), true)
 }
 fn draw_text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color, mid: bool) {
     if s.is_empty() || a.width() < 4. || !a.intersects(&ui.clip) {
@@ -204,7 +235,9 @@ pub fn link_text_ex(
     }
     let b = rect(a.left(), a.top(), w, a.height());
     let (r, h) = hit(ui, key, b, label);
-    let c = base.lerp(ACCENT, h);
+    let base = themed_text_color(base);
+    let accent = accent_color();
+    let c = base.lerp(accent, h);
     draw_text(ui, b, label, size, weight, c, false);
     if h > 0.01 {
         let y = a.center().y + size * 0.52 + 1.;
@@ -212,7 +245,7 @@ pub fn link_text_ex(
             vec2(b.left(), y),
             vec2(b.right(), y),
             1.25,
-            ACCENT.fade(h.min(1.)),
+            accent.fade(h.min(1.)),
         );
     }
     (r.clicked(), r.secondary_clicked)
@@ -237,9 +270,10 @@ pub fn artist_links(
     targets: &mut Vec<(Rect, ArtistRef)>,
 ) -> Option<ArtistHit> {
     if artists.is_empty() {
-        text(ui, a, fallback, size, weight, base);
+        text(ui, a, i18n::label(fallback), size, weight, base);
         return None;
     }
+    let base = themed_text_color(base);
     let mut clicked = None;
     let mut x = a.left();
     let style = TextStyle::new(size).weight(weight);
@@ -286,6 +320,15 @@ pub fn artist_links(
 pub fn verified_badge(ui: &mut Ui, center: Vec2, size: f32) {
     let mut p = ui.painter();
     p.icon(center, size, Icon::VerifiedBadge, Color::hex(0xc5f0c9));
+}
+
+/// Draws the explicit-content badge at the start of `a` and returns the
+/// horizontal offset for the following text.
+pub fn explicit_badge(ui: &mut Ui, a: Rect) -> f32 {
+    let badge = rect(a.left(), a.center().y - 9., 19., 18.);
+    ui.painter().fill(badge, 5.5, Color::white(0.26));
+    center(ui, badge, "E", 12.5, Weight::Bold, WHITE);
+    24.
 }
 
 #[derive(Clone)]
@@ -480,7 +523,7 @@ pub fn draw_bio(
                 layout.line_h,
             );
             let (r, h) = hit(ui, id.with(("bio-link", i)), a, &w.text);
-            let c = WHITE.lerp(ACCENT, h);
+            let c = text_color().lerp(accent_color(), h);
             ui.painter().text(pos, &l, c);
             if h > 0.01 {
                 let y = origin.y + w.y + size * 1.16;
@@ -488,7 +531,7 @@ pub fn draw_bio(
                     vec2(a.left(), y),
                     vec2(a.left() + a.width(), y),
                     1.2,
-                    ACCENT.fade(h.min(1.)),
+                    accent_color().fade(h.min(1.)),
                 );
             }
             if r.clicked() {
@@ -507,7 +550,7 @@ pub fn heading(ui: &mut Ui, s: &str) {
 }
 pub fn para(ui: &mut Ui, s: &str) {
     if !s.is_empty() {
-        ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), MUTED);
+        ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
     }
 }
 pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32) {
@@ -531,38 +574,55 @@ pub fn press(ui: &mut Ui, r: &Response) -> f32 {
         .animate_bool(r.id.with("down"), r.held, Tuning::PRESS)
 }
 pub fn surface(ui: &mut Ui, a: Rect, r: f32, t: f32) {
+    let theme = css::active();
+    let op = theme.surface_opacity.unwrap_or(1.0);
+    let top = theme
+        .surface_bg
+        .unwrap_or_else(|| Color::white(0.105 + t * 0.082))
+        .fade(op);
+    let bottom = theme
+        .surface_bg_bottom
+        .or(theme.surface_bg)
+        .unwrap_or_else(|| Color::white(0.05 + t * 0.07))
+        .fade(op);
+    let border = theme
+        .surface_border
+        .unwrap_or_else(|| Color::white(0.105 + t * 0.10))
+        .fade(op);
     let mut p = ui.painter();
-    p.gradient(
-        a,
-        r,
-        Color::white(0.105 + t * 0.082),
-        Color::white(0.05 + t * 0.07),
-        vec2(0.4, 1.),
-    );
-    p.stroke(a, r, 1., Color::white(0.105 + t * 0.10))
+    p.gradient(a, r, top, bottom, vec2(0.4, 1.));
+    p.stroke(a, r, 1., border)
 }
 pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, label);
     let d = press(ui, &r);
     let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SMOOTH);
     let b = a.shrink(d * 2.);
-    let c = if i == Icon::Heart { PINK } else { ACCENT };
+    let acc = accent_color();
+    let txt = text_color();
+    let mut muted = muted_color();
+    let theme = css::active();
+    if let Some(c) = theme.icon_color {
+        muted = c;
+    }
+    let c = if i == Icon::Heart { PINK } else { acc };
     let mode = matches!(i, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne);
     let mut p = ui.painter();
     if mode {
         p.gradient(
             b,
             Corner::Capsule,
-            WHITE.fade(h * 0.13 + t * 0.13),
-            ACCENT.fade(h * 0.08 + t * 0.075),
+            txt.fade(h * 0.13 + t * 0.13),
+            acc.fade(h * 0.08 + t * 0.075),
             vec2(0.16, 1.),
         );
-        p.stroke(b, Corner::Capsule, 1., ACCENT.fade(t * 0.26));
+        p.stroke(b, Corner::Capsule, 1., acc.fade(t * 0.26));
+    } else if let Some(hbg) = theme.icon_hover_bg {
+        p.fill(b, Corner::Capsule, hbg.fade((h * 0.6 + t * 0.55).min(1.0)));
     } else {
         p.fill(b, Corner::Capsule, Color::white(h * 0.115 + t * 0.065));
     }
-    let side = b.width().min(b.height());
-    // Keep toolbar glyphs on the same raster and pixel grid throughout the press.
+    let side = a.width().min(a.height());
     let size = match i {
         Icon::TrackDetails
         | Icon::Lyrics
@@ -577,29 +637,42 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
             }
         }
         Icon::Volume | Icon::VolumeLow | Icon::VolumeX => 22.,
-        _ if mode => side.min(40.) * (0.63 + 0.025 * h),
-        _ => side * (0.56 + 0.035 * h),
+        _ if mode => side.min(40.) * 0.63,
+        _ => side * 0.56,
     };
-    p.icon(a.center(), size, i, MUTED.lerp(WHITE, h).lerp(c, t));
+    p.icon(a.center(), size, i, muted.lerp(txt, h).lerp(c, t));
     if r.hovered && !label.is_empty() {
         tooltip(ui.ctx, r.id, r.rect, label)
     }
     r.clicked()
 }
 pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bool {
-    let (r, h) = hit(ui, key, a, if on { "Pause" } else { "Play" });
+    let (r, h) = hit(ui, key, a, if on { tr("Pause") } else { tr("Play") });
     let d = press(ui, &r);
     let t = ui.ctx.animate_bool(r.id.with("play"), on, Tuning::PRESS);
     let b = a.expand(1.45 * h - 2.8 * d);
+    let theme = css::active();
+    let op = theme.button_opacity.unwrap_or(1.0);
+    let top = theme
+        .play_bg
+        .or(theme.button_active_bg)
+        .unwrap_or_else(text_color)
+        .fade(op);
+    let bottom = theme
+        .play_bg_bottom
+        .or(theme.play_bg)
+        .or(theme.button_active_bg_bottom)
+        .or(theme.button_active_bg)
+        .unwrap_or(Color::hex(0xdacfff))
+        .fade(op);
+    let fg = theme
+        .play_color
+        .or(theme.button_active_color)
+        .unwrap_or_else(ink_color)
+        .fade(op);
     let mut p = ui.painter();
-    p.shadow(b, Corner::Capsule, 12., Color::black(0.28));
-    p.gradient(
-        b,
-        Corner::Capsule,
-        WHITE,
-        Color::hex(0xdacfff),
-        vec2(0.25, 1.),
-    );
+    p.shadow(b, Corner::Capsule, 12., Color::black(0.28 * op));
+    p.gradient(b, Corner::Capsule, top, bottom, vec2(0.25, 1.));
     if !loading {
         for (i, k) in [(Icon::Pause, t), (Icon::Play, 1. - t)] {
             if k > 0.01 {
@@ -607,13 +680,13 @@ pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bo
                     a.center(),
                     b.width() * 0.55 * (0.6 + k * 0.4),
                     i,
-                    INK.fade(k.min(1.)),
+                    fg.fade(k.min(1.)),
                 )
             }
         }
     } else {
         ui.in_rect(r.id.with("wait"), a.shrink(a.width() * 0.24), |ui| {
-            ui.add(Spinner::new().size(a.width() * 0.52).color(INK));
+            ui.add(Spinner::new().size(a.width() * 0.52).color(fg));
         });
     }
     r.clicked()
@@ -623,16 +696,46 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     let d = press(ui, &r);
     let t = ui.ctx.animate_bool(r.id.with("sel"), on, Tuning::SNAP);
     let b = a.shrink(1.7 * d - 0.7 * h);
-    let c = WHITE.lerp(INK, t);
+    let theme = css::active();
+    let op = theme.button_opacity.unwrap_or(1.0);
+    let fg_normal = theme.button_color.unwrap_or_else(text_color);
+    let fg_active = theme.button_active_color.unwrap_or_else(ink_color);
+    let c = fg_normal.lerp(fg_active, t).fade(op);
+    let base_top = theme
+        .button_bg
+        .unwrap_or_else(|| Color::white(0.13 + h * 0.1));
+    let base_bottom = theme
+        .button_bg_bottom
+        .or(theme.button_bg)
+        .unwrap_or_else(|| Color::white(0.065 + h * 0.08));
+    let (norm_top, norm_bottom) = if let Some(hov) = theme.button_hover_bg {
+        (base_top.lerp(hov, h), base_bottom.lerp(hov, h))
+    } else if theme.button_bg.is_some() {
+        (
+            base_top.lerp(Color::white(base_top.a), h * 0.18),
+            base_bottom.lerp(Color::white(base_bottom.a), h * 0.18),
+        )
+    } else {
+        (base_top, base_bottom)
+    };
+    let act_top = theme.button_active_bg.unwrap_or_else(text_color);
+    let act_bottom = theme
+        .button_active_bg_bottom
+        .or(theme.button_active_bg)
+        .unwrap_or(Color::hex(0xd8ceff));
+    let border = theme
+        .button_border
+        .unwrap_or_else(|| Color::white(0.13 + h * 0.09))
+        .fade(op);
     let mut p = ui.painter();
     p.gradient(
         b,
         Corner::Capsule,
-        Color::white(0.13 + h * 0.1).lerp(WHITE, t),
-        Color::white(0.065 + h * 0.08).lerp(Color::hex(0xd8ceff), t),
+        norm_top.lerp(act_top, t).fade(op),
+        norm_bottom.lerp(act_bottom, t).fade(op),
         vec2(0.1, 1.),
     );
-    p.stroke(b, Corner::Capsule, 1., Color::white(0.13 + h * 0.09));
+    p.stroke(b, Corner::Capsule, 1., border);
     let mut label = b.shrink2(vec2(8., 0.));
     if let Some(i) = i {
         let width = ui
@@ -674,16 +777,16 @@ pub fn bars(ui: &mut Ui, mid: Vec2, size: f32, playing: bool) {
     for (i, rest) in [0.35, 0.73, 1., 0.62, 0.34].into_iter().enumerate() {
         let k = if moving { rest * (0.62 + 0.38 * (time * 5.2 + i as f32 * 1.7).sin()) } else { rest * 0.8 };
         let b = Rect::from_center_size(mid + vec2((i as f32 - 2.) * size * 0.2, 0.), vec2(size * 0.12, size * k));
-        p.fill(b, Corner::Capsule, ACCENT);
+        p.fill(b, Corner::Capsule, accent_color());
     }
 }
 
 /// A centered message with its action right below it.
 pub fn state(ui: &mut Ui, i: Icon, title: &str, detail: &str, action: Option<(&str, Icon)>) -> bool {
     let a = row(ui, if action.is_some() { 226. } else { 164. });
-    ui.painter().icon(vec2(a.center().x, a.top() + 56.), 34., i, MUTED);
-    center(ui, sub(a, 0., 86., a.width(), 28.), title, 18., Weight::Semibold, WHITE);
-    center(ui, sub(a, 0., 114., a.width(), 24.), detail, 14., Weight::Regular, MUTED);
+    ui.painter().icon(vec2(a.center().x, a.top() + 56.), 34., i, muted_color());
+    center(ui, sub(a, 0., 86., a.width(), 28.), title, 18., Weight::Semibold, text_color());
+    center(ui, sub(a, 0., 114., a.width(), 24.), detail, 14., Weight::Regular, muted_color());
     action.is_some_and(|(label, i)| {
         let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 58.;
         pill(ui, label, Rect::from_center_size(vec2(a.center().x, a.top() + 176.), vec2(w, 38.)), label, Some(i), true)
@@ -777,8 +880,8 @@ pub fn chip(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, size: f32, on: bool) 
     let (r, h) = hit(ui, key, a, s);
     let d = press(ui, &r);
     let t = ui.ctx.animate_bool(r.id.with("sel"), on, Tuning::SNAP);
-    ui.painter().fill(a.shrink(d), Corner::Capsule, Color::white(0.09 + 0.07 * h).lerp(WHITE, t));
-    center(ui, a, s, size, Weight::Semibold, WHITE.lerp(INK, t));
+    ui.painter().fill(a.shrink(d), Corner::Capsule, Color::white(0.09 + 0.07 * h).lerp(text_color(), t));
+    center(ui, a, s, size, Weight::Semibold, text_color().lerp(ink_color(), t));
     r.clicked()
 }
 
@@ -796,7 +899,7 @@ pub fn cover_radius(width: f32) -> f32 {
 }
 pub fn folder_art(ui: &mut Ui, a: Rect) {
     ui.painter().fill(a, cover_radius(a.width()), Color::white(0.1));
-    ui.painter().icon(a.center(), a.width() * 0.44, Icon::Folder, ACCENT)
+    ui.painter().icon(a.center(), a.width() * 0.44, Icon::Folder, accent_color())
 }
 pub fn spinner(ui: &mut Ui, mid: Vec2, alpha: f32) {
     let tick = (ui.ctx.time * 12.) as usize;
@@ -808,6 +911,21 @@ pub fn spinner(ui: &mut Ui, mid: Vec2, alpha: f32) {
             mid + d * 9.,
             mid + d * 16.,
             3.5,
+            Color::white(alpha * (1. - ((tick + 12 - i) % 12) as f32 * 0.073)),
+        )
+    }
+    ui.ctx.request_repaint_after(Duration::from_millis(75));
+}
+pub fn sized_spinner(ui: &mut Ui, mid: Vec2, alpha: f32, radius: f32) {
+    let tick = (ui.ctx.time * 12.) as usize;
+    let mut p = ui.painter();
+    for i in 0..12 {
+        let a = i as f32 * std::f32::consts::TAU / 12.;
+        let d = vec2(a.sin(), -a.cos());
+        p.line(
+            mid + d * (radius * 0.5625),
+            mid + d * radius,
+            3.5 * radius / 16.,
             Color::white(alpha * (1. - ((tick + 12 - i) % 12) as f32 * 0.073)),
         )
     }
@@ -1018,38 +1136,63 @@ impl Art {
         } else {
             self.previous = None
         }
-        if self.wall.is_none() || self.previous.is_none() && t < 1. {
+        let theme = css::active();
+        let solid_custom_bg = theme.has_custom_bg()
+            && theme.bg_top.map_or(true, |c| c.a >= 0.99)
+            && theme.bg_bottom.map_or(true, |c| c.a >= 0.99);
+        let wall_alpha = match theme.wallpaper_opacity {
+            Some(op) => op.clamp(0., 1.),
+            None if solid_custom_bg => 0.,
+            None => 1.,
+        };
+        if theme.has_custom_bg()
+            || self.wall.is_none()
+            || (self.previous.is_none() && t < 1.)
+            || wall_alpha < 0.999
+        {
             background(ctx, g, color)
         }
         let s = ctx.screen;
         let mut p = ctx.background();
         let uv = rect(0.03, 0.06, 0.94, 0.88);
-        if let Some(old) = self.previous {
-            p.image(
-                s,
-                0.,
-                old,
-                uv,
-                Color::white(if self.wall.is_none() { 1. - t } else { 1. }),
-            )
-        }
-        if let Some(new) = self.wall {
-            p.image(s, 0., new, uv, Color::white(t * t * (3. - 2. * t)))
-        }
-        if self.wall.is_some() || self.previous.is_some() {
-            p.gradient(
-                s,
-                0.,
-                Color::hex(0x080714).fade(0.48),
-                Color::hex(0x080714).fade(0.75),
-                vec2(-0.14, 1.),
-            );
-            drop(p);
-            // Bright covers get a second veil, as strong as grey text needs, that moves with the crossfade.
-            let bright = self.images.values().filter(|e| Some(e.blur) == self.wall).map(|e| e.light).fold(0., f32::max);
-            let bright = ctx.animate(Id::new("wall-light"), bright, Tuning::SMOOTH);
-            let veil = |kept: f32| Color::hex(0x080714).fade((1. - light / (bright * kept).max(1.)).clamp(0., 1.));
-            ctx.background().gradient(s, 0., veil(0.52), veil(0.25), vec2(-0.14, 1.))
+        if wall_alpha > 0.001 {
+            if let Some(old) = self.previous {
+                p.image(
+                    s,
+                    0.,
+                    old,
+                    uv,
+                    Color::white((if self.wall.is_none() { 1. - t } else { 1. }) * wall_alpha),
+                )
+            }
+            if let Some(new) = self.wall {
+                p.image(
+                    s,
+                    0.,
+                    new,
+                    uv,
+                    Color::white(t * t * (3. - 2. * t) * wall_alpha),
+                )
+            }
+            if self.wall.is_some() || self.previous.is_some() {
+                let ov = theme.bg_overlay_opacity.unwrap_or(1.);
+                p.gradient(
+                    s,
+                    0.,
+                    Color::hex(0x080714).fade(0.48 * wall_alpha * ov),
+                    Color::hex(0x080714).fade(0.75 * wall_alpha * ov),
+                    vec2(-0.14, 1.),
+                );
+                drop(p);
+                // Bright covers get a second veil, as strong as grey text needs, that moves with the crossfade.
+                let bright = self.images.values().filter(|e| Some(e.blur) == self.wall).map(|e| e.light).fold(0., f32::max);
+                let bright = ctx.animate(Id::new("wall-light"), bright, Tuning::SMOOTH);
+                let veil = |kept: f32| {
+                    Color::hex(0x080714)
+                        .fade((1. - light / (bright * kept).max(1.)).clamp(0., 1.) * wall_alpha * ov)
+                };
+                ctx.background().gradient(s, 0., veil(0.52), veil(0.25), vec2(-0.14, 1.))
+            }
         }
     }
     pub fn color(&self, art: &ImageSet) -> Option<u32> {

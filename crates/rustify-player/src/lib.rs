@@ -23,7 +23,32 @@ fn stream_title(track: &Track) -> String {
 fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
 }
-use std::collections::HashSet;
+
+fn relinked_uris() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn resolve_track_uri(sp: &SpClient, uri: &str) -> String {
+    if !uri.starts_with("spotify:track:") {
+        return uri.to_string();
+    }
+    if let Ok(guard) = relinked_uris().lock() {
+        if let Some(resolved) = guard.get(uri) {
+            return resolved.clone();
+        }
+    }
+    let resolved = sp.resolved_track_uri(uri).await;
+    if let Some(resolved) = resolved {
+        if let Ok(mut guard) = relinked_uris().lock() {
+            guard.insert(uri.to_string(), resolved.clone());
+            guard.insert(resolved.clone(), resolved.clone());
+        }
+        return resolved;
+    }
+    uri.to_string()
+}
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -160,6 +185,8 @@ pub enum PlayerCommand {
     AddToQueue(Track),
     /// Plays the item at this index of the published `upcoming` snapshot.
     PlayUpcoming(usize),
+    /// Moves a track within the user queue, context order or autoplay tail.
+    MoveUpcoming { from: usize, to: usize },
     AppendDj { revision: u64, tracks: Vec<Track> },
     SkipDjSpeech(bool),
     Stop,
@@ -299,6 +326,10 @@ impl Player {
 
     pub fn play_upcoming(&self, index: usize) {
         self.send(PlayerCommand::PlayUpcoming(index));
+    }
+
+    pub fn move_upcoming(&self, from: usize, to: usize) {
+        self.send(PlayerCommand::MoveUpcoming { from, to });
     }
 
     pub fn stop(&self) {
@@ -770,6 +801,91 @@ impl QueueModel {
         out
     }
 
+    /// Reorders an item inside the current upcoming snapshot. Tracks can move
+    /// within the user queue, the context order or the autoplay tail.
+    pub fn move_upcoming(&mut self, from: usize, to: usize) -> bool {
+        if from == to {
+            return false;
+        }
+        let items = self.upcoming(usize::MAX);
+        let (Some(a), Some(b)) = (items.get(from), items.get(to)) else {
+            return false;
+        };
+        match (a.source, b.source) {
+            (UpcomingSource::UserQueue(fi), UpcomingSource::UserQueue(ti)) => {
+                if fi >= self.up_next.len() || ti >= self.up_next.len() {
+                    return false;
+                }
+                let track = self.up_next.remove(fi);
+                self.up_next.insert(ti, track);
+                true
+            }
+            (UpcomingSource::Context(fi), UpcomingSource::Context(ti)) => {
+                if fi == ti {
+                    return false;
+                }
+                if self.shuffle {
+                    let Some(fp) = self.shuffle_order.iter().position(|x| *x == fi) else {
+                        return false;
+                    };
+                    let Some(tp) = self.shuffle_order.iter().position(|x| *x == ti) else {
+                        return false;
+                    };
+                    if fp <= self.shuffle_pos || tp <= self.shuffle_pos {
+                        return false;
+                    }
+                    let idx = self.shuffle_order.remove(fp);
+                    self.shuffle_order.insert(tp, idx);
+                    true
+                } else {
+                    if fi >= self.context_tracks.len()
+                        || ti >= self.context_tracks.len()
+                        || fi == self.context_index
+                        || ti == self.context_index
+                    {
+                        return false;
+                    }
+                    let current = self.context_index;
+                    let track = self.context_tracks.remove(fi);
+                    self.context_tracks.insert(ti, track);
+                    let mut c = current;
+                    if fi < c {
+                        c -= 1;
+                    }
+                    if ti <= c {
+                        c += 1;
+                    }
+                    self.context_index = c.min(self.context_tracks.len().saturating_sub(1));
+                    true
+                }
+            }
+            (UpcomingSource::Autoplay(fi), UpcomingSource::Autoplay(ti)) => {
+                if fi >= self.autoplay_tracks.len()
+                    || ti >= self.autoplay_tracks.len()
+                    || fi == ti
+                    || self.autoplay_current == Some(fi)
+                    || self.autoplay_current == Some(ti)
+                {
+                    return false;
+                }
+                let track = self.autoplay_tracks.remove(fi);
+                self.autoplay_tracks.insert(ti, track);
+                if let Some(cur) = self.autoplay_current {
+                    let mut c = cur;
+                    if fi < c {
+                        c -= 1;
+                    }
+                    if ti <= c {
+                        c += 1;
+                    }
+                    self.autoplay_current = Some(c);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Selects an item from the current upcoming snapshot by index.
     pub fn select_upcoming(&mut self, upcoming_index: usize) -> Option<Track> {
         let items = self.upcoming(usize::MAX);
@@ -871,8 +987,9 @@ impl Engine {
                     let Ok(permit) = permits.acquire_owned().await else {
                         return;
                     };
-                    if job.cache.open(&job.uri).is_none() {
-                        let _ = sp.fetch_decrypted_ogg_cached(&job.uri, Some(&job.cache)).await;
+                    let resolved = resolve_track_uri(&sp, &job.uri).await;
+                    if job.cache.open(&resolved).is_none() {
+                        let _ = sp.fetch_decrypted_ogg_cached(&resolved, Some(&job.cache)).await;
                     }
                     drop(permit);
                     if let Ok(mut guard) = job.prefetching.lock() {
@@ -1271,15 +1388,16 @@ impl Engine {
                 }
                 return;
             }
-            let fetched = if let Some((format, file)) = self.cache.open(&track.uri) {
+            let play_uri = self.rt.block_on(resolve_track_uri(&self.sp, &track.uri));
+            let fetched = if let Some((format, file)) = self.cache.open(&play_uri) {
                 Ok((format, StreamDecoder::cached(file)))
             } else {
                 self.rt
-                    .block_on(self.sp.fetch_decrypted_ogg_cached(&track.uri, Some(&self.cache)))
+                    .block_on(self.sp.fetch_decrypted_ogg_cached(&play_uri, Some(&self.cache)))
                     .map(|(format, data)| {
                         // On a cache miss the download has just been written to disk.
                         // Release its buffer before starting a long playback session.
-                        let decoder = match self.cache.open(&track.uri) {
+                        let decoder = match self.cache.open(&play_uri) {
                             Some((f, file)) if f == format => StreamDecoder::cached(file),
                             _ => StreamDecoder::audio(data),
                         };
@@ -1654,6 +1772,12 @@ impl Engine {
                     self.auto_skips = 0;
                     self.pending_auto = false;
                     return true;
+                }
+            }
+            PlayerCommand::MoveUpcoming { from, to } => {
+                if self.queue.move_upcoming(from, to) {
+                    self.sync_queue_state();
+                    self.publish();
                 }
             }
             PlayerCommand::Stop => {

@@ -1,12 +1,17 @@
-"""Refresh the README from `gh release view --json tagName,assets` on stdin."""
+"""Refresh the READMEs from `gh release view --json tagName,assets` on stdin."""
 
 import json
 import re
 import sys
 from pathlib import Path
 
+LABELS = {
+    "README.md": ("Setup", "Portable EXE"),
+    "README_RU.md": ("Установщик", "Портативный EXE"),
+}
 
-def refresh(readme, release):
+
+def refresh(readme, release, labels=("Setup", "Portable EXE")):
     tag = release["tagName"]
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise ValueError(f"Unexpected release tag: {tag}")
@@ -23,8 +28,13 @@ def refresh(readme, release):
     setup = f"{base}-Setup.exe"
     primary = setup if setup in assets else f"{base}.exe"
     block = re.sub(re.escape(base) + r"(?:-Setup)?\.exe", primary, block, count=1)
-    label = "Setup" if primary == setup else "Portable EXE"
-    block = re.sub(r"x64 · (?:Setup|Portable EXE)", f"x64 · {label}", block)
+    regular, portable = labels
+    label = regular if primary == setup else portable
+    block = re.sub(
+        r"(x64\s*(?:·|—|-)\s*)(?:Setup|Portable EXE|Установщик|Портативный EXE)",
+        lambda m: m.group(1) + label,
+        block,
+    )
 
     files = re.findall(r'/releases/download/v[\d.]+/([^\s"]+)', block)
     missing = set(files) - assets
@@ -34,6 +44,10 @@ def refresh(readme, release):
 
 
 if __name__ == "__main__":
-    path = Path("README.md")
-    updated = refresh(path.read_text(encoding="utf-8"), json.load(sys.stdin))
-    path.write_text(updated, encoding="utf-8")
+    release = json.load(sys.stdin)
+    for name, labels in LABELS.items():
+        path = Path(name)
+        if not path.exists():
+            continue
+        updated = refresh(path.read_text(encoding="utf-8"), release, labels)
+        path.write_text(updated, encoding="utf-8")

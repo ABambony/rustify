@@ -205,10 +205,10 @@ impl DeviceView {
     }
     pub fn subtitle(&self) -> String {
         if self.is_self {
-            return "This computer".into();
+            return tr("This computer").into();
         }
         if self.is_offline {
-            return "Offline".into();
+            return tr("Offline").into();
         }
         let kind = self.kind.label();
         let hardware = [self.brand.trim(), self.model.trim()]
@@ -216,10 +216,11 @@ impl DeviceView {
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("spotify"))
             .collect::<Vec<_>>()
             .join(" ");
+        let label = tr(kind);
         if hardware.is_empty() || hardware.eq_ignore_ascii_case(kind) {
-            kind.into()
+            label.into()
         } else {
-            format!("{kind} · {hardware}")
+            format!("{label} · {hardware}")
         }
     }
 }
@@ -381,7 +382,11 @@ fn remote_player(p: &RemoteState) -> RemotePlayerView {
         timestamp_ms: p.timestamp,
         position_ms: p.position_as_of_timestamp,
         duration_ms: p.duration,
-        playback_speed: if p.playback_speed <= 0. { 1. } else { p.playback_speed },
+        playback_speed: if p.playback_speed <= 0. {
+            1.
+        } else {
+            p.playback_speed
+        },
         is_playing: p.is_playing,
         is_paused: p.is_paused,
         is_buffering: p.is_buffering,
@@ -401,7 +406,7 @@ fn device_view(id: &str, d: &DeviceInfo, active: &str, local_id: &str) -> Device
     DeviceView {
         id: id.into(),
         name: if d.name.is_empty() {
-            "Device".into()
+            tr("Device").into()
         } else {
             d.name.clone()
         },
@@ -766,9 +771,19 @@ fn initial(id: &str, volume: f32) -> PutStateRequest {
 
 enum Request {
     Refresh,
-    Command { target: String, command: Value },
-    Transfer { from: String, to: String, paused: bool },
-    Volume { target: String, raw: u32 },
+    Command {
+        target: String,
+        command: Value,
+    },
+    Transfer {
+        from: String,
+        to: String,
+        paused: bool,
+    },
+    Volume {
+        target: String,
+        raw: u32,
+    },
 }
 
 pub struct Receiver {
@@ -1113,9 +1128,7 @@ impl Link {
         commands_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>,
     ) -> Result<()> {
         let id = self.client.id.clone();
-        let cluster = self
-            .put(&initial(&id, player.snapshot().volume))
-            .await?;
+        let cluster = self.put(&initial(&id, player.snapshot().volume)).await?;
         if cluster.device.get(&id).is_none_or(|d| d.is_offline) {
             return Err("Device registration failed");
         }
@@ -1128,7 +1141,7 @@ impl Link {
             view,
             &cluster,
             &id,
-            Some("Ready · Select Rustify in Spotify on your phone"),
+            Some(tr("Ready · Select Rustify in Spotify on your phone")),
         );
         let (wire_tx, mut wire_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let worker = self.client.clone();
@@ -1191,8 +1204,8 @@ impl Link {
                             last_state = Some(current);
                         }
                         set_status(view, if state.request.is_active {
-                            "Connected · Control Rustify from Spotify"
-                        } else { "Ready · Select Rustify in Spotify on your phone" });
+                            tr("Connected · Control Rustify from Spotify")
+                        } else { tr("Ready · Select Rustify in Spotify on your phone") });
                     } else {
                         if state.request.is_active && state.request.device.player_state.is_paused
                             && last_check.elapsed() >= Duration::from_secs(60) {
@@ -1248,8 +1261,7 @@ impl Link {
                     };
                     if uri == "cluster" {
                         if let Ok(update) = ClusterUpdate::parse_from_bytes(&bytes) {
-                            remote_active =
-                                publish_cluster(view, &update.cluster, &id, None);
+                            remote_active = publish_cluster(view, &update.cluster, &id, None);
                             if state.observe(&update.cluster) {
                                 diagnostic("Handoff to another device", 0);
                                 player.send(PlayerCommand::SetPaused(true));
@@ -1309,7 +1321,6 @@ impl Link {
             }
         }
     }
-
 }
 
 async fn handle_request(req: Request, client: &Client, view: &watch::Sender<ConnectState>) {
@@ -1326,16 +1337,14 @@ async fn handle_request(req: Request, client: &Client, view: &watch::Sender<Conn
                 Err(e) => set_error(view, e),
             }
         }
-        Request::Transfer { from, to, paused } => {
-            match client.transfer(&from, &to, paused).await {
-                Ok(()) => {
-                    if let Ok(cluster) = client.cluster().await {
-                        publish_cluster(view, &cluster, &client.id, None);
-                    }
+        Request::Transfer { from, to, paused } => match client.transfer(&from, &to, paused).await {
+            Ok(()) => {
+                if let Ok(cluster) = client.cluster().await {
+                    publish_cluster(view, &cluster, &client.id, None);
                 }
-                Err(e) => set_error(view, e),
             }
-        }
+            Err(e) => set_error(view, e),
+        },
         Request::Volume { target, raw } => match client.set_volume(&target, raw).await {
             Ok(()) => optimistic_volume(view, &target, raw),
             Err("Volume is controlled on the device") => {}

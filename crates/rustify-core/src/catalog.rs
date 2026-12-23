@@ -3,6 +3,7 @@
 use crate::proto::{first_bytes, first_varint, parse_fields, Field};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ImageSource {
@@ -83,6 +84,10 @@ pub struct Track {
     pub track_number: u32,
     pub disc_number: u32,
     pub playcount: Option<u64>,
+    /// ISO timestamp when the track was added to the containing playlist or
+    /// collection (empty when the loader has no such metadata).
+    #[serde(default)]
+    pub added_at: String,
     #[serde(skip)]
     pub narration: Option<crate::dj::Clip>,
 }
@@ -154,6 +159,66 @@ pub enum TopResult {
     Track(Track),
 }
 
+/// A kind of search result that loads page by page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SearchGroup {
+    Tracks,
+    Albums,
+    Artists,
+    Playlists,
+    Profiles,
+    Podcasts,
+    Audiobooks,
+    Episodes,
+    Authors,
+}
+
+impl SearchGroup {
+    pub const ALL: [Self; 9] = [
+        Self::Tracks,
+        Self::Albums,
+        Self::Artists,
+        Self::Playlists,
+        Self::Profiles,
+        Self::Podcasts,
+        Self::Audiobooks,
+        Self::Episodes,
+        Self::Authors,
+    ];
+    /// Results asked for per page.
+    pub const PAGE: u64 = 50;
+    /// Spotify serves no results past this offset.
+    const END: u64 = 1000;
+
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Tracks => "searchTracks",
+            Self::Albums => "searchAlbums",
+            Self::Artists => "searchArtists",
+            Self::Playlists => "searchPlaylists",
+            Self::Profiles => "searchUsers",
+            Self::Podcasts => "searchPodcasts",
+            Self::Audiobooks => "searchAudiobooks",
+            Self::Episodes => "searchFullEpisodes",
+            Self::Authors => "searchAuthors",
+        }
+    }
+    /// Name of the group in the `searchV2` object of a response.
+    fn field(self) -> &'static str {
+        match self {
+            Self::Tracks => "tracksV2",
+            Self::Albums => "albumsV2",
+            Self::Artists => "artists",
+            Self::Playlists => "playlists",
+            Self::Profiles => "users",
+            Self::Podcasts => "podcasts",
+            Self::Audiobooks => "audiobooks",
+            Self::Episodes => "episodes",
+            Self::Authors => "authors",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SearchData {
     pub query: String,
@@ -167,6 +232,42 @@ pub struct SearchData {
     pub audiobooks: Vec<Card>,
     pub episodes: Vec<Card>,
     pub authors: Vec<Card>,
+    /// Offset of the next page of each group that has more results.
+    pub next: HashMap<SearchGroup, u64>,
+}
+
+impl SearchData {
+    fn cards_mut(&mut self, group: SearchGroup) -> Option<&mut Vec<Card>> {
+        Some(match group {
+            SearchGroup::Tracks => return None,
+            SearchGroup::Albums => &mut self.albums,
+            SearchGroup::Artists => &mut self.artists,
+            SearchGroup::Playlists => &mut self.playlists,
+            SearchGroup::Profiles => &mut self.profiles,
+            SearchGroup::Podcasts => &mut self.podcasts,
+            SearchGroup::Audiobooks => &mut self.audiobooks,
+            SearchGroup::Episodes => &mut self.episodes,
+            SearchGroup::Authors => &mut self.authors,
+        })
+    }
+
+    /// Appends a page of `group`, without the results that are already here:
+    /// the ranking can shift between two requests.
+    pub fn extend(&mut self, group: SearchGroup, mut page: SearchData) {
+        match page.next.get(&group) {
+            Some(&offset) => self.next.insert(group, offset),
+            None => self.next.remove(&group),
+        };
+        if group == SearchGroup::Tracks {
+            let mut seen: HashSet<String> = self.tracks.iter().map(|t| t.uri.clone()).collect();
+            page.tracks.retain(|t| seen.insert(t.uri.clone()));
+            self.tracks.append(&mut page.tracks);
+        } else if let (Some(cards), Some(more)) = (self.cards_mut(group), page.cards_mut(group)) {
+            let mut seen: HashSet<String> = cards.iter().map(|c| c.uri.clone()).collect();
+            more.retain(|c| seen.insert(c.uri.clone()));
+            cards.append(more);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -512,6 +613,15 @@ pub fn parse_artists(v: &Value) -> Vec<ArtistRef> {
     out
 }
 
+fn is_video_track(v: &Value) -> bool {
+    matches!(
+        v.get("trackMediaType")
+            .or_else(|| v.get("mediaType"))
+            .and_then(Value::as_str),
+        Some("VIDEO")
+    )
+}
+
 pub fn parse_track(v: &Value, fallback_uri: &str) -> Track {
     let t = v;
     let title = t
@@ -592,6 +702,7 @@ pub fn parse_track(v: &Value, fallback_uri: &str) -> Track {
         track_number,
         disc_number,
         playcount,
+        added_at: String::new(),
         narration: None,
     }
 }
@@ -906,7 +1017,7 @@ pub fn parse_card(wrapper: &Value) -> Option<Card> {
                     kind: EntityKind::Playlist,
                     title: "Liked Songs".into(),
                     subtitle: "Collection".into(),
-                    art: ImageSet::default(),
+                    art: liked_songs_art(),
                     color: Some(0x7c5cff),
                     round: false,
                     track: None,
@@ -1205,6 +1316,23 @@ pub fn parse_search(v: &Value, query: &str) -> SearchData {
         query: query.to_string(),
         ..Default::default()
     };
+    for group in SearchGroup::ALL {
+        let Some(g) = sv.get(group.field()) else {
+            continue;
+        };
+        let next = if let Some(paging) = g.get("pagingInfo") {
+            paging.get("nextOffset").and_then(Value::as_u64)
+        } else {
+            // The combined search has no paging. It also ranks a little
+            // differently, so read the group from its start to miss nothing.
+            let loaded = g.get("items").and_then(Value::as_array).map_or(0, Vec::len) as u64;
+            let total = g.get("totalCount").and_then(Value::as_u64).unwrap_or(0);
+            (loaded > 0 && total > loaded).then_some(0)
+        };
+        if let Some(next) = next {
+            out.next.insert(group, next);
+        }
+    }
     if let Some(items) = sv
         .pointer("/topResultsV2/itemsV2")
         .and_then(|i| i.as_array())
@@ -1217,8 +1345,12 @@ pub fn parse_search(v: &Value, query: &str) -> SearchData {
                 .and_then(|t| t.as_str())
                 .unwrap_or("");
             if typ == "Track" {
+                let entity = entity.unwrap_or(item);
+                if is_video_track(entity) {
+                    continue;
+                }
                 let uri = item.get("uri").and_then(|u| u.as_str()).unwrap_or("");
-                out.top = Some(TopResult::Track(parse_track(entity.unwrap_or(item), uri)));
+                out.top = Some(TopResult::Track(parse_track(entity, uri)));
                 break;
             }
             if let Some(card) = parse_card(item) {
@@ -1232,7 +1364,9 @@ pub fn parse_search(v: &Value, query: &str) -> SearchData {
             let item = it.get("item").unwrap_or(it);
             let entity = item.get("data").filter(|d| d.get("__typename").is_some());
             if let Some(entity) = entity {
-                if entity.get("__typename").and_then(|t| t.as_str()) == Some("Track") {
+                if entity.get("__typename").and_then(|t| t.as_str()) == Some("Track")
+                    && !is_video_track(entity)
+                {
                     let uri = item.get("uri").and_then(|u| u.as_str()).unwrap_or("");
                     out.tracks.push(parse_track(entity, uri));
                 }
@@ -1342,7 +1476,10 @@ pub fn parse_playlist_summary(v: &Value, uri: &str) -> PlaylistSummary {
     } else {
         owner_raw.to_string()
     };
-    let art = image_set_from_picture_size(attrs.get("pictureSize").unwrap_or(&Value::Null));
+    let mut art = image_set_from_picture_size(attrs.get("pictureSize").unwrap_or(&Value::Null));
+    if art.sources.is_empty() && matches!(uri, LIKED_SONGS_URI | COLLECTION_TRACKS_URI) {
+        art = liked_songs_art();
+    }
     let length = v.get("length").and_then(|l| l.as_u64()).unwrap_or(0);
     PlaylistSummary {
         uri: uri.to_string(),
@@ -1867,6 +2004,25 @@ pub async fn load_search(pf: &Pathfinder, query: &str) -> Result<SearchData, Spo
     Ok(load_search_with_shows(pf, query).await?.0)
 }
 
+/// Loads one page of a result group. `next` of the returned data has the offset
+/// of the page after it, or nothing at the end.
+pub async fn load_search_page(
+    pf: &Pathfinder,
+    query: &str,
+    group: SearchGroup,
+    offset: u64,
+) -> Result<SearchData, SpotifyError> {
+    let limit = SearchGroup::PAGE.min(SearchGroup::END.saturating_sub(offset));
+    if limit == 0 {
+        return Ok(SearchData::default());
+    }
+    let v = pf.search_group(group.operation(), query, offset, limit).await?;
+    let mut data = parse_search(&v, query);
+    data.next
+        .retain(|g, next| *g == group && *next > offset && *next < SearchGroup::END);
+    Ok(data)
+}
+
 /// Keep the music-only SearchData API stable while sharing one desktop request.
 pub async fn load_search_with_shows(pf: &Pathfinder, query: &str) -> Result<(SearchData, Vec<Card>), SpotifyError> {
     let v = pf.search_desktop(query).await?;
@@ -1878,8 +2034,55 @@ pub async fn load_search_with_shows(pf: &Pathfinder, query: &str) -> Result<(Sea
 }
 
 pub async fn load_album(pf: &Pathfinder, uri: &str) -> Result<AlbumPage, SpotifyError> {
-    let v = pf.get_album(uri).await?;
-    Ok(parse_album(&v, uri))
+    load_album_pages(uri, |offset| pf.get_album_page(uri, offset)).await
+}
+
+/// Collects all pages of an album. The first one must load; if a later one
+/// fails, the error is returned rather than an album that looks complete.
+async fn load_album_pages<F>(
+    uri: &str,
+    fetch: impl Fn(usize) -> F,
+) -> Result<AlbumPage, SpotifyError>
+where
+    F: std::future::Future<Output = Result<Value, SpotifyError>>,
+{
+    let items = |v: &Value| {
+        v.pointer("/data/albumUnion/tracksV2/items")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    // More tracks than any release has; only guards against a broken reply.
+    const MAX_TRACKS: usize = 5000;
+    // A reply can carry an error for one field next to a usable list.
+    let fetch = |offset| {
+        let reply = fetch(offset);
+        async move {
+            let reply = reply.await?;
+            if items(&reply) == 0 {
+                crate::pathfinder::ensure_no_errors(&reply)?;
+            }
+            Ok::<_, SpotifyError>(reply)
+        }
+    };
+    let first = fetch(0).await?;
+    let mut album = parse_album(&first, uri);
+    let total = first
+        .pointer("/data/albumUnion/tracksV2/totalCount")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    let page = crate::pathfinder::ALBUM_PAGE;
+    let mut last = items(&first);
+    let mut seen = last;
+    // Without a total, a full page means there may be another one.
+    while last > 0 && seen < MAX_TRACKS && total.map_or(last >= page, |total| seen < total) {
+        let reply = fetch(seen).await?;
+        last = items(&reply);
+        seen += last;
+        let mut next = parse_album(&reply, uri);
+        album.total_ms += next.total_ms;
+        album.tracks.append(&mut next.tracks);
+    }
+    Ok(album)
 }
 
 pub async fn load_artist(pf: &Pathfinder, uri: &str) -> Result<ArtistPage, SpotifyError> {
@@ -1968,6 +2171,25 @@ async fn fetch_tracks_concurrent(api: &ApiClient, uris: &[String]) -> Vec<Track>
             })
         })
         .collect()
+}
+
+/// Canonical Spotify artwork for the Liked Songs collection, used by both
+/// Home cards and the collection page so the icon never changes on open.
+pub fn liked_songs_art() -> ImageSet {
+    ImageSet {
+        sources: vec![
+            ImageSource {
+                url: "https://misc.scdn.co/liked-songs/liked-songs-300.png".into(),
+                width: Some(300),
+                height: Some(300),
+            },
+            ImageSource {
+                url: "https://misc.scdn.co/liked-songs/liked-songs-640.png".into(),
+                width: Some(640),
+                height: Some(640),
+            },
+        ],
+    }
 }
 
 /// Canonical URI of the signed-in user's Liked Songs collection.
@@ -2067,6 +2289,14 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
     }
 }
 
+/// Extracts the ISO timestamp from a GraphQL playlist/library item's `addedAt`.
+fn parse_added_at(item: &Value) -> String {
+    item.pointer("/addedAt/isoString")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
 /// Appends tracks/uids from one `fetchPlaylist` page. Returns the raw item count
 /// (including non-track episodes) used to advance the offset.
 pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize {
@@ -2088,6 +2318,7 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
             .or_else(|| it.pointer("/itemV2/data/uri").and_then(|u| u.as_str()))
             .unwrap_or("");
         let mut track = parse_track(data, fallback);
+        track.added_at = parse_added_at(it);
         if track.art.sources.is_empty() && !page.art.sources.is_empty() {
             // keep empty so the loader can fall back to the first track's art
         }
@@ -2192,7 +2423,9 @@ async fn fetch_graphql_library_tracks(pf: &Pathfinder) -> Result<Vec<Track>, Spo
                 .pointer("/track/_uri")
                 .and_then(|u| u.as_str())
                 .unwrap_or("");
-            tracks.push(parse_track(data, fallback));
+            let mut track = parse_track(data, fallback);
+            track.added_at = parse_added_at(it);
+            tracks.push(track);
         }
         let total = page.get("totalCount").and_then(|x| x.as_u64()).unwrap_or(0);
         offset += items.len() as u64;
@@ -2232,9 +2465,7 @@ pub async fn load_liked_songs_for(
         page.total_ms = page.tracks.iter().map(|t| t.duration_ms).sum();
         page.total_tracks = page.total_tracks.max(page.tracks.len() as u64);
         if page.art.sources.is_empty() {
-            if let Some(first) = page.tracks.iter().find(|t| !t.art.sources.is_empty()) {
-                page.art = first.art.clone();
-            }
+            page.art = liked_songs_art();
         }
         normalize_playlist_owner(&mut page, viewer);
         return Ok(page);
@@ -3240,6 +3471,10 @@ mod tests {
         assert_eq!(cards[1].art.pick(300).as_deref(), Some("https://img/p"));
         assert_eq!(cards[2].uri, COLLECTION_TRACKS_URI);
         assert_eq!(cards[2].title, "Liked Songs");
+        assert_eq!(
+            cards[2].art.pick(300).as_deref(),
+            Some("https://misc.scdn.co/liked-songs/liked-songs-300.png")
+        );
     }
 
     #[test]
@@ -3521,7 +3756,8 @@ mod tests {
             "content": {
                 "totalCount": 3,
                 "items": [
-                    {"uid": "uid-a", "itemV2": {"__typename": "TrackResponseWrapper", "data": {
+                    {"uid": "uid-a", "addedAt": {"isoString": "2026-01-02T03:04:05Z"},
+                     "itemV2": {"__typename": "TrackResponseWrapper", "data": {
                         "__typename": "Track", "uri": "spotify:track:a", "name": "A",
                         "trackDuration": {"totalMilliseconds": 1000},
                         "artists": {"items": [{"profile": {"name": "Art"}, "uri": "spotify:artist:1"}]},
@@ -3562,8 +3798,10 @@ mod tests {
         assert_eq!(page.uids, vec!["uid-a", "uid-b"]);
         assert_eq!(page.tracks[0].uri, "spotify:track:a");
         assert_eq!(page.tracks[0].duration_ms, 1000);
+        assert_eq!(page.tracks[0].added_at, "2026-01-02T03:04:05Z");
         assert!(page.tracks[0].explicit);
         assert_eq!(page.tracks[1].duration_ms, 2000);
+        assert!(page.tracks[1].added_at.is_empty());
         assert!(!page.tracks[1].playable);
     }
 
@@ -3626,6 +3864,61 @@ mod tests {
         assert_eq!(lib.items[3].subtitle, "A1");
         assert_eq!(lib.items[4].kind, LibraryKind::Folder);
         assert_eq!(lib.items[4].count, Some(2));
+    }
+
+    #[test]
+    fn search_pages_append_without_duplicates() {
+        let playlist = |id: &str| {
+            json!({"data": {"__typename": "Playlist", "uri": format!("spotify:playlist:{id}"), "name": id}})
+        };
+        let first = json!({"data": {"searchV2": {
+            "playlists": {"totalCount": 5, "items": [playlist("a"), playlist("b")]},
+            "users": {"totalCount": 0, "items": []}
+        }}});
+        let mut s = parse_search(&first, "q");
+        assert_eq!(s.playlists.len(), 2);
+        assert_eq!(s.next.get(&SearchGroup::Playlists), Some(&0));
+        assert_eq!(s.next.get(&SearchGroup::Profiles), None);
+
+        let page = |ids: &[&str], next: Value| {
+            let items: Vec<Value> = ids.iter().map(|id| playlist(id)).collect();
+            parse_search(
+                &json!({"data": {"searchV2": {"playlists": {
+                    "totalCount": 5, "items": items, "pagingInfo": {"nextOffset": next}
+                }}}}),
+                "q",
+            )
+        };
+        s.extend(SearchGroup::Playlists, page(&["b", "a", "c"], json!(3)));
+        assert_eq!(s.next.get(&SearchGroup::Playlists), Some(&3));
+        s.extend(SearchGroup::Playlists, page(&["c", "d"], Value::Null));
+        let titles: Vec<&str> = s.playlists.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["a", "b", "c", "d"]);
+        assert!(s.next.is_empty());
+    }
+
+    #[test]
+    fn skips_video_tracks_in_search() {
+        let v = json!({"data": {"searchV2": {
+            "topResultsV2": {"itemsV2": [{"item": {"data": {
+                "__typename": "Track", "uri": "spotify:track:v", "name": "Clip",
+                "trackMediaType": "VIDEO"
+            }}}]},
+            "tracksV2": {"items": [
+                {"item": {"data": {
+                    "__typename": "Track", "uri": "spotify:track:v", "name": "Clip",
+                    "trackMediaType": "VIDEO"
+                }}},
+                {"item": {"data": {
+                    "__typename": "Track", "uri": "spotify:track:a", "name": "Song",
+                    "trackMediaType": "AUDIO"
+                }}}
+            ]}
+        }}});
+        let s = parse_search(&v, "q");
+        assert!(s.top.is_none());
+        assert_eq!(s.tracks.len(), 1);
+        assert_eq!(s.tracks[0].uri, "spotify:track:a");
     }
 
     #[test]

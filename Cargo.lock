@@ -3155,7 +3155,7 @@ dependencies = [
 
 [[package]]
 name = "rustify"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -3188,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-audio"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "claxon",
  "cpal",
@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-cli"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "rustify-audio",
  "rustify-core",
@@ -3212,7 +3212,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-core"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3220,6 +3220,7 @@ dependencies = [
  "ring",
  "rustify-audio",
  "rustify-proto",
+ "security-framework",
  "serde",
  "serde_json",
  "tempfile",
@@ -3230,7 +3231,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-player"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "rustify-audio",
  "rustify-core",
@@ -3241,7 +3242,7 @@ dependencies = [
 
 [[package]]
 name = "rustify-proto"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "serde",
  "serde_json",

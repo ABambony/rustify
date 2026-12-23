@@ -7,6 +7,15 @@ fn restore_for_account(saved: &str, current: &str) -> bool {
     saved.is_empty() || current.is_empty() || saved.eq_ignore_ascii_case(current)
 }
 
+fn history_label(item: &RecentItem) -> Option<(String, String)> {
+    (item.kind == EntityKind::Track).then(|| {
+        (
+            item.title.trim().to_lowercase(),
+            item.subtitle.trim().to_lowercase(),
+        )
+    })
+}
+
 fn merge_search_history(
     local: &[RecentItem],
     server: &[RecentItem],
@@ -15,12 +24,18 @@ fn merge_search_history(
     let hidden: HashSet<&str> = hidden.iter().map(String::as_str).collect();
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let mut seen_labels = HashSet::new();
     for item in local.iter().chain(server) {
         if item.uri.is_empty()
             || hidden.contains(item.uri.as_str())
             || !seen.insert(item.uri.clone())
         {
             continue;
+        }
+        if let Some(label) = history_label(item) {
+            if !seen_labels.insert(label) {
+                continue;
+            }
         }
         out.push(item.clone());
     }
@@ -66,7 +81,8 @@ fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Tra
         keys.iter()
             .find_map(|k| meta.get(*k).filter(|v| !v.is_empty()).cloned())
     };
-    let title = pick(&["title", "name", "track_name"]).unwrap_or_else(|| "Loading track…".into());
+    let title =
+        pick(&["title", "name", "track_name"]).unwrap_or_else(|| tr("Loading track…").into());
     let artist_names = pick(&["artist_name", "artist_names", "artist"]).unwrap_or_default();
     let album_title = pick(&["album_title", "album_name"]).unwrap_or_default();
     let album_uri = if rt.album_uri.is_empty() {
@@ -92,7 +108,8 @@ fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Tra
         Vec::new()
     };
     let mut art = ImageSet::default();
-    if let Some(url) = pick(&["image_url", "image_uri", "image"]).and_then(|u| remote_image_url(&u)) {
+    if let Some(url) = pick(&["image_url", "image_uri", "image"]).and_then(|u| remote_image_url(&u))
+    {
         art.sources.push(ImageSource {
             url,
             width: Some(640),
@@ -132,17 +149,45 @@ fn seek_target(from: u64, by: i64, duration: u64) -> u64 {
 }
 fn connect_toast(message: &str) -> String {
     match message {
-        "Connect access denied" => "Spotify Connect access denied. Check your account.".into(),
-        "Rate limited" => "Spotify Connect is rate limited. Try again in a minute.".into(),
-        "Refreshing session" => "Refreshing Spotify session…".into(),
+        "Connect access denied" => tr("Spotify Connect access denied. Check your account.").into(),
+        "Rate limited" => tr("Spotify Connect is rate limited. Try again in a minute.").into(),
+        "Refreshing session" => tr("Refreshing Spotify session…").into(),
         "Connect request timed out" | "Connect unavailable" => {
-            "Couldn't reach Spotify Connect. Check your connection.".into()
+            tr("Couldn't reach Spotify Connect. Check your connection.").into()
         }
-        _ => "Spotify Connect request failed.".into(),
+        _ => tr("Spotify Connect request failed.").into(),
     }
 }
 
 impl Desk {
+    pub fn playlist_sort_for(&self, uri: &str, liked: bool) -> PlaylistSortSetting {
+        self.extra
+            .playlist_sort
+            .get(uri)
+            .copied()
+            .unwrap_or_else(|| {
+                if liked {
+                    PlaylistSortSetting::new(PlaylistSort::Added)
+                } else {
+                    PlaylistSortSetting::default()
+                }
+            })
+    }
+    pub fn playlist_order(&self, l: &PlaylistPage) -> Vec<usize> {
+        let liked = l.uri == LIKED;
+        playlist_sort_order(&l.tracks, self.playlist_sort_for(&l.uri, liked))
+    }
+    pub fn playlist_tracks_ordered(&self, l: &PlaylistPage) -> Vec<Track> {
+        let order = self.playlist_order(l);
+        if order.iter().enumerate().all(|(i, &j)| i == j) {
+            l.tracks.clone()
+        } else {
+            order
+                .into_iter()
+                .filter_map(|i| l.tracks.get(i).cloned())
+                .collect()
+        }
+    }
     pub fn new(s: AuthSession) -> Self {
         let prefs = user_data::load_preferences();
         let mut extra: Extras = std::fs::read(extras_path())
@@ -152,6 +197,11 @@ impl Desk {
                 lyric_size: 1,
                 ..Default::default()
             });
+        let language_first = extra.language.is_none();
+        if language_first {
+            extra.language = Some(crate::i18n::Language::detect());
+        }
+        crate::i18n::set(extra.language.unwrap_or_default());
         let discord_migrated = extra.migrate_discord_default();
         let search_history_migrated = !extra.search_history_v2;
         if search_history_migrated {
@@ -238,7 +288,7 @@ impl Desk {
             lab: Default::default(),
         };
         d.v.connect = d.connect.snapshot();
-        if discord_migrated || new_id || search_history_migrated {
+        if language_first || discord_migrated || new_id || search_history_migrated {
             d.save();
         }
         if !cfg!(test) {
@@ -297,28 +347,59 @@ impl Desk {
             return;
         }
         self.extra.hidden_recent.retain(|u| u != &item.uri);
-        self.extra.local_recent.retain(|x| x.uri != item.uri);
+        let label = history_label(&item);
+        self.extra
+            .local_recent
+            .retain(|x| x.uri != item.uri && label.as_ref().is_none_or(|l| history_label(x).as_ref() != Some(l)));
         self.extra.local_recent.insert(0, item.clone());
         self.extra.local_recent.truncate(80);
         self.jobs.save_recent_search(item.uri);
         self.save();
     }
     pub fn remove_history_item(&mut self, uri: &str) {
-        let mut was_search = false;
-        if let Some(pos) = self.v.history_searches.iter().position(|x| x.uri == uri) {
-            self.v.history_searches.remove(pos);
-            was_search = true;
+        let label = self
+            .v
+            .history_searches
+            .iter()
+            .chain(&self.extra.local_recent)
+            .find(|x| x.uri == uri)
+            .and_then(history_label);
+        let matches = |x: &RecentItem| {
+            x.uri == uri
+                || label
+                    .as_ref()
+                    .is_some_and(|l| history_label(x).as_ref() == Some(l))
+        };
+        let mut removed = Vec::new();
+        for x in self
+            .v
+            .history_searches
+            .iter()
+            .chain(&self.extra.local_recent)
+        {
+            if matches(x) && !removed.contains(&x.uri) {
+                removed.push(x.uri.clone());
+            }
         }
-        if let Some(pos) = self.extra.local_recent.iter().position(|x| x.uri == uri) {
-            self.extra.local_recent.remove(pos);
-            was_search = true;
+        let before = self.v.history_searches.len() + self.extra.local_recent.len();
+        self.v.history_searches.retain(|x| !matches(x));
+        self.extra.local_recent.retain(|x| !matches(x));
+        let was_search = before != self.v.history_searches.len() + self.extra.local_recent.len();
+        for u in &removed {
+            if !self.extra.hidden_recent.iter().any(|h| h == u) {
+                self.extra.hidden_recent.push(u.clone());
+            }
         }
-        if !self.extra.hidden_recent.iter().any(|u| u == uri) {
+        if removed.is_empty() && !self.extra.hidden_recent.iter().any(|u| u == uri) {
             self.extra.hidden_recent.push(uri.to_string());
         }
         self.save();
         if was_search {
-            self.jobs.remove_recent_searches(vec![uri.to_string()]);
+            self.jobs.remove_recent_searches(if removed.is_empty() {
+                vec![uri.to_string()]
+            } else {
+                removed
+            });
         }
     }
     pub fn clear_history(&mut self) {
@@ -399,7 +480,11 @@ impl Desk {
         self.art.clear(ctx);
         self.extra.history.clear();
         if let Ok(b) = serde_json::to_vec(&self.extra) {
-            let _ = std::fs::write(extras_path(), b);
+            let path = extras_path();
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(tmp, path);
+            }
         }
     }
     pub fn reload(&mut self, r: Route) {
@@ -454,7 +539,15 @@ impl Desk {
         let old_route = self.route.clone();
         let old_page = self.pages.get(&old_route).cloned();
         let keep_home_nav = matches!(r, Route::Home(_)) && matches!(old_route, Route::Home(_));
+        if self.v.edit_when_ready.as_deref() != Some(r.uri()) {
+            self.v.edit_when_ready = None;
+        }
         let leave_home = matches!(old_route, Route::Home(_)) && !matches!(r, Route::Home(_));
+        if !keep_home_nav {
+            self.v.home_prev = None;
+            self.v.home_pending = false;
+            self.v.home_fade_only = false;
+        }
         let transition = self
             .v
             .next_transition
@@ -462,13 +555,15 @@ impl Desk {
             .unwrap_or(Transition::Reveal);
         self.v.transition = transition;
         self.v.transition_at = -1.;
+        self.v.loading_since = None;
+        self.v.loading_out_from = 0.;
         self.v.page_in_at = 0.;
         self.v.hero_current = None;
         self.v.rendering_old = false;
         if !keep_home_nav
             && matches!(
                 transition,
-                Transition::Slide(_) | Transition::Morph
+                Transition::Slide(_) | Transition::SlideX(_) | Transition::Morph
             )
         {
             self.v.prev_route = Some(old_route.clone());
@@ -511,6 +606,11 @@ impl Desk {
             return;
         }
         let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
+        if same_home {
+            self.v.home_prev = None;
+            self.v.home_pending = false;
+            self.v.home_fade_only = false;
+        }
         let old = self.v.side_index;
         let dir = if index > old {
             1.
@@ -586,7 +686,14 @@ impl Desk {
             _ => -1.,
         };
         let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
-        let reverse = self.reverse_morph_for(&r, &self.route).filter(|_| !same_home);
+        if matches!(r, Route::Home(_)) {
+            self.v.home_prev = None;
+            self.v.home_pending = false;
+            self.v.home_fade_only = false;
+        }
+        let reverse = self
+            .reverse_morph_for(&r, &self.route)
+            .filter(|_| !same_home);
         self.v.next_transition = Some(if same_home {
             Transition::None
         } else if let Some(m) = reverse {
@@ -613,7 +720,14 @@ impl Desk {
             _ => 1.,
         };
         let same_home = matches!((&self.route, &r), (Route::Home(_), Route::Home(_)));
-        let forward = self.forward_morph_for(&r, &self.route).filter(|_| !same_home);
+        if matches!(r, Route::Home(_)) {
+            self.v.home_prev = None;
+            self.v.home_pending = false;
+            self.v.home_fade_only = false;
+        }
+        let forward = self
+            .forward_morph_for(&r, &self.route)
+            .filter(|_| !same_home);
         self.v.next_transition = Some(if same_home {
             Transition::None
         } else if let Some(m) = forward {
@@ -630,7 +744,10 @@ impl Desk {
         } else if u == LOCAL {
             self.go(Route::Files)
         } else {
-            ctx.toast(Some(Icon::Info), "This link isn’t available in the catalog")
+            ctx.toast(
+                Some(Icon::Info),
+                tr("This link isn’t available in the catalog"),
+            )
         }
     }
     /// Moves a list that starts to play to the front of Recents.
@@ -687,7 +804,7 @@ impl Desk {
                     .max(1);
                 Some(format!("{}:{:02}", secs / 60, secs % 60))
             }
-            SleepTimer::EndOfTrack { .. } => Some("End of track".into()),
+            SleepTimer::EndOfTrack { .. } => Some(tr("End of track").into()),
         }
     }
     pub fn set_sleep_minutes(&mut self, ctx: &mut Context, minutes: u64) {
@@ -695,27 +812,29 @@ impl Desk {
         self.v.sleep = Some(SleepTimer::Minutes { until, minutes });
         ctx.toast(
             Some(Icon::Clock),
-            &format!(
-                "Sleep timer set for {} minute{}",
-                minutes,
-                if minutes == 1 { "" } else { "s" }
+            &tf(
+                "Sleep timer set for {count} minutes",
+                &[("count", &minutes.to_string())],
             ),
         );
         ctx.request_repaint();
     }
     pub fn set_sleep_end_of_track(&mut self, ctx: &mut Context) {
         let Some(uri) = self.audio.now_playing.as_ref().map(|t| t.uri.clone()) else {
-            ctx.toast(Some(Icon::Info), "Nothing is playing.");
+            ctx.toast(Some(Icon::Info), tr("Nothing is playing."));
             return;
         };
         self.v.sleep = Some(SleepTimer::EndOfTrack { uri });
-        ctx.toast(Some(Icon::Clock), "Sleep timer set for the end of this track");
+        ctx.toast(
+            Some(Icon::Clock),
+            tr("Sleep timer set for the end of this track"),
+        );
         ctx.request_repaint();
     }
     pub fn clear_sleep(&mut self, ctx: Option<&mut Context>) {
         self.v.sleep = None;
         if let Some(c) = ctx {
-            c.toast(Some(Icon::Clock), "Sleep timer turned off");
+            c.toast(Some(Icon::Clock), tr("Sleep timer turned off"));
             c.request_repaint();
         }
     }
@@ -835,7 +954,7 @@ impl Desk {
     }
     pub fn connect_transfer(&mut self, ctx: &mut Context, from: &str, to: &str, paused: bool) {
         if !self.v.connect.connected {
-            ctx.toast(Some(Icon::Warning), "Spotify Connect is offline.");
+            ctx.toast(Some(Icon::Warning), tr("Spotify Connect is offline."));
             return;
         }
         if from.is_empty() || to.is_empty() || from == to {
@@ -897,8 +1016,12 @@ impl Desk {
             .or_else(|| remote.page_metadata.get("context_description"))
             .cloned()
             .or_else(|| {
-                match self.pages.get(&Route::item(&remote.context_uri)).map(AsRef::as_ref) {
-                    Some(Page::List(p)) => Some(p.title.clone()),
+                match self
+                    .pages
+                    .get(&Route::item(&remote.context_uri))
+                    .map(AsRef::as_ref)
+                {
+                    Some(Page::List(p)) => Some(item_title(&p.uri, &p.title).to_owned()),
                     Some(Page::Album(a)) => Some(a.title.clone()),
                     Some(Page::Artist(a)) => Some(a.name.clone()),
                     Some(Page::Show(s, _)) => Some(s.show.name.clone()),
@@ -909,13 +1032,13 @@ impl Desk {
             .or_else(|| {
                 device.map(|d| {
                     if d.is_self {
-                        "This computer".into()
+                        tr("This computer").into()
                     } else {
-                        format!("Playing on {}", d.name)
+                        tf("Playing on {device}", &[("device", &d.name)])
                     }
                 })
             })
-            .unwrap_or_else(|| "Connect".into());
+            .unwrap_or_else(|| tr("Connect").into());
         let mut volume = device.map(|d| d.volume()).unwrap_or(local.volume);
         if let Some(rv) = &self.v.connect_volume {
             if Some(rv.target.as_str()) == device.map(|d| d.id.as_str()) {
@@ -1065,7 +1188,7 @@ impl Desk {
         }
         if ended {
             if let Some(c) = ctx {
-                c.toast(Some(Icon::Moon), "Sleep timer ended");
+                c.toast(Some(Icon::Moon), tr("Sleep timer ended"));
                 c.request_repaint();
             }
         }
@@ -1129,8 +1252,13 @@ impl Desk {
                 return;
             }
             self.v.last_presence = Some((t.uri.clone(), a.paused, stamp));
-            let duration = if a.duration_ms > 0 { a.duration_ms } else { t.duration_ms };
-            let activity = discord::DiscordActivity::for_track(t, a.position_ms, duration, a.paused);
+            let duration = if a.duration_ms > 0 {
+                a.duration_ms
+            } else {
+                t.duration_ms
+            };
+            let activity =
+                discord::DiscordActivity::for_track(t, a.position_ms, duration, a.paused);
             if a.paused {
                 p.set_paused(activity)
             } else {
@@ -1162,9 +1290,13 @@ impl Desk {
         let tracks: Vec<Track> = if self.extra.blocked_artists.is_empty() {
             ts.to_vec()
         } else {
-            ts.iter().filter(|t| !self.track_blocked(t)).cloned().collect()
+            ts.iter()
+                .filter(|t| !self.track_blocked(t))
+                .cloned()
+                .collect()
         };
         self.dj.cancel();
+        self.v.radio_seq = self.v.radio_seq.wrapping_add(1);
         self.v.started = true;
         self.v.pending_play = None;
         self.v.restore = None;
@@ -1183,6 +1315,7 @@ impl Desk {
             return;
         }
         self.dj.cancel();
+        self.v.radio_seq = self.v.radio_seq.wrapping_add(1);
         self.v.started = true;
         self.v.pending_play = None;
         self.v.restore = None;
@@ -1217,7 +1350,10 @@ impl Desk {
         if self.audio.now_playing.is_some() {
             self.player.toggle_pause()
         } else if let Some(p) = self.pages.get(&Route::item(LIKED)).cloned() {
-            if let Some((l, u, ts)) = p.playback() {
+            if let Page::List(l) = p.as_ref() {
+                let ts = self.playlist_tracks_ordered(l);
+                self.start(&l.title, &l.uri, &ts, 0)
+            } else if let Some((l, u, ts)) = p.playback() {
                 self.start(l, u, ts, 0)
             }
         }
@@ -1241,26 +1377,32 @@ impl Desk {
         self.v.pending_play = None;
         self.v.restore = None;
         let p = self.pages.get(&r).cloned();
-        let ep = p.as_deref().and_then(|p| {
-            if let Page::Episode(e) = p {
-                Some(e.as_track())
-            } else {
-                None
+        let data = match p.as_deref() {
+            Some(Page::List(l)) => Some((
+                l.title.clone(),
+                l.uri.clone(),
+                self.playlist_tracks_ordered(l),
+            )),
+            Some(Page::Episode(e)) => {
+                let t = e.as_track();
+                Some((t.title.clone(), t.uri.clone(), vec![t]))
             }
-        });
-        let data = p.as_deref().and_then(Page::playback).or_else(|| {
-            ep.as_ref()
-                .map(|t| (t.title.as_str(), t.uri.as_str(), std::slice::from_ref(t)))
-        });
+            Some(other) => other
+                .playback()
+                .map(|(l, u, ts)| (l.to_string(), u.to_string(), ts.to_vec())),
+            None => None,
+        };
         if restore {
-            if let Some((label, uri, ts)) = data {
+            if let Some((_, _, ts)) = data.as_ref() {
                 if let Some(idx) = ts.iter().position(|t| t.uri == self.prefs.last_track_uri) {
+                    let position_ms = self.prefs.last_position_ms.min(ts[idx].duration_ms);
+                    let (label, uri, ts) = data.expect("checked above");
                     self.player.send(PlayerCommand::Restore {
-                        label: label.into(),
-                        uri: uri.into(),
-                        tracks: ts.to_vec(),
+                        label,
+                        uri,
+                        tracks: ts,
                         index: idx,
-                        position_ms: self.prefs.last_position_ms.min(ts[idx].duration_ms),
+                        position_ms,
                         volume: self.prefs.volume,
                     });
                     return;
@@ -1271,20 +1413,23 @@ impl Desk {
                 self.v.restore = Some(other)
             }
         } else if let Some((l, u, ts)) = data.filter(|x| !x.2.is_empty()) {
-            self.start(l, u, ts, 0)
+            self.start(&l, &u, &ts, 0)
         } else {
             ctx.toast(
                 Some(Icon::Info),
                 self.errors
                     .get(&r)
                     .copied()
-                    .unwrap_or("No audio available for this item"),
+                    .unwrap_or(tr("No audio available for this item")),
             )
         }
     }
     pub fn tick(&mut self, ctx: &mut Context) {
         #[cfg(windows)]
         setup::handoff(ctx, &mut self.setup_child);
+        if self.v.loading_since.is_none() && self.loading.contains_key(&self.route) {
+            self.v.loading_since = Some(ctx.time);
+        }
         self.sync_connect(ctx);
         let local = self.player.snapshot();
         self.local = local.clone();
@@ -1331,6 +1476,27 @@ impl Desk {
                         self.v.membership.insert(u, value);
                     }
                 }
+                Event::SearchMore(r, group, offset, result) => {
+                    let key = (r, group);
+                    self.v.search_loading.remove(&key);
+                    match result {
+                        Ok(more) => {
+                            // Skip a reply for a page that was loaded again since.
+                            if let Some(page) = self.pages.get_mut(&key.0).filter(|p| {
+                                matches!(p.as_ref(), Page::Search(s)
+                                    if s.next.get(&group) == Some(&offset))
+                            }) {
+                                if let Page::Search(s) = Arc::make_mut(page) {
+                                    s.extend(group, more)
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            self.v.search_errors.insert(key, e);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
                 Event::Page(r, id, result) => {
                     if self.loading.get(&r) != Some(&id) {
                         continue;
@@ -1339,6 +1505,7 @@ impl Desk {
                     match result {
                         Ok(p) => {
                             if r == self.route && self.pages.contains_key(&r) && matches!(r, Route::Home(_)) {
+                                self.v.loading_since = None;
                                 continue;
                             }
                             if matches!(
@@ -1373,6 +1540,9 @@ impl Desk {
                                         || *k == Route::Profile
                                         || matches!(k, Route::Home(_) | Route::Library(_))
                                         || k.uri() == LIKED
+                                        || (matches!(k, Route::Search(_))
+                                            && (self.v.past.contains(k)
+                                                || self.v.forward.contains(k)))
                                         || Some(k) == self.v.restore.as_ref()
                                         || Some(k) == self.v.pending_play.as_ref()
                                 });
@@ -1394,9 +1564,18 @@ impl Desk {
                                 }
                                 self.v.edit_when_ready = None;
                             }
-                            if r == self.route && !self.pages.contains_key(&r) {
-                                self.v.entered = ctx.time;
-                                self.v.page_in_at = ctx.time;
+                            if r == self.route {
+                                if !self.pages.contains_key(&r) {
+                                    let out = self.v.loading_since.map_or(0., |t| {
+                                        let v = ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
+                                        1. - (1. - v).powi(3)
+                                    });
+                                    self.v.entered = ctx.time;
+                                    self.v.page_in_at = ctx.time;
+                                    self.v.loading_done = Some(ctx.time);
+                                    self.v.loading_out_from = out;
+                                }
+                                self.v.loading_since = None;
                             }
                             let facets = if let Page::Home(h) = p.as_ref() {
                                 h.chips
@@ -1427,13 +1606,27 @@ impl Desk {
                             }
                         }
                         Err(e) => {
+                            if self.v.edit_when_ready.as_deref() == Some(r.uri()) {
+                                self.v.edit_when_ready = None;
+                            }
                             if self.pages.contains_key(&r) {
                                 ctx.toast(
                                     Some(Icon::Warning),
-                                    "Couldn’t refresh. Showing the previous result.",
+                                    tr("Couldn’t refresh. Showing the previous result."),
                                 )
                             }
-                            self.errors.insert(r, e);
+                            if r == self.route {
+                                let out = self.v.loading_since.map_or(0., |t| {
+                                    let v = ((ctx.time - t) / SPINNER_FADE).clamp(0., 1.) as f32;
+                                    1. - (1. - v).powi(3)
+                                });
+                                self.v.loading_since = None;
+                                self.v.loading_done = Some(ctx.time);
+                                self.v.loading_out_from = out;
+                            }
+                            if !self.pages.contains_key(&r) {
+                                self.errors.insert(r, e);
+                            }
                         }
                     }
                 }
@@ -1452,9 +1645,7 @@ impl Desk {
                     }
                 }
                 Event::Movie(u, token, frames) => {
-                    if self.movie.uri == u
-                        && self.movie.token == token
-                        && self.movie.task.is_some()
+                    if self.movie.uri == u && self.movie.token == token && self.movie.task.is_some()
                     {
                         self.movie.task = None;
                         if frames.is_empty() {
@@ -1480,44 +1671,49 @@ impl Desk {
                         self.scan()
                     } else if ok {
                         self.reload(Route::Files);
-                        ctx.toast(Some(Icon::Check), "Local files updated")
+                        ctx.toast(Some(Icon::Check), tr("Local files updated"))
                     } else {
                         ctx.toast(
                             Some(Icon::Warning),
-                            "Scan failed. Check your music folders.",
+                            tr("Scan failed. Check your music folders."),
                         )
                     }
                 }
                 Event::Cache(b) => {
                     self.v.cache_bytes = b;
                     if b.is_none() {
-                        ctx.toast(Some(Icon::Warning), "Couldn’t access the audio cache")
+                        ctx.toast(Some(Icon::Warning), tr("Couldn’t access the audio cache"))
                     }
                 }
                 Event::ArtistYear(uri, year) => {
                     self.v.artist_years.insert(uri, year);
                 }
-                Event::Radio(label, context, result) => match result {
+                Event::Radio(label, context, request, result) => {
+                    if request != self.v.radio_seq {
+                        continue;
+                    }
+                    match result {
                     Ok(tracks) => {
                         let tracks: Vec<Track> = tracks
                             .into_iter()
                             .filter(|t| !self.track_blocked(t))
                             .collect();
                         if tracks.is_empty() {
-                            ctx.toast(Some(Icon::Warning), "No playable tracks for this radio.");
+                            ctx.toast(
+                                Some(Icon::Warning),
+                                tr("No playable tracks for this radio."),
+                            );
                         } else {
                             self.start(&label, &context, &tracks, 0);
                         }
                     }
                     Err(msg) => ctx.toast(Some(Icon::Warning), msg),
-                },
+                    }
+                }
                 Event::LibraryFolder(folder, request, result) => {
                     if let Some(menus::Submenu::Pick(pick)) = self.v.submenu.as_mut() {
                         if pick.request == request
-                            && pick
-                                .folder
-                                .as_ref()
-                                .is_some_and(|f| f.uri == folder)
+                            && pick.folder.as_ref().is_some_and(|f| f.uri == folder)
                         {
                             pick.loading = false;
                             match result {
@@ -1531,12 +1727,7 @@ impl Desk {
                     }
                 }
                 Event::Credits(uri, result) => {
-                    if let Some(m) = self
-                        .v
-                        .credits
-                        .as_mut()
-                        .filter(|m| m.track.uri == uri)
-                    {
+                    if let Some(m) = self.v.credits.as_mut().filter(|m| m.track.uri == uri) {
                         match result {
                             Ok(data) => m.data = Some(data),
                             Err(_) => m.error = true,
@@ -1586,6 +1777,7 @@ impl Desk {
         let busy = self.movie.busy()
             || self.dj.busy()
             || !self.loading.is_empty()
+            || !self.v.search_loading.is_empty()
             || self.pending.is_some()
             || !self.art.idle()
             || self.v.pending_play.is_some()
@@ -1619,7 +1811,8 @@ impl Desk {
         let can_canvas =
             cfg!(windows) && uri.starts_with("spotify:track:") && !ctx.software_renderer();
         let panel = (self.v.pane == Pane::Details || self.v.expanded)
-            && !ctx.software_renderer() && !uri.is_empty();
+            && !ctx.software_renderer()
+            && !uri.is_empty();
         // Look up Canvas metadata as soon as a track starts, so opening Now Playing does not
         // depend on the first request completing. Failures are retried instead of cached as
         // "unavailable", which used to last until the next track change.

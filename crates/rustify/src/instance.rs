@@ -273,7 +273,7 @@ mod imp {
             }
         }
         if failed {
-            Err("Couldn’t close the open Rustify window.".into())
+            Err(crate::i18n::tr("Couldn’t close the open Rustify window.").into())
         } else {
             Ok(selected.len())
         }

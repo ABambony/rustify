@@ -131,7 +131,7 @@ pub fn controls(ctx: &mut Context, w: &Window) {
     .enumerate()
     {
         let b = rect(a.right() - 100. + n as f32 * 29., 7., 26., 26.);
-        let (r, t) = hit(&mut ui, label, b, label);
+        let (r, t) = hit(&mut ui, label, b, tr(label));
         let d = press(&mut ui, &r);
         let mut p = ui.painter();
         p.fill(b.shrink(6.5 - 2. * t + d), Corner::Capsule, Color::hex(col));

@@ -74,13 +74,13 @@ impl Desk {
                 spinner(ui, a.center(), 1.);
                 return;
             }
-            center(ui, a, "Lyrics unavailable", 21., Weight::Bold, WHITE);
+            center(ui, a, tr("Lyrics unavailable"), 21., Weight::Bold, WHITE);
             if song.uri.starts_with("spotify:track:")
                 && pill(
                     ui,
                     "retry",
                     Rect::from_center_size(a.center() + vec2(0., 54.), vec2(112., 36.)),
-                    "Retry",
+                    tr("Retry"),
                     Some(Icon::Repeat),
                     false,
                 )
@@ -90,7 +90,7 @@ impl Desk {
             return;
         };
         if l.lines.is_empty() {
-            center(ui, a, "Instrumental", 22., Weight::Bold, MUTED);
+            center(ui, a, tr("Instrumental"), 22., Weight::Bold, MUTED);
             return;
         }
         let now = pos.saturating_add_signed(self.extra.offset as i64);
@@ -117,7 +117,7 @@ impl Desk {
             .provider_display_name
             .as_deref()
             .or(l.provider.as_deref())
-            .unwrap_or("Lyrics");
+            .unwrap_or(tr("Lyrics"));
         center(
             ui,
             rect(b.left(), b.bottom() + 4., width, 24.),

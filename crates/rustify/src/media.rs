@@ -251,7 +251,7 @@ mod linux {
         }
         fn play(&self) {
             let a = self.player.snapshot();
-            if a.paused && a.now_playing.is_some() {
+            if !a.is_playing() && !a.audio_loading && a.now_playing.is_some() {
                 self.player.toggle_pause();
             }
         }
@@ -697,7 +697,7 @@ mod macos {
             let p = player.clone();
             media.attach(unsafe { center.playCommand() }, move |_| {
                 let a = p.snapshot();
-                if a.paused && a.now_playing.is_some() {
+                if !a.is_playing() && !a.audio_loading && a.now_playing.is_some() {
                     p.toggle_pause();
                 }
                 Status::Success

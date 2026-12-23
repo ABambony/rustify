@@ -53,6 +53,8 @@ pub struct Rows<'a> {
     pub name: &'a str,
     pub uri: &'a str,
     pub tracks: &'a [Track],
+    /// Row order into `tracks`, when the listener sorted the list.
+    pub order: Option<&'a [usize]>,
     /// Set for the listener's own playlist: its rows can be moved and removed from the menu.
     pub own: Option<&'a PlaylistPage>,
     pub limit: usize,
@@ -69,7 +71,7 @@ pub fn item_route(i: &LibraryItem) -> Option<Route> {
 /// "Album, Vera Lund": the kind first, then whatever is known.
 pub fn item_line(i: &LibraryItem) -> String {
     use LibraryKind::*;
-    let kind = match i.kind {
+    let raw_kind = match i.kind {
         Playlist => "Playlist",
         Album => "Album",
         Artist => "Artist",
@@ -78,10 +80,18 @@ pub fn item_line(i: &LibraryItem) -> String {
         Folder => "Folder",
         LikedSongs | Other => "",
     };
-    let count = i.count.filter(|_| i.kind == LikedSongs && i.subtitle.is_empty()).map(|n| format!("{n} songs"));
+    let kind = tr(raw_kind);
+    let count = i.count.filter(|_| i.kind == LikedSongs && i.subtitle.is_empty()).map(|n| {
+        let count = n.to_string();
+        if n == 1 {
+            tf("{count} song", &[("count", &count)])
+        } else {
+            tf("{count} songs", &[("count", &count)])
+        }
+    });
     let more = count.as_deref().unwrap_or(&i.subtitle);
-    // Spotify repeats the kind for artists.
-    let more = if more == kind || !readable(more) { "" } else { more };
+    // Spotify repeats the kind for artists, in English whichever language Rustify speaks.
+    let more = if more == kind || more == raw_kind || !readable(more) { "" } else { i18n::label(more) };
     [kind, more].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
 }
 /// Owners who never chose a name come as a generated id, which tells a reader nothing.
@@ -101,7 +111,8 @@ fn item_icon(i: &LibraryItem) -> Icon {
 fn item_card(i: &LibraryItem) -> Card {
     let round = i.kind == LibraryKind::Artist;
     let uri = item_route(i).map_or_else(|| i.uri.clone(), |r| r.uri().to_owned());
-    Card { uri, kind: if round { EntityKind::Artist } else { EntityKind::Other }, title: i.name.clone(), subtitle: item_line(i), art: i.art.clone(), color: i.color, round, track: None }
+    let title = item_title(&i.uri, &i.name).to_owned();
+    Card { uri, kind: if round { EntityKind::Artist } else { EntityKind::Other }, title, subtitle: item_line(i), art: i.art.clone(), color: i.color, round, track: None }
 }
 /// Whether an entry belongs under `kind`, an index into [`KINDS`]. Folders hold playlists, so
 /// they are under both.
@@ -210,8 +221,12 @@ impl Desk {
     }
     pub fn fold_library(&mut self, fold: bool) {
         if self.v.library_narrow {
-            self.v.library_open = !fold
-        } else if self.extra.compact != fold {
+            self.v.library_open = !fold;
+        }
+        if fold {
+            self.v.searching = false;
+        }
+        if self.extra.compact != fold {
             self.extra.compact = fold;
             self.save()
         }
@@ -223,38 +238,42 @@ impl Desk {
         self.history_buttons(ui, sub(a, 8., 12., 68., 36.));
         self.dj_button(sub(a, a.width() - 90., 13., 34., 34.));
         self.me(ui, sub(a, a.width() - 46., 15., 30., 30.));
-        ui.in_rect("find", sub(a, 16., 60., w, 36.), |ui| self.search_box(ui, w, if w < 250. { "Search" } else { "Search library and Spotify" }));
+        ui.in_rect("find", sub(a, 16., 60., w, 36.), |ui| {
+            let hint = if w < 250. { tr("Search") } else { tr("Search library and Spotify") };
+            self.search_box(ui, w, hint)
+        });
         let b = sub(a, 16., 108., w, 48.);
         let cell = (w - 8.) / 3.;
         for (n, (i, label, route, on)) in self.places().into_iter().enumerate() {
             let c = sub(b, n as f32 * (cell + 4.), 0., cell, 48.);
-            let (r, h) = hit(ui, label, c, label);
+            let (r, h) = hit(ui, label, c, tr(label));
             let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
             let color = MUTED.lerp(WHITE, h.max(t));
             ui.painter().fill(c, 14., Color::white(0.13 * t + 0.07 * h * (1. - t)));
             ui.painter().icon(vec2(c.center().x, c.top() + 17.), 18., i, color);
-            center(ui, sub(c, 0., 27., cell, 16.), label, 12., Weight::Medium, color);
+            center(ui, sub(c, 0., 27., cell, 16.), tr(label), 12., Weight::Medium, color);
             if r.clicked() {
                 self.visit(route)
             }
         }
         let b = sub(a, 16., 172., w, 28.);
-        text(ui, sub(b, 0., 0., 72., 28.), "Library", 17., Weight::Bold, WHITE);
-        let name = ui.ctx.measure("Library", 17., Weight::Bold).x;
-        if icon(ui, "fold", sub(b, name + 4., 0., 28., 28.), Icon::Sidebar, "Show covers only", false) {
+        let library = tr("Library");
+        let name = ui.ctx.measure(library, 17., Weight::Bold).x;
+        text(ui, sub(b, 0., 0., name + 4., 28.), library, 17., Weight::Bold, WHITE);
+        if icon(ui, "fold", sub(b, name + 4., 0., 28., 28.), Icon::Sidebar, tr("Show covers only"), false) {
             self.fold_library(true)
         }
-        if icon(ui, "search", sub(b, w - 92., 0., 28., 28.), Icon::Search, "Search in Library", self.v.library_search) {
+        if icon(ui, "search", sub(b, w - 92., 0., 28., 28.), Icon::Search, tr("Search in Library"), self.v.library_search) {
             self.search_library(ui.ctx, !self.v.library_search)
         }
-        self.sort_button(ui, sub(b, w - 60., 0., 28., 28.), "Sort and view");
-        if icon(ui, "create", sub(b, w - 28., 0., 28., 28.), Icon::Plus, "Create playlist or folder", false) {
+        self.sort_button(ui, sub(b, w - 60., 0., 28., 28.), tr("Sort and view"));
+        if icon(ui, "create", sub(b, w - 28., 0., 28., 28.), Icon::Plus, tr("Create playlist or folder"), false) {
             self.popup(ui.ctx, Menu::Create)
         }
         let mut y = 208.;
         if self.v.library_search {
-            let r = ui.in_rect("library-find", sub(a, 16., y, w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.library_query).search().hint("Name or creator").width(w)));
-            ui.ctx.access_label(r.id, "Library search");
+            let r = ui.in_rect("library-find", sub(a, 16., y, w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.library_query).search().hint(tr("Name or creator")).width(w)));
+            ui.ctx.access_label(r.id, tr("Library search"));
             if std::mem::take(&mut self.v.library_focus) {
                 ui.ctx.set_focus(Some(r.id))
             }
@@ -300,17 +319,17 @@ impl Desk {
                 text(ui, sub(a, 12., 2., a.width() - 24., 26.), s, 12.5, Weight::Semibold, MUTED)
             };
             let before = (self.extra.library_sort, self.extra.library_view);
-            title(ui, "Sort by");
+            title(ui, tr("Sort by"));
             for (sort, label) in LibrarySort::ALL {
-                if ui.add(MenuItem::new(label).checked(sort == before.0)).clicked() {
+                if ui.add(MenuItem::new(tr(label)).checked(sort == before.0)).clicked() {
                     self.extra.library_sort = sort
                 }
             }
             // The page of the library is always a grid.
             if !self.v.rail {
-                title(ui, "View as");
+                title(ui, tr("View as"));
                 for (view, label, i) in LibraryView::ALL {
-                    if ui.add(MenuItem::new(label).icon(i).checked(view == before.1)).clicked() {
+                    if ui.add(MenuItem::new(tr(label)).icon(i).checked(view == before.1)).clicked() {
                         self.extra.library_view = view
                     }
                 }
@@ -326,14 +345,14 @@ impl Desk {
         // The chosen one stays even when nothing is left of its kind, so it can be turned off.
         let all = self.library();
         let shown: Vec<usize> = (0..KINDS.len()).filter(|k| self.v.kind == Some(*k) || all.iter().any(|i| fits(i, *k))).collect();
-        let words: Vec<f32> = shown.iter().map(|k| ui.ctx.measure(KINDS[*k], size, Weight::Semibold).x).collect();
+        let words: Vec<f32> = shown.iter().map(|k| ui.ctx.measure(tr(KINDS[*k]), size, Weight::Semibold).x).collect();
         let spare = (a.width() + 4. - words.iter().map(|w| w + 4.).sum::<f32>()) / words.len().max(1) as f32;
         let pad = if spare < 14. { 22. } else { spare.min(28.) };
         let widths: Vec<f32> = words.iter().map(|w| w + pad).collect();
         let at = flow(&widths, 4., a.width());
         for (n, i) in shown.into_iter().enumerate() {
             let on = self.v.kind == Some(i);
-            if chip(ui, ("kind", i), sub(a, at[n].0, at[n].1 as f32 * 32., widths[n], 28.), KINDS[i], size, on) {
+            if chip(ui, ("kind", i), sub(a, at[n].0, at[n].1 as f32 * 32., widths[n], 28.), tr(KINDS[i]), size, on) {
                 self.v.kind = (!on).then_some(i)
             }
         }
@@ -345,20 +364,33 @@ impl Desk {
         let Some(items) = self.found(rail) else {
             if self.errors.contains_key(&route) {
                 if !rail {
-                    text(ui, line, "Couldn’t load your library", 13., Weight::Regular, MUTED);
+                    text(ui, line, tr("Couldn’t load your library"), 13., Weight::Regular, MUTED);
                 }
-                if icon(ui, "again", sub(a, a.width() * 0.5 - 18., 40., 36., 36.), Icon::Repeat, "Try again", false) {
+                if icon(ui, "again", sub(a, a.width() * 0.5 - 18., 40., 36., 36.), Icon::Repeat, tr("Try again"), false) {
                     self.reload(route)
                 }
             } else {
-                ui.in_rect("wait", a.shrink2(vec2(16., 4.)), |ui| skeleton(ui, 0., ITEM));
+                ui.in_rect("wait", a.shrink2(vec2(16., 4.)), |ui| {
+                    spinner(ui, sub(a, 16., 18., 22., 22.).center(), 1.)
+                });
             }
             return;
         };
         if items.is_empty() {
             let q = if self.v.library_search { &self.v.library_query } else { &self.v.query }.trim();
-            let what = self.v.kind.map_or("Nothing".into(), |k| format!("No {}", KINDS[k].to_lowercase()));
-            let s = if q.is_empty() { format!("{what} in your library yet") } else { format!("{what} in your library for “{q}”") };
+            let what = match self.v.kind {
+                None => tr("Nothing").to_string(),
+                Some(k) => {
+                    let kind = tr(KINDS[k]);
+                    let kind = if i18n::current() == Language::English { kind.to_lowercase() } else { kind.to_string() };
+                    tf("No {kind}", &[("kind", &kind)])
+                }
+            };
+            let s = if q.is_empty() {
+                tf("{what} in your library yet", &[("what", &what)])
+            } else {
+                tf("{what} in your library for “{q}”", &[("what", &what), ("q", q)])
+            };
             text(ui, line, &s, 13., Weight::Regular, MUTED);
             return;
         }
@@ -408,7 +440,8 @@ impl Desk {
             });
             if let Some(y) = moved {
                 let at = scroll_offset(ui, "items").y;
-                scroll_to(ui, "items", vec2(0., at.clamp((y + h * 2. - a.height()).max(0.), y)))
+                let lo = (y + h * 2. - a.height()).max(0.).min(y);
+                scroll_to(ui, "items", vec2(0., at.clamp(lo, y)))
             }
         })
     }
@@ -416,10 +449,11 @@ impl Desk {
     /// leave it.
     fn item(&mut self, ui: &mut Ui, c: Rect, i: &LibraryItem, n: usize, shape: Shape, cols: usize) -> Option<isize> {
         let id = ui.make_id(("item", &i.uri));
+        let display = item_title(&i.uri, &i.name);
         self.v.right_targets.push((c, Menu::library_item(i)));
         let r = ui.interact(id, c, Sense::Click);
         if let Some(node) = ui.access(id, rust_glass::accessibility::Role::Button, c) {
-            node.label(&i.name);
+            node.label(display);
         }
         if n == self.v.shelf_row {
             ui.ctx.focusable(id)
@@ -442,9 +476,9 @@ impl Desk {
                     bars(ui, m.center(), 11., self.audio.is_playing())
                 }
                 if r.hovered && cols > 1 {
-                    tooltip(ui.ctx, id, c, &i.name)
+                    tooltip(ui.ctx, id, c, display)
                 } else if r.hovered {
-                    beside(ui, id, c, &i.name)
+                    beside(ui, id, c, display)
                 }
             }
             Shape::Row => {
@@ -452,7 +486,7 @@ impl Desk {
                 let w = c.width() - 54. - if plays { 32. } else { 8. };
                 // Without a second line the name sits in the middle.
                 let y = if line.is_empty() && !i.pinned { 12. } else { 4. };
-                text(ui, sub(c, 54., y, w, 21.), &i.name, 14.5, Weight::Semibold, color);
+                text(ui, sub(c, 54., y, w, 21.), display, 14.5, Weight::Semibold, color);
                 let pin = if i.pinned { 16. } else { 0. };
                 if i.pinned {
                     ui.painter().icon(vec2(c.left() + 60., c.top() + 33.), 13., Icon::Pin, ACCENT)
@@ -461,8 +495,8 @@ impl Desk {
             }
             Shape::Line => {
                 let w = c.width() - 16. - if plays || i.pinned { 24. } else { 0. };
-                let name = ui.ctx.measure(&i.name, 14., Weight::Semibold).x + 10.;
-                text(ui, sub(c, 8., 0., w, c.height()), &i.name, 14., Weight::Semibold, color);
+                let name = ui.ctx.measure(display, 14., Weight::Semibold).x + 10.;
+                text(ui, sub(c, 8., 0., w, c.height()), display, 14., Weight::Semibold, color);
                 // Less than this holds no word.
                 if w - name > 40. {
                     text(ui, sub(c, 8. + name, 0.5, w - name, c.height()), &line, 12.5, Weight::Regular, MUTED)
@@ -514,21 +548,18 @@ impl Desk {
         let find = (Icon::Search, "Search", Route::Search(String::new()), matches!(self.route, Route::Search(_)));
         let all = (Icon::Library, "Library", Route::library(), matches!(self.route, Route::Library(_)));
         let places = std::iter::once(find).chain(self.places()).chain([all]);
-        let mut y = 12.;
-        if self.v.library_stuck {
-            // There is no way to the open library, so what else is only there has to be here.
-            self.me(ui, sub(a, a.width() * 0.5 - 15., y + 2., 30., 30.));
-            self.history_buttons(ui, sub(a, a.width() * 0.5 - 26., y + 40., 52., 32.));
-            y += 76.
-        }
+        let mut y = 8.;
+        self.me(ui, sub(a, a.width() * 0.5 - 15., y, 30., 30.));
+        self.history_buttons(ui, sub(a, a.width() * 0.5 - 28., y + 34., 56., 30.));
+        y += 70.;
         for (n, (i, label, route, on)) in places.enumerate() {
             let b = sub(a, a.width() * 0.5 - 22., y + n as f32 * 36., 44., 34.);
-            let (r, h) = hit(ui, label, b, label);
+            let (r, h) = hit(ui, label, b, tr(label));
             let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
             ui.painter().fill(b, 12., Color::white(0.14 * t + 0.07 * h * (1. - t)));
             ui.painter().icon(b.center(), 19., i, MUTED.lerp(WHITE, h.max(t)));
             if r.hovered {
-                beside(ui, r.id, b, label)
+                beside(ui, r.id, b, tr(label))
             }
             if r.clicked() {
                 self.v.focus_search = i == Icon::Search;
@@ -546,22 +577,26 @@ impl Desk {
     pub fn library_page(&mut self, ui: &mut Ui, route: &Route) {
         ui.spacing = 0.;
         let root = route.uri().is_empty();
-        let name = self.library().iter().find(|i| i.uri == route.uri()).map_or("Library".into(), |i| i.name.clone());
+        let name = self.library().iter().find(|i| i.uri == route.uri()).map_or_else(|| tr("Library").to_string(), |i| item_title(&i.uri, &i.name).to_string());
         page_title(ui, &name);
         ui.space(12.);
         if root && self.v.rail {
             let a = Rect::from_min_size(ui.next_pos(), vec2(ui.available_width(), 32.));
             let kinds = self.kinds(ui, sub(a, 0., 0., (a.width() - 80.).min(480.), 28.));
             row(ui, kinds);
-            self.sort_button(ui, sub(a, a.width() - 68., -2., 32., 32.), "Sort");
-            if icon(ui, "create", sub(a, a.width() - 32., -2., 32., 32.), Icon::Plus, "Create playlist or folder", false) {
+            self.sort_button(ui, sub(a, a.width() - 68., -2., 32., 32.), tr("Sort"));
+            if icon(ui, "create", sub(a, a.width() - 32., -2., 32., 32.), Icon::Plus, tr("Create playlist or folder"), false) {
                 self.popup(ui.ctx, Menu::Create)
             }
             ui.space(16.);
         }
         let items = if root { self.found(false) } else { self.sorted(2, route, None, String::new()) }.unwrap_or_default();
         if items.is_empty() {
-            let (title, hint) = if root { ("Nothing here", "Choose another filter, or clear the search") } else { ("This folder is empty", "Move playlists here from their menu") };
+            let (title, hint) = if root {
+                (tr("Nothing here"), tr("Choose another filter, or clear the search"))
+            } else {
+                (tr("This folder is empty"), tr("Move playlists here from their menu"))
+            };
             state(ui, if root { Icon::Library } else { Icon::Folder }, title, hint, None);
             return;
         }
@@ -578,10 +613,11 @@ impl Desk {
                 self.tile(ui, ("tile", &i.uri), b, &item_card(i), Menu::library_item(i));
                 continue;
             }
-            let (r, h) = hit(ui, ("tile", &i.uri), b, &i.name);
+            let title = item_title(&i.uri, &i.name);
+            let (r, h) = hit(ui, ("tile", &i.uri), b, title);
             self.v.right_targets.push((b, Menu::library_item(i)));
             folder_art(ui, sub(b, 0., 0., z, z));
-            text(ui, sub(b, 1., z + 7., z - 2., 21.), &i.name, 14.5, Weight::Semibold, WHITE.lerp(ACCENT, h));
+            text(ui, sub(b, 1., z + 7., z - 2., 21.), title, 14.5, Weight::Semibold, WHITE.lerp(ACCENT, h));
             text(ui, sub(b, 1., z + 27., z - 2., 19.), &item_line(i), 13., Weight::Regular, MUTED);
             if r.clicked() {
                 self.go(Route::Library(i.uri.clone()))
@@ -597,8 +633,8 @@ impl Desk {
         self.audio.is_playing() && (self.current(u) || self.audio.is_context_active(u))
     }
     /// Pressing this row pauses or resumes instead of starting over.
-    fn is_here(&self, u: &str, t: &Track, idx: usize) -> bool {
-        self.current(&t.uri) && self.audio.context_uri == u && self.audio.context_index == idx
+    fn is_here(&self, u: &str, t: &Track, _idx: usize) -> bool {
+        self.current(&t.uri) && self.audio.context_uri == u
     }
     pub fn play_index(&mut self, name: &str, u: &str, ts: &[Track], idx: usize) {
         if ts.get(idx).is_none_or(|t| self.track_blocked(t)) {
@@ -613,39 +649,54 @@ impl Desk {
     pub fn rows(&mut self, ui: &mut Ui, list: Rows) {
         let (w, h) = (ui.available_width(), self.look.row);
         let ts = list.tracks;
+        let len = list.order.map_or(ts.len(), |o| o.len().min(ts.len()));
         let album = w > 640.
             && !list.uri.starts_with("spotify:album:")
             && ts.iter().take(30).any(|t| t.album.as_ref().is_some_and(|a| !a.name.is_empty()));
         let plays = w > 860. && ts.iter().take(30).any(|t| t.playcount.is_some());
+        let liked_page = list.uri == LIKED || list.uri == LIKED_SONGS_URI || self.route.uri() == LIKED;
+        let added = liked_page && w > 760.;
+        const DATE_W: f32 = 132.;
         let time_x = w - 92.;
-        let plays_x = time_x - 40. - if plays { 96. } else { 0. };
+        let cols_right = time_x - 40.;
+        let date_x = if added { cols_right - DATE_W } else { cols_right };
+        let plays_x = if plays { date_x - 8. - 96. } else { date_x };
         let text_x = if list.art { 46. + h } else { 46. };
         let free = plays_x - text_x - 8.;
         let title_w = (if album { free * 0.57 } else { free }).max(60.);
         let album_x = text_x + title_w + 18.;
-        if album || plays {
+        if album || plays || added {
             let a = row(ui, 26.);
-            text(ui, sub(a, text_x, 0., 120., 26.), "Title", 12., Weight::Medium, MUTED);
+            text(ui, sub(a, text_x, 0., 120., 26.), tr("Title"), 12., Weight::Medium, MUTED);
             if album {
-                text(ui, sub(a, album_x, 0., 120., 26.), "Album", 12., Weight::Medium, MUTED);
+                text(ui, sub(a, album_x, 0., 120., 26.), tr("Album"), 12., Weight::Medium, MUTED);
+            }
+            if added {
+                text(ui, sub(a, date_x, 0., DATE_W, 26.), tr("Date added"), 12., Weight::Medium, MUTED);
             }
             if plays {
-                right(ui, sub(a, plays_x, 0., 92., 26.), "Plays", 12., Weight::Medium, MUTED);
+                right(ui, sub(a, plays_x, 0., 92., 26.), tr("Plays"), 12., Weight::Medium, MUTED);
             }
-            right(ui, sub(a, time_x, 0., 50., 26.), "Time", 12., Weight::Medium, MUTED);
+            right(ui, sub(a, time_x, 0., 50., 26.), tr("Time"), 12., Weight::Medium, MUTED);
         }
-        let n = list.limit.min(ts.len());
+        let n = list.limit.min(len);
         let area = row(ui, h * n as f32);
         // Only rows in view are laid out, so three thousand cost the same as twenty.
         let first = ((ui.clip.top() - area.top()) / h).floor().max(0.) as usize;
         let last = (((ui.clip.bottom() - area.top()) / h).ceil().max(0.) as usize).min(n);
-        for (i, t) in ts.iter().enumerate().take(last).skip(first) {
+        for i in first..last {
+            let src = list.order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
+            let Some(t) = ts.get(src) else { continue };
             let b = sub(area, 0., h * i as f32, w, h - 2.);
             let mid = |x: f32, w: f32| sub(b, x, 0., w, b.height());
             let id = ui.make_id(("row", list.limit, i, &t.uri));
-            let source = list.own.and_then(|l| l.uids.get(i).filter(|x| !x.is_empty()).map(|x| (list.uri.to_owned(), x.clone())));
+            let source = list.own.and_then(|l| l.uids.get(src).filter(|x| !x.is_empty()).map(|x| (list.uri.to_owned(), x.clone())));
             self.v.right_targets.push((b, Menu::track(t.clone(), source.clone())));
-            let name = if t.title.is_empty() { "Untitled" } else { &t.title };
+            let name = if t.title.is_empty() {
+                tr("Untitled")
+            } else {
+                item_title(&t.uri, &t.title)
+            };
             let (r, _) = hit(ui, id, b, name);
             let menu_open = matches!(&self.v.menu, Some(Menu::Song(song, _)) if song.uri == t.uri);
             let inside = r.hovered || self.over(ui, b) || ui.ctx.shows_focus(id) || menu_open;
@@ -675,46 +726,65 @@ impl Desk {
             text(ui, title, name, 14.5, Weight::Semibold, if on { ACCENT } else { WHITE });
             let mut on_artist = false;
             if artists {
-                on_artist = self.artist_line(ui, id.with("by"), sub(b, text_x, y, title_w, 18.), t, 12.5);
+                let artists_x = if t.explicit {
+                    text_x + explicit_badge(ui, sub(b, text_x, y, 17., 18.))
+                } else {
+                    text_x
+                };
+                let artists_w = (title_w - (artists_x - text_x)).max(10.);
+                on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, artists_w, 18.), t, 13.5);
             }
             if let Some(al) = t.album.as_ref().filter(|_| album) {
-                let a = mid(album_x, plays_x - album_x - 14.);
+                let a = mid(album_x, date_x - album_x - 14.);
                 if link_text_ex(ui, id.with("album"), a, &al.name, 13.5, Weight::Regular, MUTED).0 && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
                 }
             }
+            if added {
+                let when = format_added_at(&t.added_at);
+                if !when.is_empty() {
+                    text(ui, mid(date_x, DATE_W), &when, 13.5, Weight::Regular, MUTED);
+                }
+            }
             if let Some(n) = t.playcount.filter(|_| plays) {
-                right(ui, mid(plays_x, 92.), &format_count(n), 13., Weight::Regular, MUTED);
+                right(ui, mid(plays_x, 92.), &format_count(n), 13.5, Weight::Regular, MUTED);
             }
             self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, hover);
             let time = if t.duration_ms == 0 { "–".into() } else { format_ms(t.duration_ms) };
-            right(ui, mid(time_x, 50.), &time, 13., Weight::Regular, MUTED);
+            right(ui, mid(time_x, 50.), &time, 13.5, Weight::Regular, MUTED);
             let old = ui.opacity;
             ui.opacity *= hover;
-            let dots = icon(ui, id.with("dots"), sub(b, w - 38., y - 17., 34., 34.), Icon::Ellipsis, "Song options", false);
+            let dots = icon(ui, id.with("dots"), sub(b, w - 38., y - 17., 34., 34.), Icon::Ellipsis, tr("Song options"), false);
             ui.opacity = old;
             if dots || r.secondary_clicked && !on_artist {
                 self.popup(ui.ctx, Menu::track(t.clone(), source))
             } else if r.clicked() {
                 if self.track_blocked(t) {
-                    ui.ctx.toast(Some(Icon::Warning), "This artist is blocked.")
+                    ui.ctx.toast(Some(Icon::Warning), tr("This artist is blocked."))
                 } else {
                     if let Route::Search(q) = &self.route {
                         let q = q.clone();
                         self.extra.remember(&q);
                         self.remember_history(recent_item_from_track(t));
                     }
-                    self.play_index(list.name, list.uri, ts, i)
+                    let ordered: Vec<Track>;
+                    let play_ts: &[Track] = if let Some(o) = list.order {
+                        ordered = o.iter().filter_map(|&j| ts.get(j).cloned()).collect();
+                        &ordered
+                    } else {
+                        ts
+                    };
+                    self.play_index(list.name, list.uri, play_ts, i)
                 }
             }
         }
     }
     pub fn files(&mut self, ui: &mut Ui, ts: &[Track]) {
         ui.spacing = 0.;
-        page_title(ui, "Local files");
+        page_title(ui, tr("Local files"));
         let folders = self.prefs.local_folders.clone();
         if folders.is_empty() && ts.is_empty() {
-            if state(ui, Icon::Folder, "No music folders yet", "Add one or drop it here: MP3, M4A, AAC, FLAC, Ogg, WAV", Some(("Add folder", Icon::Plus))) {
+            if state(ui, Icon::Folder, tr("No music folders yet"), tr("Add one or drop it here: MP3, M4A, AAC, FLAC, Ogg, WAV"), Some((tr("Add folder"), Icon::Plus))) {
                 self.jobs.pick_folder()
             }
             return;
@@ -726,20 +796,20 @@ impl Desk {
             ui.painter().fill(a, 10., Color::white(0.05 * h));
             ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Folder, MUTED);
             text(ui, sub(a, 34., 0., a.width() - 76., 36.), path, 14., Weight::Regular, MUTED.lerp(WHITE, h));
-            if !self.v.scanning && icon(ui, ("remove", i), sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, "Remove folder", false) {
+            if !self.v.scanning && icon(ui, ("remove", i), sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, tr("Remove folder"), false) {
                 self.forget_folder(path)
             }
         }
         ui.space(8.);
         let a = row(ui, 36.);
-        if pill(ui, "add", sub(a, 0., 0., 126., 36.), "Add folder", Some(Icon::Plus), false) {
+        if pill(ui, "add", sub(a, 0., 0., 126., 36.), tr("Add folder"), Some(Icon::Plus), false) {
             self.jobs.pick_folder()
         }
-        if pill(ui, "rescan", sub(a, 134., 0., 118., 36.), if self.v.scanning { "Scanning…" } else { "Rescan" }, Some(Icon::Repeat), false) {
+        if pill(ui, "rescan", sub(a, 134., 0., 118., 36.), if self.v.scanning { tr("Scanning…") } else { tr("Rescan") }, Some(Icon::Repeat), false) {
             self.scan()
         }
         let w = (a.width() - 268.).clamp(120., 320.);
-        self.v.editing |= ui.in_rect("local-filter", sub(a, a.width() - w, 0., w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.local_filter).search().hint("Filter").width(w)).focused);
+        self.v.editing |= ui.in_rect("local-filter", sub(a, a.width() - w, 0., w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.local_filter).search().hint(tr("Filter")).width(w)).focused);
         ui.space(12.);
         let q = self.v.local_filter.trim().to_lowercase();
         let filter: Vec<Track> = if q.is_empty() {
@@ -749,10 +819,14 @@ impl Desk {
         };
         let songs = if q.is_empty() { ts } else { &filter };
         if songs.is_empty() {
-            let (title, hint) = if q.is_empty() { ("No songs in these folders", "Add another one, or rescan after copying music here") } else { ("No songs match the filter", "Try part of a title or an artist") };
+            let (title, hint) = if q.is_empty() {
+                (tr("No songs in these folders"), tr("Add another one, or rescan after copying music here"))
+            } else {
+                (tr("No songs match the filter"), tr("Try part of a title or an artist"))
+            };
             state(ui, Icon::Music, title, hint, None);
         } else {
-            self.rows(ui, Rows { name: "Local files", uri: LOCAL, tracks: songs, own: None, limit: usize::MAX, art: ui.available_width() >= pages::TIGHT })
+            self.rows(ui, Rows { name: tr("Local files"), uri: LOCAL, tracks: songs, order: None, own: None, limit: usize::MAX, art: ui.available_width() >= pages::TIGHT })
         }
     }
     fn forget_folder(&mut self, path: &str) {
@@ -769,7 +843,29 @@ impl Desk {
         });
     }
     pub fn settings(&mut self, ui: &mut Ui) {
-        page_title(ui, "Settings");
+        page_title(ui, tr("Settings"));
+        let b = self.setting(ui, tr("Language"));
+        let current = self.extra.language.unwrap_or_else(i18n::current);
+        let mut selected = current.index();
+        let names: Vec<&str> = Language::ALL.iter().map(|l| l.native_name()).collect();
+        let picked = ui.in_rect("language", b, |ui| {
+            ComboBox::new(&mut selected, &names)
+                .width(b.width())
+                .max_height(220.)
+                .show(ui)
+        });
+        if picked {
+            let next = Language::from_index(selected);
+            if next != current {
+                self.extra.language = Some(next);
+                i18n::set(next);
+                self.v.lang_at = ui.ctx.time.max(0.001);
+                self.save();
+                crate::tray::refresh_language();
+                ui.ctx.request_repaint();
+            }
+        }
+        ui.space(8.);
         let a = row(ui, 94.);
         surface(ui, a, 23., 0.);
         if let Some(p) = self.pages.get(&Route::Profile).cloned() {
@@ -790,7 +886,7 @@ impl Desk {
                     WHITE,
                 );
                 let status = if self.v.plan.is_empty() {
-                    "Signed in with Spotify".into()
+                    tr("Signed in with Spotify").into()
                 } else {
                     format!("Spotify {}, {}", self.v.plan, self.v.market)
                 };
@@ -807,7 +903,7 @@ impl Desk {
             text(
                 ui,
                 a.shrink(18.),
-                "Spotify account",
+                tr("Spotify account"),
                 19.,
                 Weight::Semibold,
                 WHITE,
@@ -817,23 +913,23 @@ impl Desk {
             ui,
             "exit",
             sub(a, a.width() - 137., 28., 118., 38.),
-            "Sign out",
+            tr("Sign out"),
             None,
             false,
         ) {
             self.popup(ui.ctx, Menu::Logout)
         }
-        group(ui, "Playback");
-        let a = self.setting(ui, "Volume");
+        group(ui, tr("Playback"));
+        let a = self.setting(ui, tr("Volume"));
         self.volume(ui, a);
-        let b = self.setting(ui, "Audio output");
-        if pill(ui, "output", b, "Choose device", Some(Icon::Devices), false) {
+        let b = self.setting(ui, tr("Audio output"));
+        if pill(ui, "output", b, tr("Choose device"), Some(Icon::Devices), false) {
             self.v.pane = Pane::AudioOutput;
             self.jobs.outputs()
         }
-        let b = self.setting(ui, "Streaming quality");
+        let b = self.setting(ui, tr("Streaming quality"));
         let mut quality = self.extra.audio_quality.index();
-        let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| q.label()).collect();
+        let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| tr(q.label())).collect();
         let picked = ui.in_rect("streaming-quality", b, |ui| {
             ComboBox::new(&mut quality, &labels)
                 .width(b.width())
@@ -845,11 +941,36 @@ impl Desk {
             rustify_core::spclient::set_audio_quality(self.extra.audio_quality);
             self.save();
         }
-        para(ui, "Auto picks the best quality available. Lossless requires Spotify Premium.");
+        let format = &self.audio.format_label;
+        let badge = playback::stream_badge(format).filter(|_| self.audio.now_playing.is_some());
+        let display_format = playback::localized_format(format);
+        let a = row(ui, 28.);
+        if let Some(badge) = badge {
+            let line = tf("Currently playing: {format}", &[("format", &display_format)]);
+            let text_w = ui.ctx.measure(&line, 14., Weight::Regular).x;
+            text(
+                ui,
+                rect(a.left(), a.top(), (text_w + 2.).min(a.width()), a.height()),
+                &line,
+                14.,
+                Weight::Regular,
+                MUTED,
+            );
+            let badge_w = ui.ctx.measure(badge, 11.5, Weight::Semibold).x + 22.;
+            let bx = (a.left() + text_w + 10.).min((a.right() - badge_w).max(a.left()));
+            let b = rect(bx, a.center().y - 11., badge_w, 22.);
+            ui.painter().fill(b, Corner::Capsule, Color::hex(0x3b82f6));
+            center(ui, b, badge, 11.5, Weight::Semibold, WHITE);
+        } else {
+            para(
+                ui,
+                tr("Auto picks the best quality available. Lossless prefers FLAC and falls back to 320 kbps; requires Spotify Premium."),
+            );
+        }
         self.equalizer(ui);
         let enabled = ui.enabled;
         if self.audio.context_uri == rustify_core::dj::URI {
-            para(ui, "DJ controls the order of this set. Your playback settings return when you play something else.");
+            para(ui, tr("DJ controls the order of this set. Your playback settings return when you play something else."));
             ui.enabled = false;
         }
         let mut mode = match self.audio.repeat {
@@ -857,10 +978,11 @@ impl Desk {
             RepeatMode::Context => 1,
             RepeatMode::Track => 2,
         };
-        let b = self.setting(ui, "Repeat");
+        let b = self.setting(ui, tr("Repeat"));
+        let repeat_labels = [tr("Off"), tr("All"), tr("One")];
         if ui
             .in_rect("rep", b, |ui| {
-                ui.add(Segmented::new(&mut mode, &["Off", "All", "One"]).width(b.width()))
+                ui.add(Segmented::new(&mut mode, &repeat_labels).width(b.width()))
             })
             .changed()
         {
@@ -868,72 +990,73 @@ impl Desk {
                 [RepeatMode::Off, RepeatMode::Context, RepeatMode::Track][mode],
             )
         }
-        if self.setting_switch(ui, "Shuffle", self.audio.shuffle) {
+        if self.setting_switch(ui, tr("Shuffle"), self.audio.shuffle) {
             self.toggle_shuffle_active()
         }
-        if self.setting_switch(ui, "Auto-advance", self.audio.auto_advance) {
+        if self.setting_switch(ui, tr("Auto-advance"), self.audio.auto_advance) {
             self.player.set_auto_advance(!self.audio.auto_advance)
         }
         ui.enabled = enabled;
-        if self.setting_switch(ui, "Canvas in Now Playing", self.extra.canvas) {
-            self.extra.canvas ^= true
+        if self.setting_switch(ui, tr("Canvas in Now Playing"), self.extra.canvas) {
+            self.extra.canvas ^= true;
+            self.save()
         }
-        if self.setting_switch(ui, "Media keys", !self.extra.no_keys) {
-            self.extra.no_keys ^= true
+        if self.setting_switch(ui, tr("Media keys"), !self.extra.no_keys) {
+            self.extra.no_keys ^= true;
+            self.save()
         }
         if !self.extra.no_keys {
             para(
                 ui,
                 if self.media.is_some() && !self.v.media_error {
-                    "Media session ready"
+                    tr("Media session ready")
                 } else {
-                    "Media session unavailable. Toggle to retry."
+                    tr("Media session unavailable. Toggle to retry.")
                 },
             )
         }
-        if self.setting_switch(ui, "Spotify Connect (beta)", !self.extra.no_connect) {
+        if self.setting_switch(ui, tr("Spotify Connect (beta)"), !self.extra.no_connect) {
             self.extra.no_connect ^= true;
             self.connect.enable(!self.extra.no_connect);
             self.save();
         }
         if !self.extra.no_connect {
-            para(ui, &self.connect.status());
+            para(ui, tr(&self.connect.status()));
             para(
                 ui,
-                "Connect uses a private Spotify session, so Discord shows only Rustify.",
+                tr("Connect uses a private Spotify session, so Discord shows only Rustify."),
             );
         }
-        group(ui, "Appearance");
+        group(ui, tr("Appearance"));
         self.zoom_level(ui);
-        if self.setting_switch(ui, "Blurred artwork", !self.extra.plain) {
-            self.extra.plain ^= true
+        if self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
+            self.extra.plain ^= true;
+            self.save()
         }
-        let b = self.setting(ui, "Artwork quality");
+        let b = self.setting(ui, tr("Artwork quality"));
         let mut quality = self.extra.artwork as usize;
-        let labels = ArtworkQuality::ALL.map(|q| q.label());
+        let labels = ArtworkQuality::ALL.map(|q| tr(q.label()));
         if ui.in_rect("artwork-quality", b, |ui| ui.add(Segmented::new(&mut quality, &labels).width(b.width()))).changed() {
             self.set_artwork(ui.ctx, ArtworkQuality::ALL[quality])
         }
         para(
             ui,
             match self.extra.artwork {
-                ArtworkQuality::Low => "Loads the smallest covers. Saves traffic and memory, but looks soft.",
-                ArtworkQuality::Default => "Loads covers as large as they are shown.",
-                ArtworkQuality::Highest => "Loads the original of large covers, up to 700 KB each.",
+                ArtworkQuality::Low => tr("Loads the smallest covers. Saves traffic and memory, but looks soft."),
+                ArtworkQuality::Default => tr("Loads covers as large as they are shown."),
+                ArtworkQuality::Highest => tr("Loads the original of large covers, up to 700 KB each."),
             },
         );
-        let b = self.setting(ui, "Frame rate limit");
+        let b = self.setting(ui, tr("Frame rate limit"));
         let mut limit = match self.extra.fps_limit {
             FpsLimit::Fps60 => 0,
             FpsLimit::Fps90 => 1,
             FpsLimit::Adaptive => 2,
         };
+        let fps_labels = [tr("60 fps"), tr("90 fps"), tr("Adaptive")];
         if ui
             .in_rect("fps-limit", b, |ui| {
-                ui.add(
-                    Segmented::new(&mut limit, &["60 fps", "90 fps", "Adaptive"])
-                        .width(b.width()),
-                )
+                ui.add(Segmented::new(&mut limit, &fps_labels).width(b.width()))
             })
             .changed()
         {
@@ -944,61 +1067,95 @@ impl Desk {
             };
             self.save();
         }
-        para(ui, "Adaptive follows the display refresh rate.");
-        if self.setting_switch(ui, "Energy saver, 30 fps", self.extra.eco) {
-            self.extra.eco ^= true
+        para(ui, tr("Adaptive follows the display refresh rate."));
+        if self.setting_switch(ui, tr("Energy saver, 30 fps"), self.extra.eco) {
+            self.extra.eco ^= true;
+            self.save()
         }
-        if self.setting_switch(ui, "Reduce motion", self.extra.reduce) {
-            self.extra.reduce ^= true
+        if self.setting_switch(ui, tr("Reduce motion"), self.extra.reduce) {
+            self.extra.reduce ^= true;
+            self.save()
         }
-        if self.setting_switch(ui, "Library as covers only", self.extra.compact) {
-            self.extra.compact ^= true
+        if self.setting_switch(ui, tr("Library as covers only"), self.extra.compact) {
+            let next = !self.extra.compact;
+            self.fold_library(next)
         }
-        group(ui, "Window");
+        if self.setting_switch(ui, tr("Custom CSS (hot-reload)"), self.extra.custom_css) {
+            self.extra.custom_css ^= true;
+            self.save();
+        }
+        if self.extra.custom_css {
+            let css_path = css::default_css_path();
+            para(
+                ui,
+                &tf(
+                    "CSS file: {path}",
+                    &[("path", &css_path.display().to_string())],
+                ),
+            );
+            ui.horizontal(|ui| {
+                if action(ui, tr("Open folder"), Icon::Folder, false) {
+                    css::open_folder(&css_path);
+                }
+                if action(ui, tr("Open file"), Icon::Pencil, false) {
+                    css::open_file(&css_path);
+                }
+            });
+        }
+        group(ui, tr("Window"));
         let minimize = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
-        if self.setting_switch(ui, "Close button should minimize the Rustify window", minimize) {
+        if self.setting_switch(ui, tr("Close button should minimize the Rustify window"), minimize) {
             self.extra.close_behavior = if minimize { CloseBehavior::Quit } else { CloseBehavior::MinimizeToTray };
             self.save();
         }
         para(
             ui,
             match (tray::enabled(), minimize) {
-                (false, _) => "This desktop has no tray, so closing the window quits Rustify.",
-                (true, true) => "Rustify keeps playing and waits in the tray.",
-                (true, false) => "Closing the window quits Rustify.",
+                (false, _) => tr("This desktop has no tray, so closing the window quits Rustify."),
+                (true, true) => tr("Rustify keeps playing and waits in the tray."),
+                (true, false) => tr("Closing the window quits Rustify."),
             },
         );
-        group(ui, "Lyrics");
-        let b = self.setting(ui, "Text size");
-        ui.in_rect("text-size", b, |ui| {
-            ui.add(
-                Segmented::new(&mut self.extra.lyric_size, &["Small", "Normal", "Large"])
-                    .width(b.width()),
-            )
-        });
-        if self.setting_switch(ui, "Progressive highlight", !self.extra.no_sweep) {
-            self.extra.no_sweep ^= true
+        group(ui, tr("Lyrics"));
+        let b = self.setting(ui, tr("Text size"));
+        let lyric_sizes = [tr("Small"), tr("Normal"), tr("Large")];
+        if ui
+            .in_rect("text-size", b, |ui| {
+                ui.add(
+                    Segmented::new(&mut self.extra.lyric_size, &lyric_sizes)
+                        .width(b.width()),
+                )
+            })
+            .changed()
+        {
+            self.save()
         }
-        let b = self.setting(ui, "Timing adjustment");
+        if self.setting_switch(ui, tr("Progressive highlight"), !self.extra.no_sweep) {
+            self.extra.no_sweep ^= true;
+            self.save()
+        }
+        let b = self.setting(ui, tr("Timing adjustment"));
         if icon(
             ui,
             "earlier",
             sub(b, 0., 0., 34., 34.),
             Icon::Minus,
-            "Delay by 100 ms",
+            tr("Delay by 100 ms"),
             false,
         ) {
-            self.extra.offset = (self.extra.offset - 100).max(-5000)
+            self.extra.offset = (self.extra.offset - 100).max(-5000);
+            self.save()
         }
         if icon(
             ui,
             "later",
             sub(b, b.width() - 34., 0., 34., 34.),
             Icon::Plus,
-            "Advance by 100 ms",
+            tr("Advance by 100 ms"),
             false,
         ) {
-            self.extra.offset = (self.extra.offset + 100).min(5000)
+            self.extra.offset = (self.extra.offset + 100).min(5000);
+            self.save()
         }
         if pill(
             ui,
@@ -1008,10 +1165,11 @@ impl Desk {
             None,
             false,
         ) {
-            self.extra.offset = 0
+            self.extra.offset = 0;
+            self.save()
         }
-        group(ui, "Discord Rich Presence");
-        if self.setting_switch(ui, "Share listening activity", self.extra.discord) {
+        group(ui, tr("Discord Rich Presence"));
+        if self.setting_switch(ui, tr("Share listening activity"), self.extra.discord) {
             self.extra.discord ^= true;
             if self.extra.discord {
                 self.presence = discord::spawn()
@@ -1025,24 +1183,24 @@ impl Desk {
             ui,
             if let Some(p) = &self.presence {
                 if self.v.last_presence.is_none() {
-                    "Ready to share when you play music."
+                    tr("Ready to share when you play music.")
                 } else if p.connected() {
-                    "Discord accepted your listening activity."
+                    tr("Discord accepted your listening activity.")
                 } else {
-                    "Waiting for the Discord desktop app."
+                    tr("Waiting for the Discord desktop app.")
                 }
             } else if self.extra.discord {
-                "Waiting for the Discord desktop app."
+                tr("Waiting for the Discord desktop app.")
             } else {
-                "Sharing is off."
+                tr("Sharing is off.")
             },
         );
         para(
             ui,
-            "Uses the Rustify Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile.",
+            tr("Uses the Rustify Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile."),
         );
-        group(ui, "Storage");
-        let a = self.setting(ui, "Cache limit after restart");
+        group(ui, tr("Storage"));
+        let a = self.setting(ui, tr("Cache limit after restart"));
         let limits = [128, 256, 512, 1024, 2048];
         let mut i = limits
             .iter()
@@ -1054,22 +1212,21 @@ impl Desk {
             })
             .changed()
         {
-            self.prefs.audio_cache_limit_mb = limits[i]
+            self.prefs.audio_cache_limit_mb = limits[i];
+            self.save()
         }
         ui.horizontal(|ui| {
+            let size = (self.v.cache_bytes.unwrap_or(0) / 1048576).to_string();
             if action(
                 ui,
-                &format!(
-                    "Clear cache, {} MB",
-                    self.v.cache_bytes.unwrap_or(0) / 1048576
-                ),
+                &tf("Clear cache, {size} MB", &[("size", &size)]),
                 Icon::Trash,
                 false,
             ) {
                 self.popup(ui.ctx, Menu::Clear)
             }
         });
-        group(ui, "Keyboard");
+        group(ui, tr("Keyboard"));
         let columns = if ui.available_width() < 560. { 1 } else { 2 };
         let half = ui.available_width() / columns as f32;
         for pair in SHORTCUTS.chunks(columns) {
@@ -1077,25 +1234,32 @@ impl Desk {
             for (n, (key, what)) in pair.iter().enumerate() {
                 let x = n as f32 * half;
                 text(ui, sub(a, x, 0., 98., 26.), key, 14., Weight::Medium, WHITE);
-                text(ui, sub(a, x + 102., 0., half - 110., 26.), what, 14., Weight::Regular, MUTED);
+                text(ui, sub(a, x + 102., 0., half - 110., 26.), tr(what), 14., Weight::Regular, MUTED);
             }
         }
-        group(ui, "About Rustify");
-        let about = format!(
-            "Rustify {} is independent of Spotify AB. PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.",
-            updater::CURRENT_VERSION
+        group(ui, tr("About Rustify"));
+        let about = tf(
+            "Rustify {version} is independent of Spotify AB.",
+            &[("version", updater::CURRENT_VERSION)],
         );
         para(ui, &about);
+        para(ui, tr("PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0."));
         let u = row(ui, 42.);
         text(ui, sub(u, 0., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
-        if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), "Copy debug info", Some(Icon::Copy), false) {
+        if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), tr("Copy debug info"), Some(Icon::Copy), false) {
             self.v.copy_debug_info = true
         }
-        para(ui, "For bug reports: this build, your system and how playback does. No account, file or song names.");
+        para(ui, tr("For bug reports: this build, your system and how playback does. No account, file or song names."));
         let u = row(ui, 42.);
+        let checking = self.updater.checking();
+        let spinning = checking && !self.extra.reduce;
+        if spinning {
+            sized_spinner(ui, u.min + vec2(10., 21.), 0.9, 8.);
+        }
+        let x = if spinning { 26. } else { 0. };
         text(
             ui,
-            sub(u, 0., 0., u.width() - 180., 42.),
+            sub(u, x, 0., u.width() - 180. - x, 42.),
             &self.updater.summary(),
             14.,
             Weight::Medium,
@@ -1105,16 +1269,17 @@ impl Desk {
             ui,
             "check-update",
             sub(u, u.width() - 176., 2., 176., 38.),
-            "Check for updates",
+            tr("Check for updates"),
             Some(Icon::Download),
             false,
-        ) {
+        ) && !checking
+        {
             self.updater.check_now();
         }
         #[cfg(windows)]
         crate::setup::portable_action(ui, &mut self.setup_child);
         ui.hyperlink(
-            "View license",
+            tr("View license"),
             "https://creativecommons.org/licenses/by-nc-sa/4.0/",
         );
     }
@@ -1122,25 +1287,27 @@ impl Desk {
     fn zoom_level(&mut self, ui: &mut Ui) {
         let now = self.extra.zoom.clamp(-ZOOM_STEPS, ZOOM_STEPS);
         let w = ui.available_width();
-        let hint = ui.layout_text("Ctrl + and Ctrl − change it anywhere, Ctrl 0 goes back to 100%.", &TextStyle::new(13.).wrap(w - 122.));
+        let hint = ui.layout_text(tr("Ctrl + and Ctrl − change it anywhere, Ctrl 0 goes back to 100%."), &TextStyle::new(13.).wrap(w - 122.));
         let a = row(ui, hint.size.y + 224.);
         ui.painter().fill(a, 13., Color::white(0.044));
-        text(ui, sub(a, 15., 12., w - 122., 22.), "Zoom level", 15., Weight::Medium, WHITE);
+        text(ui, sub(a, 15., 12., w - 122., 22.), tr("Zoom level"), 15., Weight::Medium, WHITE);
         ui.painter().text(vec2(a.left() + 15., a.top() + 36.), &hint, MUTED);
         let mut to = None;
-        if ui.add_enabled(now != 0, |ui| pill(ui, "zoom-reset", sub(a, w - 92., 12., 78., 34.), "Reset", None, false)) {
+        if ui.add_enabled(now != 0, |ui| pill(ui, "zoom-reset", sub(a, w - 92., 12., 78., 34.), tr("Reset"), None, false)) {
             to = Some(0)
         }
-        ui.ctx.access_label(ui.make_id("zoom-reset"), "Reset zoom level");
+        ui.ctx.access_label(ui.make_id("zoom-reset"), tr("Reset zoom level"));
         // Next to a side panel in the smallest window the pictures shrink, so the outer ones stay inside.
         let k = if w < 380. { 0.75 } else { 1. };
         let step = ((w - 30.) / 7.).min((w - 30. - 84. * k) / 6.);
         let x = |n: i8| a.center().x + n as f32 * step;
         let color = |h: f32, t: f32| MUTED.lerp(WHITE, h).lerp(ACCENT, t);
         let top = a.top() + hint.size.y + 56.;
-        for (n, name, (cols, lines, tall), covers) in [(-3, "Dense", (3, 3, 4.), 6), (0, "Default", (2, 2, 7.), 4), (3, "Spacious", (2, 2, 13.), 3)] {
+        for (n, raw_name, (cols, lines, tall), covers) in [(-3, "Dense", (3, 3, 4.), 6), (0, "Default", (2, 2, 7.), 4), (3, "Spacious", (2, 2, 13.), 3)] {
+            let name = tr(raw_name);
             let b = rect(x(n) - 42. * k, top + 66. * (1. - k), 84. * k, 66. * k).snap(ui.ctx.pixels_per_point);
-            let (r, h, t) = choice(ui, name, sub(b, 0., 0., b.width(), b.height() + 26.), &format!("{name} zoom"), n == now);
+            let zoom_name = tf("{name} zoom", &[("name", name)]);
+            let (r, h, t) = choice(ui, raw_name, sub(b, 0., 0., b.width(), b.height() + 26.), &zoom_name, n == now);
             let c = color(h, t);
             let mut p = ui.painter();
             p.fill(b, 9., Color::black(0.2));
@@ -1202,13 +1369,16 @@ impl Desk {
         let l = ui.layout_text(label, &TextStyle::new(15.).weight(Weight::Medium).wrap(w - size - 35.));
         let a = row(ui, (l.size.y + 24.).max(48.).round());
         let mut p = ui.painter();
-        p.fill(a, 13., Color::white(0.044));
-        p.text(vec2(a.left() + 15., (a.center().y - l.size.y * 0.5).round()), &l, WHITE);
+        let theme = css::active();
+        let bg = theme.surface_bg.unwrap_or_else(|| Color::white(0.044));
+        let fg = theme.text.unwrap_or(WHITE);
+        p.fill(a, 13., bg.fade(theme.surface_opacity.unwrap_or(1.0)));
+        p.text(vec2(a.left() + 15., (a.center().y - l.size.y * 0.5).round()), &l, fg);
         sub(a, w - size - 14., (a.height() * 0.5 - 17.).round(), size, 34.)
     }
     fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
         let a = self.setting_with(ui, label, 52.);
-        let r = ui.in_rect(label, sub(a, 0., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut value).scale(0.86).tint(ACCENT)));
+        let r = ui.in_rect(label, sub(a, 0., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut value).scale(0.86).tint(accent_color())));
         ui.ctx.access_label(r.id, label);
         r.changed()
     }

@@ -407,7 +407,20 @@ impl<A: App> Host<A> {
         let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, &o.app_id, &o.app_id);
         let attrs = match &o.icon {
             Some(i) => match winit::window::Icon::from_rgba(i.rgba.clone(), i.width, i.height) {
-                Ok(icon) => attrs.with_window_icon(Some(icon)),
+                Ok(icon) => {
+                    #[cfg(windows)]
+                    let attrs = {
+                        use winit::platform::windows::WindowAttributesExtWindows;
+                        // winit sets only ICON_SMALL from with_window_icon; the
+                        // taskbar button uses ICON_BIG and needs this as well.
+                        attrs
+                            .with_window_icon(Some(icon.clone()))
+                            .with_taskbar_icon(Some(icon))
+                    };
+                    #[cfg(not(windows))]
+                    let attrs = attrs.with_window_icon(Some(icon));
+                    attrs
+                }
                 Err(e) => {
                     log::warn!("window icon: {e}");
                     attrs
