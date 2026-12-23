@@ -540,6 +540,8 @@ impl App for Rustify {
                     d.extra.hidden_recent.clear();
                     d.shutdown(ctx);
                     self.desk = None;
+                    #[cfg(windows)]
+                    tray::thumbnail::status(None);
                     self.auth = Auth::Start(tr("Sign in to listen on this device."));
                 } else {
                     d.v.logout = false;
