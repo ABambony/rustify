@@ -1424,9 +1424,6 @@ impl Desk {
                 ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
                 return;
             }
-            if let Some(old) = self.extra.playlist_covers.remove(uri) {
-                remove_old(old, &covers);
-            }
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -1438,9 +1435,12 @@ impl Desk {
                 ctx.toast(Some(Icon::Warning), tr("Couldn't use this image"));
                 return;
             }
-            self.extra
+            if let Some(old) = self.extra
                 .playlist_covers
-                .insert(uri.to_owned(), path.to_string_lossy().into_owned());
+                .insert(uri.to_owned(), path.to_string_lossy().into_owned())
+            {
+                remove_old(old, &covers);
+            }
         } else if let Some(old) = self.extra.playlist_covers.remove(uri) {
             remove_old(old, &covers);
         }
@@ -1639,8 +1639,12 @@ impl Desk {
                                 matches!(p.as_ref(), Page::Search(s)
                                     if s.next.get(&group) == Some(&offset))
                             }) {
-                                if let Page::Search(s) = Arc::make_mut(page) {
-                                    s.extend(group, more)
+                                let page = Arc::make_mut(page);
+                                if let Page::Search(s) = page {
+                                    s.extend(group, more);
+                                    if group == SearchGroup::Playlists && !self.extra.playlist_covers.is_empty() {
+                                        apply_playlist_covers(page, &self.extra.playlist_covers);
+                                    }
                                 }
                             }
                         }

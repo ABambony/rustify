@@ -206,7 +206,8 @@ impl Desk {
         let w = ui.available_width().min(most);
         ui.vertical(w, draw)
     }
-    fn search_filters(&mut self, ui: &mut Ui) {
+    fn search_filters(&self, ui: &mut Ui) -> usize {
+        let mut selected = self.v.search_filter;
         let full = ui.available_width();
         let gap = 8.;
         let mut lines: Vec<Vec<(usize, f32)>> = Vec::new();
@@ -237,11 +238,12 @@ impl Desk {
                     None,
                     self.v.search_filter == i,
                 ) {
-                    self.v.search_filter = i;
+                    selected = i;
                 }
                 x += w + gap;
             }
         }
+        selected
     }
     /// The page of `route` in its scroll area. Search keeps its filters above
     /// the area, and every filter scrolls on its own. Returns how far the
@@ -258,7 +260,7 @@ impl Desk {
         let search = matches!(route, Route::Search(q) if !q.is_empty());
         let filter = if search { self.v.search_filter } else { 0 };
         let key = (route.clone(), filter);
-        let mut active = key.clone();
+        let mut selected = filter;
         let mut position = 0.;
         ui.in_rect(&key, area, |ui| {
             let mut top_inset = insets.0;
@@ -266,12 +268,11 @@ impl Desk {
             if search {
                 ui.spacing = 0.;
                 ui.space(insets.0);
-                self.search_filters(ui);
-                active = (route.clone(), self.v.search_filter);
+                selected = self.search_filters(ui);
                 ui.space(6.);
                 top_inset = 4.;
                 view_top = ui.next_pos().y;
-                if let Some(place) = self.v.search_scroll.get_mut(&active).filter(|_| p.is_some()) {
+                if let Some(place) = self.v.search_scroll.get_mut(&key).filter(|_| p.is_some()) {
                     if place.resized(area.width()) || scroll_offset(ui, "page").y == 0. {
                         restore_scroll_offset(ui, "page", vec2(0., place.y));
                     }
@@ -295,17 +296,22 @@ impl Desk {
                         .v
                         .search_list
                         .map(|(k, top)| (k, top - view_top + position));
-                    let place = self.v.search_scroll.entry(active.clone()).or_default();
+                    let place = self.v.search_scroll.entry(key.clone()).or_default();
                     place.scrolled(y);
                     if place.laid_out(list, area.width()) {
                         restore_scroll_offset(ui, "page", vec2(0., place.y));
                         ui.ctx.request_repaint();
                     }
                 } else {
-                    self.v.search_scroll.remove(&active);
+                    self.v.search_scroll.remove(&key);
                 }
             }
         });
+        // The scroll area keeps its original filter's widget ID for this frame.
+        if selected != filter && !self.v.rendering_old {
+            self.v.search_filter = selected;
+            ui.ctx.request_repaint();
+        }
         position
     }
     /// What a route shows before its page is there: the reason it failed, or its outline.
@@ -1039,10 +1045,14 @@ impl Desk {
                     self.tile_grid(ui, "podcasts", &s.podcasts, Some("Podcasts & shows"));
                     self.search_more(ui, &route, s, SearchGroup::Podcasts);
                 } else {
-                    if !s.podcasts.is_empty()
-                        && self.shelf_strip(ui, "Podcasts & shows", &s.podcasts)
-                    {
-                        self.load_more(&route, s, SearchGroup::Podcasts);
+                    if !s.podcasts.is_empty() {
+                        let near = self.shelf_strip(ui, "Podcasts & shows", &s.podcasts);
+                        let group = SearchGroup::Podcasts;
+                        if self.v.search_errors.contains_key(&(route.clone(), group)) {
+                            self.search_more(ui, &route, s, group);
+                        } else if near {
+                            self.load_more(&route, s, group);
+                        }
                     }
                     ui.space(20.);
                     self.tile_grid(ui, "episodes", &s.episodes, Some("Episodes"));
