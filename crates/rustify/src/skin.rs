@@ -107,6 +107,10 @@ pub fn store(skin: Skin) {
 
 impl Desk {
     pub fn set_skin(&mut self, ctx: &mut Context, skin: Skin) {
+        if css::spotify() && skin != Skin::Spotify && self.editing_mix() {
+            self.request_mix_action(mixer::MixAction::ChangeSkin(skin), ctx);
+            return;
+        }
         self.extra.skin = Some(skin);
         self.look = Look::of(skin);
         css::set_skin(skin);

@@ -34,15 +34,18 @@ impl Desk {
         // Only Windows draws its title strip inside the window.
         let strip = if cfg!(windows) && !self.v.fullscreen { 34. } else { 0. };
         let song = self.audio.now_playing.clone();
+        let mix_editor = self.mixer.editor.is_some();
+        let (mix_t, mix_full) = if mix_editor { self.mix_panel_motion(ctx) } else { (0., 0.) };
         // Lyrics take the place of the page, everything else opens next to it.
-        let side_open = !matches!(self.v.pane, Pane::None | Pane::Lyrics);
-        if side_open {
+        let pane_mode = !mix_editor && !matches!(self.v.pane, Pane::None | Pane::Lyrics);
+        let lyrics_mode = !mix_editor && self.v.pane == Pane::Lyrics;
+        if pane_mode {
             self.v.last_pane = self.v.pane;
         }
-        let (edge, room) = self.fit_library(ctx, s.width() - 3. * gap - PAGE_MIN, side_open);
+        let (edge, room) = self.fit_library(ctx, s.width() - 3. * gap - PAGE_MIN, pane_mode || mix_editor);
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
-        let pane = slide(ctx, "inspector", side_open);
+        let pane = slide(ctx, "inspector", pane_mode);
         let expand = slide(ctx, "expand", self.v.expanded);
 
         let (top, bottom) = (strip + TOP, s.bottom() - BAR);
@@ -52,27 +55,74 @@ impl Desk {
         let covers = s.width() - RAIL - t.side - 4. * gap < PAGE_MIN;
         let side_top = lerp(top, strip + gap, expand);
         let side = Rect { min: vec2(s.right() - (t.side + gap) * pane, side_top), max: vec2(s.right() - (t.side + gap) * pane + t.side, lerp(bottom, s.bottom() - gap, expand)) };
-        let right = if covers { s.right() } else { side.left() };
+        let max_mix = (s.width() - shelf.right() - 3. * gap - 310.).clamp(296., 560.);
+        let panel_w = self.mixer.panel_width.unwrap_or(s.width() * 0.23).clamp(296., max_mix);
+        let base_mix = Rect {
+            min: vec2(s.right() - gap - panel_w * mix_t, top),
+            max: vec2(s.right() - gap, bottom),
+        };
+        let full_mix = Rect { min: vec2(gap, top), max: vec2(s.right() - gap, bottom) };
+        let mix_rect = Rect {
+            min: vec2(lerp(base_mix.min.x, full_mix.min.x, mix_full), lerp(base_mix.min.y, full_mix.min.y, mix_full)),
+            max: vec2(lerp(base_mix.max.x, full_mix.max.x, mix_full), lerp(base_mix.max.y, full_mix.max.y, mix_full)),
+        };
+        let full_page = mix_editor && mix_full >= 0.999;
+        let overlay = mix_editor && base_mix.left() - shelf.right() - 2. * gap < 310.;
+        let right = if full_page || overlay {
+            s.right()
+        } else if mix_editor {
+            base_mix.left()
+        } else if covers {
+            s.right()
+        } else {
+            side.left()
+        };
         let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) };
-        self.v.floating = [Rect { min: vec2(0., bottom), max: s.max }, if covers && side_open { side } else { Rect::default() }];
+        self.v.floating = [Rect { min: vec2(0., bottom), max: s.max }, if covers && pane_mode && !mix_editor { side } else { Rect::default() }];
 
         if expand < 0.999 {
             self.top_bar(ctx, rect(0., strip, s.width(), TOP), 1. - expand);
-            slab("library", shelf).presence(1. - expand).show(ctx, |ui| {
-                ui.clip = ui.clip.intersect(shelf);
-                if fold > 0.5 { self.spotify_rail(ui) } else { self.spotify_shelf(ui) }
-            });
-            self.library_edge(ctx, shelf, edge, room);
+            if !full_page {
+                slab("library", shelf).presence(1. - expand).show(ctx, |ui| {
+                    ui.clip = ui.clip.intersect(shelf);
+                    if fold > 0.5 { self.spotify_rail(ui) } else { self.spotify_shelf(ui) }
+                });
+                self.library_edge(ctx, shelf, edge, room);
+            } else {
+                self.dj_button(rect(-99., -99., 32., 32.));
+            }
         } else {
-            self.dj_button(rect(-99., -99., 32., 32.))
+            self.dj_button(rect(-99., -99., 32., 32.));
         }
-        match song.as_ref().filter(|_| self.v.pane == Pane::Lyrics && expand < 0.999) {
-            Some(song) => self.lyrics_page(ctx, main, song, 1. - expand),
-            None => self.content(ctx, main.shrink2(vec2(SIDE, 0.)), (1. - expand * 2.).max(0.), (SIDE, 32.), (0., 0.), 1., 0.),
+        if !full_page {
+            match song.as_ref().filter(|_| lyrics_mode) {
+                Some(song) => self.lyrics_page(ctx, main, song, 1. - expand),
+                None => self.content(ctx, main.shrink2(vec2(SIDE, 0.)), (1. - expand * 2.).max(0.), (SIDE, 32.), (0., 0.), 1., 0.),
+            }
+            // After the page, whose scroll position it follows. It lies in the background all the same.
+            self.page_panel(ctx, main, 1. - expand);
+            self.v.page_targets = self.v.right_targets.len();
+        } else {
+            self.v.page_targets = 0;
         }
-        // After the page, whose scroll position it follows. It lies in the background all the same.
-        self.page_panel(ctx, main, 1. - expand);
-        self.v.page_targets = self.v.right_targets.len();
+        if mix_editor && mix_t > 0.001 && expand < 0.999 {
+            if mix_full < 0.001 && mix_t >= 0.999 {
+                let handle = rect(mix_rect.left() - gap, top, gap, h);
+                let layer = ctx.layer(Id::new("mix-width"), Order::Bar);
+                let r = ctx.interact(Id::new("mix-resize"), handle, s, layer, Sense::Drag);
+                if r.hovered || r.held {
+                    ctx.cursor = rust_glass::context::Cursor::ResizeHorizontal;
+                    ctx.painter(layer, s).fill(handle.shrink2(vec2((gap - 3.) / 2., 8.)), 2., Color::white(0.38));
+                }
+                if r.held && !r.pressed {
+                    self.mixer.panel_width = Some((panel_w - r.delta.x).clamp(296., max_mix));
+                }
+            }
+            slab("mix-panel", mix_rect).presence(mix_t).padding(0.).show(ctx, |ui| {
+                ui.clip = ui.clip.intersect(mix_rect);
+                self.spotify_mix_editor(ui);
+            });
+        }
         if expand < 0.999 {
             let bar = self.v.floating[0];
             region(ctx, "player", bar, |ui| {
@@ -83,10 +133,10 @@ impl Desk {
         if expand > 0.001 {
             let color = self.cover_color(song.as_ref().map(|t| (&t.art, t.color)));
             ctx.background().gradient(s, 0., color.lerp(BLACK, 0.35).fade(expand), color.lerp(BLACK, 0.82).fade(expand), vec2(0., 1.));
-            let right = if side_open { side.left() } else { s.right() };
+            let right = if pane_mode { side.left() } else { s.right() };
             self.stage(ctx, Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) }, expand)
         }
-        if pane > 0.001 {
+        if pane > 0.001 && !mix_editor {
             slab("inspector", side).show(ctx, |ui| self.side_panel(ui));
         }
         self.recent_searches(ctx);
@@ -176,7 +226,8 @@ impl Desk {
     fn spotify_shelf(&mut self, ui: &mut Ui) {
         let a = ui.available();
         let w = a.width() - 32.;
-        let b = sub(a, 16., 12., w, 40.);
+        let shift = self.spotify_download_header(ui, a);
+        let b = sub(a, 16., 12. + shift, w, 40.);
         let title = tr("Your Library");
         let name = ui.ctx.measure(title, 16., Weight::Bold).x + 36.;
         let (create, create_w) = (tr("Create"), ui.ctx.measure(tr("Create"), 14., Weight::Semibold).x + 48.);
@@ -194,7 +245,7 @@ impl Desk {
         if pressed {
             self.popup(ui.ctx, Menu::Create)
         }
-        let y = 72. + self.kinds(ui, sub(a, 16., 64., w, 28.));
+        let y = 72. + shift + self.kinds(ui, sub(a, 16., 64. + shift, w, 28.));
         let c = sub(a, 16., y, w, 36.);
         if self.v.library_search {
             self.library_field(ui, sub(c, 0., 0., w - 76., 36.));
@@ -217,7 +268,8 @@ impl Desk {
         if icon(ui, "unfold", b, Icon::Library, tr("Open library"), false) {
             self.fold_library(false)
         }
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 60.), max: a.max }, true)
+        let shift = self.spotify_rail_download(ui, a);
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 60. + shift), max: a.max }, true)
     }
     fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {
         let color = self.cover_color(Some((&song.art, song.color)));
@@ -242,11 +294,25 @@ impl Desk {
         self.now_cover(ui, art);
         let r = hit(ui, "expand", art, tr("Expand player")).0;
         if r.clicked() {
-            self.expand_player()
+            if self.editing_mix() {
+                self.request_mix_action(mixer::MixAction::ExpandPlayer, ui.ctx);
+            } else {
+                self.expand_player()
+            }
         } else if r.secondary_clicked {
             self.song_menu(ui.ctx)
         }
-        self.track_line(ui, sub(a, 80., 20., side - 88., 42.), 14.);
+        let song = self.audio.now_playing.clone();
+        let tempo = song.as_ref().filter(|t| t.narration.is_none() && t.uri.starts_with("spotify:track:")).and_then(|t| {
+            if let Some(tempo) = self.tempo(&t.uri).cloned() {
+                return Some(tempo);
+            }
+            let audio = self.audio.clone();
+            let ahead = audio.upcoming.iter().map(|i| i.track.uri.as_str());
+            self.want_tempos(&t.uri, audio.upcoming.len(), ahead.chain([t.uri.as_str()]));
+            None
+        });
+        self.track_line_tempo(ui, sub(a, 80., 20., side - 88., 42.), 14., tempo.as_ref());
         let mid = (w * 0.4).min(722.);
         self.transport(ui, vec2(a.center().x, a.top() + 27.), 0.78);
         if !speaking {
@@ -259,7 +325,11 @@ impl Desk {
         self.more_button(ui, sub(a, x, 23., 34., 34.), loud);
         x -= 34.;
         if icon(ui, "full-screen", sub(a, x, 23., 34., 34.), Icon::ArrowsOut, tr("Full screen"), false) {
-            self.full_screen()
+            if self.editing_mix() {
+                self.request_mix_action(mixer::MixAction::FullScreen, ui.ctx);
+            } else {
+                self.full_screen()
+            }
         }
         if loud {
             x -= 134.;
@@ -268,7 +338,11 @@ impl Desk {
         for (i, label, pane) in [(Icon::Connect, "Devices", Pane::Connect), (Icon::MusicQueue, "Queue", Pane::Queue), (Icon::Lyrics, "Lyrics", Pane::Lyrics), (Icon::TrackDetails, "Song details", Pane::Details)] {
             x -= 34.;
             if icon(ui, label, sub(a, x, 23., 34., 34.), i, tr(label), self.v.pane == pane) {
-                self.flip(pane)
+                if self.editing_mix() {
+                    self.request_mix_action(mixer::MixAction::Panel(pane), ui.ctx);
+                } else {
+                    self.flip(pane)
+                }
             }
         }
     }
@@ -434,7 +508,22 @@ impl Desk {
         }
         let line = sub(b, 0., b.height() - 26., w, 24.);
         let mut x = 0.;
-        if !h.artists.is_empty() {
+        let mixed = h.rows.own.filter(|_| self.mixes(uri));
+        if mixed.is_some() && w > 210. {
+            if let Some(Page::Profile(user)) = self.pages.get(&Route::Profile).cloned().as_deref() {
+                let name = if user.display_name.is_empty() { tr("You") } else { &user.display_name };
+                self.cover(ui, sub(line, 0., 0., 24., 24.), &user.avatar, true, Icon::User);
+                let by = tr("Mixed by");
+                let intro = ui.ctx.measure(by, 14., Weight::Regular).x + 5.;
+                text(ui, sub(line, 28., 0., intro, 24.), by, 14., Weight::Regular, MUTED);
+                let left = 28. + intro;
+                let width = ui.ctx.measure(name, 14., Weight::Bold).x.min((w - left) * 0.6);
+                if link_text_ex(ui, "mixer", sub(line, left, 0., width + 1., 24.), name, 14., Weight::Bold, WHITE).0 {
+                    self.go(Route::User(format!("spotify:user:{}", user.username)));
+                }
+                x = left + width;
+            }
+        } else if !h.artists.is_empty() {
             let names: Vec<_> = h.artists.iter().map(|a| a.name.as_str()).collect();
             x = ui.ctx.measure(&names.join(", "), 14., Weight::Bold).x.min(w * 0.6);
             let t = Track { artists: h.artists.to_vec(), ..Default::default() };
@@ -446,7 +535,18 @@ impl Desk {
             }
         }
         let more = if x > 0. && !h.facts.is_empty() { " • " } else { "" };
-        text(ui, sub(line, x, 0., w - x, 24.), &format!("{more}{}", h.facts.join(" • ")), 14., Weight::Regular, WHITE);
+        let facts = if let Some(list) = mixed {
+            let secs = list.total_ms.saturating_add(500) / 1000;
+            if (1..3600).contains(&secs) {
+                let duration = tf("{m} min {s} sec", &[("m", &(secs / 60).to_string()), ("s", &(secs % 60).to_string())]);
+                format!("{}, {duration}", h.facts[0])
+            } else {
+                h.facts.join(", ")
+            }
+        } else {
+            h.facts.join(" • ")
+        };
+        text(ui, sub(line, x, 0., w - x, 24.), &format!("{more}{facts}"), 14., Weight::Regular, WHITE);
         ui.space(SIDE * 2.);
         let a = row(ui, 56.);
         self.v.head_actions = a;

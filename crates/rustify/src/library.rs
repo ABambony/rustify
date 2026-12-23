@@ -834,7 +834,13 @@ impl Desk {
                 right(ui, mid(plays_x, 92.), &format_count(n), 13.5, Weight::Regular, MUTED);
             }
             self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, hover);
-            let time = if t.duration_ms == 0 { "–".into() } else { format_ms(t.duration_ms) };
+            let time = if t.duration_ms == 0 {
+                "–".into()
+            } else if flat && mix {
+                format_ms(t.duration_ms.saturating_add(500))
+            } else {
+                format_ms(t.duration_ms)
+            };
             right(ui, mid(time_x, 50.), &time, 13.5, Weight::Regular, MUTED);
             let old = ui.opacity;
             ui.opacity *= hover;

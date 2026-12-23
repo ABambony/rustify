@@ -518,6 +518,9 @@ pub struct Extras {
     pub playlist_sort: HashMap<String, PlaylistSortSetting>,
     /// Playlists whose songs go over into each other, by URI.
     pub mixes: HashMap<String, mixer::Mix>,
+    /// Whether the new Mix effects and looping controls were opted into.
+    #[serde(default)]
+    pub mix_effects: bool,
     /// Local cover images (playlist URI -> file path inside the data dir).
     #[serde(default)]
     pub playlist_covers: HashMap<String, String>,
@@ -841,7 +844,9 @@ pub enum SleepTimer {
 }
 
 pub fn friendly(e: &str) -> &'static str {
-    if e.contains("http status 429") {
+    if e.starts_with("Transition preview") {
+        tr("Transition preview unavailable")
+    } else if e.contains("http status 429") {
         tr("Spotify rate limit reached. Wait a minute and try again.")
     } else if e.contains("http status 403") {
         tr("This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.")

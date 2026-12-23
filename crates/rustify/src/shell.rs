@@ -97,6 +97,10 @@ impl Desk {
                 ctx.toast(Some(Icon::Info), tr(ZOOM_NEEDS_ROOM))
             }
         }
+        if (self.editing_mix() || self.mixer.confirm.is_some()) && css::spotify() {
+            self.mix_keys(ctx);
+            return;
+        }
         if !self.editing_mix() && ctx.input.take_key(Key::Escape) {
             self.escape(ctx);
             return;
@@ -484,7 +488,11 @@ impl Desk {
         self.menu(ctx);
         self.credits_modal(ctx);
         self.artist_modal(ctx);
-        self.mix_editor(ctx);
+        if !css::spotify() {
+            self.mix_editor(ctx);
+        } else {
+            self.mix_dialog(ctx);
+        }
         if show_news {
             if self.news.as_mut().is_some_and(|news| news.show(ctx)) {
                 self.news = None;

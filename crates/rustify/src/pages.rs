@@ -410,6 +410,16 @@ impl Desk {
         self.v.head_actions = a;
         let combo_w = if flat { 176. } else { (a.width() * 0.4).clamp(150., 240.) };
         let combo = if flat { sub(a, a.width() - combo_w - 38., 11., combo_w, 34.) } else { sub(a, 0., 2., combo_w, 34.) };
+        if flat && self.mixes(uri) {
+            let r = ui.interact(ui.make_id(("mixed-sort", uri)), combo, Sense::Hover);
+            text(ui, sub(combo, 12., 0., combo.width() - 36., combo.height()), tr("Custom order"), 14., Weight::Medium, MUTED);
+            ui.painter().icon(vec2(combo.right() - 12., combo.center().y), 16., Icon::Sliders, MUTED);
+            if r.hovered {
+                ui.ctx.cursor = rust_glass::context::Cursor::NotAllowed;
+                tooltip(ui.ctx, r.id, combo, tr("Turn off mix to change your sort order"));
+            }
+            return current;
+        }
         let picked = ui.in_rect(("playlist-sort", uri), combo, |ui| {
             ComboBox::new(&mut idx, &labels)
                 .width(combo.width())
@@ -559,7 +569,12 @@ impl Desk {
         let (side, step) = if flat { (48., 52.) } else { (40., 44.) };
         let mut x = 0.;
         if !ts.is_empty() {
-            if play(ui, "context", mid(0., z, z), on && self.audio.is_playing(), on && self.audio.audio_loading) {
+            let pressed = if flat && self.mixes(uri) {
+                mixer::mix_play(ui, mid(0., z, z), on && self.audio.is_playing(), on && self.audio.audio_loading)
+            } else {
+                play(ui, "context", mid(0., z, z), on && self.audio.is_playing(), on && self.audio.audio_loading)
+            };
+            if pressed {
                 if on { self.toggle() } else { self.start(name, uri, ts, 0) }
             }
             x = z + if flat { 20. } else { 14. };
@@ -568,6 +583,8 @@ impl Desk {
                 if icon(ui, "random", mid(x - 4., side, side), Icon::Shuffle, tr("Shuffle"), on && self.audio.shuffle) {
                     if on {
                         self.toggle_shuffle_active()
+                    } else if flat && self.mixes(uri) {
+                        self.request_mix_action(mixer::MixAction::ShuffleList(name.into(), uri.into(), ts.to_vec(), ui.ctx.frame as usize % ts.len()), ui.ctx);
                     } else {
                         self.player.set_shuffle(true);
                         self.start(name, uri, ts, ui.ctx.frame as usize % ts.len())
@@ -604,30 +621,40 @@ impl Desk {
         }
         if let Some(uri) = h.download {
             let uri = canonical_uri(uri);
-            let active = self.download.as_ref().filter(|d| d.uri == uri);
-            let (label, symbol, on, kind) = if let Some(d) = active {
-                let label = if d.canceling {
-                    tr("Canceling…").to_string()
-                } else if d.total > 0 {
-                    tf(
-                        "Downloading {done} of {total}",
-                        &[("done", &d.done.to_string()), ("total", &d.total.to_string())],
-                    )
-                } else {
-                    tr("Downloading…").to_string()
-                };
-                (label, if d.canceling { Icon::Check } else { Icon::Close }, d.canceling, 1u8)
-            } else if self.is_downloaded(&uri) {
-                (tr("Downloaded").to_string(), if flat { Icon::DownloadCircle } else { Icon::Check }, true, 2)
-            } else {
-                (tr("Download").to_string(), if flat { Icon::DownloadCircle } else { Icon::Download }, false, 0)
+            let state = match self.download.as_ref().filter(|d| d.uri == uri) {
+                Some(d) => DownloadButton::Active {
+                    done: d.done,
+                    total: d.total,
+                    canceling: d.canceling,
+                },
+                None if self.is_downloaded(&uri) => DownloadButton::Done,
+                None => DownloadButton::Idle,
+            };
+            let (label, symbol, on, kind) = match state {
+                DownloadButton::Active { done, total, canceling } => {
+                    let label = if canceling {
+                        tr("Canceling…").to_string()
+                    } else if total > 0 {
+                        tf(
+                            "Downloading {done} of {total}",
+                            &[("done", &done.to_string()), ("total", &total.to_string())],
+                        )
+                    } else {
+                        tr("Downloading…").to_string()
+                    };
+                    (label, if canceling { Icon::Check } else { Icon::Close }, canceling, 1u8)
+                }
+                DownloadButton::Done => (tr("Downloaded").to_string(), if flat { Icon::DownloadCircle } else { Icon::Check }, true, 2),
+                DownloadButton::Idle => (tr("Download").to_string(), if flat { Icon::DownloadCircle } else { Icon::Download }, false, 0),
             };
             let pill_w = ui.ctx.measure(&label, 14., Weight::Semibold).x + 51.;
             let words = !flat && a.width() >= x + pill_w + 48.;
             let icon_only = !words && a.width() >= x + 44. + 40. + 4.;
             if words || icon_only {
                 let w = if words { pill_w.max(96.) } else { side };
-                let pressed = if words {
+                let pressed = if flat {
+                    download_button(ui, "download", mid(x, side, side), state)
+                } else if words {
                     pill(ui, "download", mid(x, w, 36.), &label, Some(symbol), on)
                 } else {
                     icon(ui, "download", mid(x, side, side), symbol, &label, on)

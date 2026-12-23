@@ -17,6 +17,7 @@ mod lab;
 mod media;
 mod mini;
 mod mixer;
+mod mix_ui;
 mod model;
 mod stage;
 mod verse;

@@ -161,6 +161,9 @@ fn connect_toast(message: &str) -> String {
 
 impl Desk {
     pub fn playlist_sort_for(&self, uri: &str, liked: bool) -> PlaylistSortSetting {
+        if css::spotify() && self.mixes(uri) {
+            return PlaylistSortSetting::new(PlaylistSort::Custom);
+        }
         self.extra
             .playlist_sort
             .get(uri)
@@ -975,6 +978,8 @@ impl Desk {
         let on = !self.audio.shuffle;
         if let Some(id) = self.remote_target().map(str::to_owned) {
             self.connect.set_shuffle(&id, on);
+        } else if on && css::spotify() && self.mixes(&self.audio.context_uri) {
+            self.mixer.confirm = Some(mixer::MixAction::Shuffle);
         } else {
             self.player.set_shuffle(on);
         }
