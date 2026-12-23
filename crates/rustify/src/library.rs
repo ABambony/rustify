@@ -1117,6 +1117,12 @@ impl Desk {
                 }
             });
         }
+        #[cfg(windows)]
+        {
+            group(ui, tr("Startup and window behavior"));
+            self.startup_setting(ui);
+        }
+        #[cfg(not(windows))]
         group(ui, tr("Window"));
         let minimize = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
         if self.setting_switch(ui, tr("Close button should minimize the Rustify window"), minimize) {
@@ -1371,6 +1377,38 @@ impl Desk {
         }
         if let Some(n) = to.filter(|n| *n != now) {
             self.rescale(ui.ctx, if n == 0 { 0 } else { n - now })
+        }
+    }
+    #[cfg(windows)]
+    fn startup_setting(&mut self, ui: &mut Ui) {
+        use crate::autostart::Mode;
+        let modes = [Mode::Off, Mode::Normal, Mode::Minimized];
+        let labels = [tr("No"), tr("Yes"), tr("Minimized")];
+        let b = self.setting_with(ui, tr("Launch Rustify on Windows startup"), 158.);
+        // Refresh external changes without querying the registry every frame.
+        let current = match self.startup {
+            Some((at, mode)) if at.elapsed() < Duration::from_secs(1) => mode,
+            _ => {
+                let mode = Mode::current().unwrap_or_default();
+                self.startup = Some((Instant::now(), mode));
+                mode
+            }
+        };
+        let mut selected = current as usize;
+        let picked = ui.in_rect("windows-startup", b, |ui| {
+            ComboBox::new(&mut selected, &labels)
+                .width(b.width())
+                .show(ui)
+        });
+        let next = modes.get(selected).copied().unwrap_or(current);
+        if picked && next != current {
+            if next.apply().is_err() {
+                ui.ctx.toast(
+                    Some(Icon::Warning),
+                    tr("Couldn’t change Windows startup settings."),
+                );
+            }
+            self.startup = None;
         }
     }
     fn setting(&self, ui: &mut Ui, label: &str) -> Rect {

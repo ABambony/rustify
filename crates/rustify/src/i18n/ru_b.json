@@ -534,5 +534,11 @@
  "No playable tracks in this playlist.": "В этом плейлисте нет доступных для скачивания треков.",
  "Couldn't download this playlist. Check your connection and try again.": "Не удалось скачать этот плейлист. Проверьте подключение и попробуйте снова.",
  "Some tracks can’t be downloaded on your account.": "Некоторые треки нельзя скачать в вашем аккаунте.",
- "Couldn't save the download.": "Не удалось сохранить скачивание."
+ "Couldn't save the download.": "Не удалось сохранить скачивание.",
+ "Startup and window behavior": "Запуск и поведение окна",
+ "Launch Rustify on Windows startup": "Запускать Rustify при входе в Windows",
+ "No": "Нет",
+ "Yes": "Да",
+ "Minimized": "Свёрнуто",
+ "Couldn’t change Windows startup settings.": "Не удалось изменить настройки автозапуска Windows."
 }

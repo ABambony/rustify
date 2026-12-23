@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod artist_modal;
+#[cfg(windows)]
+mod autostart;
 mod chrome;
 mod connect;
 mod credits;
@@ -73,6 +75,8 @@ enum Auth {
     Approved(login::StoredSession),
 }
 struct Rustify {
+    #[cfg(windows)]
+    start_minimized: bool,
     window: Option<Arc<Window>>,
     auth: Auth,
     /// Whether the last connect attempt started the browser device flow.
@@ -181,6 +185,27 @@ impl Rustify {
             d.media = None;
         }
         tray::shutdown();
+    }
+    fn poll_auth(&mut self) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Auth::Ready(s) => {
+                    self.desk = Some(Desk::new(s));
+                    self.login_since = None;
+                    self.auth = Auth::Checking;
+                }
+                Auth::Approved(s) => {
+                    if login::save_stored_session(&s).is_ok() {
+                        let _ = std::fs::remove_file(signed_out());
+                        self.connect(false);
+                    } else {
+                        self.auth =
+                            Auth::Start(tr("Can’t save the session. Check disk permissions."))
+                    }
+                }
+                e => self.auth = e,
+            }
+        }
     }
     fn connect(&mut self, device: bool) {
         self.auth_device = device;
@@ -383,6 +408,7 @@ impl App for Rustify {
         Some(Duration::from_millis(if self.desk.as_ref().is_some_and(Desk::remote_ab_active) { 125 } else { 400 }))
     }
     fn minimized_update(&mut self) {
+        self.poll_auth();
         self.sync_tray_visibility();
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
@@ -411,6 +437,10 @@ impl App for Rustify {
         chrome::native_frame(&w, true);
         tray::init(w.clone());
         tray::set_visible(true);
+        #[cfg(windows)]
+        if self.start_minimized {
+            chrome::show_minimized(&w);
+        }
         self.css.set_window(w.clone());
         self.window = Some(w);
         self.measure_display();
@@ -452,25 +482,7 @@ impl App for Rustify {
             ctx.request_repaint()
         }
         self.sync_tray_visibility();
-        while let Ok(event) = self.rx.try_recv() {
-            match event {
-                Auth::Ready(s) => {
-                    self.desk = Some(Desk::new(s));
-                    self.login_since = None;
-                    self.auth = Auth::Checking;
-                }
-                Auth::Approved(s) => {
-                    if login::save_stored_session(&s).is_ok() {
-                        let _ = std::fs::remove_file(signed_out());
-                        self.connect(false);
-                    } else {
-                        self.auth =
-                            Auth::Start(tr("Can’t save the session. Check disk permissions."))
-                    }
-                }
-                e => self.auth = e,
-            }
-        }
+        self.poll_auth();
         self.css
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
         self.css.poll();
@@ -593,7 +605,18 @@ fn run_app() -> Result<(), String> {
         .any(|arg| arg.to_str() == Some("--replace-instance"));
     #[cfg(windows)]
     rustify_core::time_zone::set_platform_lookup(native::time_zone);
-    let instance = match instance::acquire(handoff) {
+    #[cfg(windows)]
+    let startup = autostart::Mode::from_arg(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(std::ffi::OsStr::to_str),
+    );
+    #[cfg(windows)]
+    let background = startup != autostart::Mode::Off;
+    #[cfg(not(windows))]
+    let background = false;
+    let instance = match instance::acquire(handoff, background) {
         instance::Start::First(guard) => guard,
         instance::Start::Existing => return Ok(()),
     };
@@ -607,6 +630,8 @@ fn run_app() -> Result<(), String> {
         .ok()
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
     let app = Rustify {
+        #[cfg(windows)]
+        start_minimized: startup == autostart::Mode::Minimized,
         window: None,
         auth: Auth::Start(tr("Sign in to listen on this device.")),
         auth_device: false,
@@ -623,6 +648,8 @@ fn run_app() -> Result<(), String> {
     };
     let result = run(
         Options {
+            #[cfg(windows)]
+            visible: !app.start_minimized,
             title: tr("Rustify").into(),
             app_id: "rustify".into(),
             icon: Some(chrome::app_icon()),
@@ -683,6 +710,8 @@ fn main() {
 }
 
 struct Desk {
+    #[cfg(windows)]
+    startup: Option<(Instant, autostart::Mode)>,
     #[cfg(windows)]
     setup_child: Option<std::process::Child>,
     dj: dj::PanelState,
