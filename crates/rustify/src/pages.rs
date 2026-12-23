@@ -406,7 +406,6 @@ impl Desk {
         let picked = ui.in_rect(("playlist-sort", uri), combo, |ui| {
             ComboBox::new(&mut idx, &labels)
                 .width(combo.width())
-                .max_height(230.)
                 .show(ui)
         });
         let mut next = current;
