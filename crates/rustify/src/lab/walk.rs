@@ -24,6 +24,8 @@ struct Walk {
     host: Headless,
     app: Demo,
     size: (u32, u32),
+    /// Pixels per point.
+    ppp: f32,
     out: PathBuf,
 }
 fn list(id: &str) -> Route {
@@ -31,9 +33,14 @@ fn list(id: &str) -> Route {
 }
 impl Walk {
     async fn new(size: (u32, u32)) -> Self {
+        Self::scaled(size, 1.).await
+    }
+    /// Walks count in points, so the interface is a little smaller there than in the app. This
+    /// one is drawn with as many pixels per point as asked for.
+    async fn scaled(size: (u32, u32), ppp: f32) -> Self {
         std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
         assert!(fixture::active(), "set RUSTIFY_FIXTURE, or this test would sign in for real");
-        let mut host = Headless::new(size.0, size.1, 1.).expect("a GPU");
+        let mut host = Headless::new(size.0, size.1, ppp).expect("a GPU");
         // The same look as `Rustify::setup`.
         host.ctx.theme.dark = true;
         host.ctx.theme.accent = ACCENT;
@@ -47,7 +54,7 @@ impl Walk {
         let glow = glow(&mut host.ctx);
         let out = PathBuf::from(std::env::var("LAB_OUT").unwrap_or("target/ui-lab/shots".into()));
         std::fs::create_dir_all(&out).expect("output folder");
-        let mut walk = Self { host, app: Demo(desk, glow), size, out };
+        let mut walk = Self { host, app: Demo(desk, glow), size, ppp, out };
         walk.events(&[E::Focus(true)]);
         walk.wait().await;
         walk
@@ -106,7 +113,7 @@ impl Walk {
         }
     }
     fn node(&self, label: &str) -> Option<&Node> {
-        let on = Rect::from_min_size(Vec2::ZERO, vec2(self.size.0 as f32, self.size.1 as f32));
+        let on = Rect::from_min_size(Vec2::ZERO, vec2(self.size.0 as f32, self.size.1 as f32) / self.ppp);
         self.host.ctx.access_nodes().iter().rev().find(|n| n.label == label && on.contains(n.rect.center()))
     }
     /// Center of the topmost widget with this accessible name. The player is drawn after the page.
@@ -795,4 +802,17 @@ async fn tuner_changes_the_layout_while_it_runs() {
     w.desk().look = Look { side: 420., gap: 4., row: 38., card: 120., radius: 8., ..Default::default() };
     w.go(Route::home()).await;
     w.save("82-tight");
+}
+/// What people see on Full HD, QHD and 4K without scaling, in a full screen window.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn every_monitor() {
+    for (size, tag) in [((1920, 1080), "full-hd"), ((2560, 1440), "qhd"), ((3840, 2160), "4k")] {
+        let mut w = Walk::scaled(size, USUAL * display_scale(size.1 as f32)).await;
+        w.play("water", 1, 74_000, true).await;
+        w.go(Route::home()).await;
+        w.save(&format!("78-{tag}-home"));
+        w.go(list("m_road")).await;
+        w.save(&format!("78-{tag}-playlist"));
+    }
 }

@@ -72,13 +72,30 @@ struct Rustify {
     desk: Option<Desk>,
     glow: Option<ImageId>,
     login_since: Option<f64>,
+    /// See [`display_scale`].
+    display: f32,
 }
 /// The smallest window the layout is made for, in points.
 const MIN_SIZE: (f32, f32) = (760., 540.);
+/// The interface at 100 %, compared to the points its layout is counted in.
+const USUAL: f32 = 1.07;
+/// How much larger that is on a monitor with `points` along its short side. Monitors grow with
+/// their resolution, but only about half as fast: 1.15 for QHD and 1.41 for 4K without scaling.
+fn display_scale(points: f32) -> f32 {
+    (points / 1080.).sqrt().clamp(1., 1.5)
+}
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
 }
 impl Rustify {
+    fn measure_display(&mut self) {
+        let Some(w) = &self.window else { return };
+        // Wayland tells which monitor a window is on once it is there.
+        if let Some(m) = w.current_monitor().or_else(|| w.available_monitors().next()) {
+            let size = m.size();
+            self.display = display_scale(size.width.min(size.height) as f32 / w.scale_factor() as f32)
+        }
+    }
     fn sync_tray_visibility(&self) {
         if let Some(w) = &self.window {
             let shown = w.is_visible() != Some(false) && w.is_minimized() != Some(true);
@@ -314,7 +331,7 @@ impl Rustify {
 }
 impl App for Rustify {
     fn zoom(&self) -> f32 {
-        self.desk.as_ref().map_or(1., |d| zoom(d.extra.zoom))
+        USUAL * self.display * self.desk.as_ref().map_or(1., |d| zoom(d.extra.zoom))
     }
     fn decorations(&self) -> bool {
         // Windows uses the custom traffic-light title strip; other desktops
@@ -353,7 +370,8 @@ impl App for Rustify {
         chrome::native_frame(&w, true);
         tray::init(w.clone());
         tray::set_visible(true);
-        self.window = Some(w)
+        self.window = Some(w);
+        self.measure_display()
     }
 
     fn setup(&mut self, ctx: &mut Context) {
@@ -370,6 +388,7 @@ impl App for Rustify {
     }
     fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
         ctx.request_repaint_after(Duration::from_millis(400));
+        self.measure_display();
         self.sync_tray_visibility();
         self.pump_tray();
         while let Ok(event) = self.rx.try_recv() {
@@ -461,12 +480,13 @@ fn run_app() -> Result<(), String> {
         desk: None,
         glow: None,
         login_since: None,
+        display: 1.,
     };
     let result = run(
         Options {
             title: "Rustify".into(),
             icon: Some(chrome::app_icon()),
-            size: (1340., 844.),
+            size: (1340. * USUAL, 844. * USUAL),
             min_size: MIN_SIZE,
             ..Default::default()
         },
@@ -500,6 +520,15 @@ fn report_startup_error(error: &str) {
     }
     #[cfg(not(windows))]
     eprintln!("Rustify couldn’t start: {error}");
+}
+
+#[test]
+fn larger_monitors_get_a_larger_interface() {
+    let at = |points: f32| (display_scale(points) * 100.).round() / 100.;
+    assert_eq!([1080., 1440., 2160.].map(at), [1., 1.15, 1.41]);
+    assert_eq!(at(768.), 1., "a small one keeps its points");
+    assert_eq!(at(0.), 1., "and so does one of unknown size");
+    assert_eq!(at(8640.), 1.5);
 }
 
 fn main() {
