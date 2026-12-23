@@ -464,6 +464,7 @@ impl App for Rustify {
         if let Some(w) = self.window.as_deref() {
             self.mini.observe(w);
         }
+        let mut drew_mini = false;
         if let Some(d) = self.desk.as_mut() {
             d.tick(ctx);
             if self.mini.active() && !d.can_mini_player() {
@@ -472,6 +473,7 @@ impl App for Rustify {
                 d.v.mini_lyrics.clear();
             }
             if self.mini.active() {
+                drew_mini = true;
                 if let Some(action) = d.mini_ui(ctx, self.glow.unwrap(), self.mini.lyrics_open()) {
                     if action == mini::MiniAction::Restore {
                         if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
@@ -524,11 +526,12 @@ impl App for Rustify {
             background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx)
         }
-        if !self.mini.active() {
+        if !drew_mini {
             if let Some(w) = &self.window {
                 chrome::controls(ctx, w)
             }
         }
+        self.mini.finish_frame(ctx, drew_mini);
     }
     fn file_dropped(&mut self, _: &mut Context, p: &std::path::Path) {
         if let Some(d) = self.desk.as_mut() {

@@ -1215,7 +1215,7 @@ impl Art {
             let h = ratio / target;
             rect(0., (1. - h) * 0.5, 1., h)
         };
-        ui.painter().image(a, 9., entry.id, uv, WHITE);
+        ui.painter().image(a, 0., entry.id, uv, WHITE);
         true
     }
     pub fn color(&self, art: &ImageSet) -> Option<u32> {

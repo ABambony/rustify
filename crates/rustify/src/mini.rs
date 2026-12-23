@@ -18,73 +18,6 @@ const NORMAL_MIN_H: f64 = 540.;
 const MINI_CORNER: f32 = 20.;
 const MINI_INSET: f32 = 4.;
 
-// Use the same logical radius on every DPI. A shaped Win32 client window
-// keeps its actual outer corners rounded even when DWM declines to round
-// borderless windows. Leave maximize/full-size windows alone.
-#[cfg(windows)]
-mod rounded_frame {
-    use super::Window;
-    use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-    #[link(name = "gdi32")]
-    extern "system" {
-        fn CreateRoundRectRgn(left: i32, top: i32, right: i32, bottom: i32,
-            ellipse_width: i32, ellipse_height: i32) -> isize;
-        fn DeleteObject(object: isize) -> i32;
-    }
-    #[link(name = "user32")]
-    extern "system" {
-        fn SetWindowRgn(hwnd: isize, region: isize, redraw: i32) -> i32;
-    }
-    fn hwnd(w: &Window) -> Option<isize> {
-        match w.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
-            _ => None,
-        }
-    }
-    #[derive(Default)]
-    pub(super) struct Frame {
-        applied: Option<(i32, i32, i32)>,
-    }
-    impl Frame {
-        pub fn sync(&mut self, w: &Window, active: bool) {
-            if !active || w.is_maximized() || w.fullscreen().is_some() {
-                self.clear(w);
-                return;
-            }
-            if w.is_minimized() == Some(true) { return; }
-            let Some(hwnd) = hwnd(w) else { return; };
-            let size = w.outer_size();
-            let (Ok(width), Ok(height)) = (i32::try_from(size.width), i32::try_from(size.height)) else { return; };
-            if width <= 0 || height <= 0 { return; }
-            let diameter = ((28. * w.scale_factor().max(0.25)).round() as i32)
-                .clamp(1, width.min(height));
-            let key = (width, height, diameter);
-            if self.applied == Some(key) { return; }
-            unsafe {
-                let region = CreateRoundRectRgn(0, 0, width, height, diameter, diameter);
-                if region == 0 { return; }
-                // On success the window system owns the region; otherwise
-                // the caller must delete it. No handle is retained.
-                if SetWindowRgn(hwnd, region, 1) != 0 {
-                    self.applied = Some(key);
-                } else {
-                    let _ = DeleteObject(region);
-                }
-            }
-        }
-        pub fn clear(&mut self, w: &Window) {
-            if self.applied.is_none() { return; }
-            if let Some(hwnd) = hwnd(w) {
-                if unsafe { SetWindowRgn(hwnd, 0, 1) } != 0 {
-                    self.applied = None;
-                }
-            }
-        }
-    }
-}
-
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Placement {
     x: i32,
@@ -155,12 +88,41 @@ pub struct MiniWindow {
     last_normal: Option<Placement>,
     last_normal_monitor: Option<Placement>,
     lyrics_compact: Option<PhysicalSize<u32>>,
-    #[cfg(windows)]
-    rounded: rounded_frame::Frame,
+    presented_mini: bool,
+    reveal_started: Option<f64>,
 }
 impl MiniWindow {
     pub fn active(&self) -> bool { self.saved.is_some() }
     pub fn lyrics_open(&self)->bool { self.lyrics_compact.is_some() }
+
+    // Start on the first frame drawn in the new mode. Resizing the swapchain
+    // once keeps transient window sizes out of the layout and restore state.
+    fn reveal(&mut self, mini: bool, now: f64, reduce_motion: bool) -> f32 {
+        if self.presented_mini != mini {
+            self.presented_mini = mini;
+            self.reveal_started = Some(now);
+        }
+        let Some(start) = self.reveal_started else { return 0.; };
+        let duration = if mini { 0.20 } else { 0.24 };
+        let t = ((now - start) / duration).clamp(0., 1.) as f32;
+        if reduce_motion || t >= 1. {
+            self.reveal_started = None;
+            return 0.;
+        }
+        (1. - t).powi(2)
+    }
+
+    pub fn finish_frame(&mut self, ctx: &mut Context, drew_mini: bool) {
+        let fade = self.reveal(drew_mini, ctx.time, ctx.theme.reduce_motion);
+        if fade == 0. { return; }
+        let screen = ctx.screen;
+        let layer = ctx.layer(Id::new("mini-reveal"), Order::Tooltip);
+        let shade = css::active().bg_bottom.unwrap_or(Color::hex(0x090911));
+        let (top, bottom) = if drew_mini { (0.32, 0.65) } else { (0.65, 0.32) };
+        ctx.painter(layer, screen).gradient(screen, 0., shade.fade(top * fade),
+            shade.fade(bottom * fade), vec2(0., 1.));
+        ctx.request_repaint();
+    }
 
     /// Expand/collapse only the compact window. Preserve normal restore state
     /// and always-on-top; no focus request or provider action.
@@ -185,10 +147,6 @@ impl MiniWindow {
     }
 
     pub fn observe(&mut self, w: &Window) {
-        #[cfg(windows)] {
-            let active = self.active();
-            self.rounded.sync(w, active);
-        }
         if !self.active() && !w.is_maximized() && w.fullscreen().is_none() {
             let p = capture(w);
             let scale = w.scale_factor().max(0.25);
@@ -263,8 +221,6 @@ impl MiniWindow {
     pub fn exit(&mut self, w: &Window) {
         let Some(saved) = self.saved.take() else { return; };
         self.lyrics_compact=None;
-        #[cfg(windows)]
-        self.rounded.clear(w);
         w.set_window_level(WindowLevel::Normal);
         let old_monitor = saved.monitor.and_then(|old| w.available_monitors()
             .map(|m| monitor_placement(&m))
@@ -317,7 +273,7 @@ enum MiniShape { Cover, Rectangle, Bar }
 #[derive(Clone, Copy)]
 struct Layout {
     shape: MiniShape,
-    restore: Rect, lyrics: Rect, artwork: Rect, title: Rect, artist: Rect, status: Rect,
+    restore: Rect, lyrics: Rect, artwork: Rect, title: Rect, artist: Rect,
     prev: Rect, play: Rect, next: Rect, ab_a: Rect, ab_b: Rect, mute: Rect, slider: Rect,
     elapsed: Rect, seek: Rect, duration: Rect,
 }
@@ -327,19 +283,17 @@ fn layout(a: Rect) -> Layout {
         else if h<124. {MiniShape::Bar}else{MiniShape::Rectangle};
     let seek_y=h-29.;
     let label_w=if w>=420.{44.}else{38.};
-    let (artwork,title,artist,status,prev,play,next,ab_a,ab_b,mute,slider)=
+    let pad=if shape==MiniShape::Cover {16.} else {10.};
+    let restore=sub(a,w-pad-26.,pad,26.,26.);
+    let lyrics=sub(a,w-pad-60.,pad,26.,26.);
+    let (artwork,title,artist,prev,play,next,ab_a,ab_b,mute,slider)=
         match shape {
             MiniShape::Cover => {
-                // Cover crops naturally in non-square windows rather than
-                // distorting the album. Text and controls have a lower scrim.
-                let side=w.max(h);
-                let art=Rect::from_center_size(a.center(),vec2(side,side));
                 let y=h-66.;
                 (
-                    art,
+                    a,
                     sub(a,16.,h-123.,w-32.,25.),
                     sub(a,16.,h-97.,w-32.,20.),
-                    sub(a,12.,10.,w-86.,23.),
                     sub(a,w*0.5-50.,y,28.,34.),
                     sub(a,w*0.5-18.,y-1.,36.,36.),
                     sub(a,w*0.5+22.,y,28.,34.),
@@ -357,11 +311,11 @@ fn layout(a: Rect) -> Layout {
                 let x=art+9.;
                 let title_y=if bar{0.}else{((h-29.-88.)*0.5).max(0.)};
                 let y=if bar{h-62.}else{title_y+50.};
-                let artist_w=(w-x-if title_y+23.<30.{68.}else{9.}).max(4.);
+                let title_w=(lyrics.left()-a.left()-x-8.).max(4.);
+                let artist_w=if a.top()+title_y+23.<=lyrics.bottom(){title_w}else{w-x-9.};
                 (
                     sub(a,0.,((h-29.-art)*0.5).max(0.),art,art),
-                    sub(a,x,title_y,(w-x-68.).max(4.),23.),
-                    sub(a,x,title_y+23.,artist_w,18.),
+                    sub(a,x,title_y,title_w,23.),
                     sub(a,x,title_y+23.,artist_w,18.),
                     sub(a,x,y,24.,32.),
                     sub(a,x+25.,y,31.,32.),
@@ -375,9 +329,7 @@ fn layout(a: Rect) -> Layout {
         };
     Layout {
         shape,
-        restore:sub(a,w-30.,4.,26.,26.),
-        lyrics:sub(a,w-60.,4.,26.,26.),
-        artwork,title,artist,status,prev,play,next,ab_a,ab_b,mute,slider,
+        restore,lyrics,artwork,title,artist,prev,play,next,ab_a,ab_b,mute,slider,
         elapsed:sub(a,7.,seek_y,label_w,26.),
         seek:sub(a,7.+label_w+4.,seek_y,(w-22.-label_w*2.).max(1.),28.),
         duration:sub(a,w-7.-label_w,seek_y,label_w,26.),
@@ -588,7 +540,7 @@ impl MiniArtwork {
             let target=(a.width()/a.height().max(1.)).max(0.01);
             let uv=if target>1. {let h=1./target;rect(0.,(1.-h)*0.5,1.,h)}
                 else {rect((1.-target)*0.5,0.,target,1.)};
-            ui.painter().image(a,artwork_radius(a),image,uv,WHITE);
+            ui.painter().image(a,0.,image,uv,WHITE);
         } else { default_art(ui,a); }
     }
 }
@@ -597,20 +549,18 @@ fn artwork_radius(a: Rect) -> f32 {
     (a.width().min(a.height()) * 0.18).min(MINI_CORNER).max(0.)
 }
 
-fn artwork_bounds(compact: Rect, l: Layout) -> Rect {
-    if l.shape == MiniShape::Cover { compact.shrink(MINI_INSET) }
+fn artwork_bounds(l: Layout) -> Rect {
+    if l.shape == MiniShape::Cover { l.artwork }
     else { l.artwork.shrink(MINI_INSET) }
 }
 
 pub fn default_art(ui: &mut Ui, a: Rect) {
-    let radius=artwork_radius(a);
     let theme=css::active();
     let accent=accent_color();
     let top=theme.bg_top.unwrap_or(Color::hex(0x30264d)).lerp(accent,0.13);
     let bottom=theme.bg_bottom.unwrap_or(Color::hex(0x101020));
     let mut p = ui.painter();
-    p.gradient(a,radius,top,bottom,vec2(0.8,1.));
-    p.stroke(a.shrink(0.5),radius,1.,Color::white(0.12));
+    p.gradient(a,0.,top,bottom,vec2(0.8,1.));
     p.icon(a.center(),(a.width().min(a.height())*0.30).max(16.),Icon::Music,accent.fade(0.72));
 }
 
@@ -727,55 +677,46 @@ pub fn draw(
     artwork: impl FnOnce(&mut Ui, Rect),
 ) -> Option<MiniAction> {
     use rustify_player::{AbRepeatAction,MIN_AB_GAP_MS};
-    if ctx.input.take_key(Key::Escape) { return Some(if snapshot.lyrics.open {MiniAction::Lyrics}else{MiniAction::Restore}); }
+    let escape=ctx.input.take_key(Key::Escape);
     let a=ctx.screen;
     let compact=if snapshot.lyrics.open {rect(a.left(),a.top(),a.width(),LYRICS_HEADER_H.min(a.height()))} else {a};
     let l=layout(compact);
     // The regular Rustify palette, custom CSS and device-local Glass
     // settings now feed the mini player exactly as they do the main shell.
     background(ctx,glow,0x8056fa);
-    let shell=a.shrink(2.);
-    let art=artwork_bounds(compact,l);
+    let cover=l.shape==MiniShape::Cover;
+    let art=artwork_bounds(l);
     let radius=artwork_radius(art);
     let mut action=None;
-    Panel::new("mini-player",shell).padding(0.).corner(MINI_CORNER).show(ctx,|ui| {
-        // Mask all sources, including already-cached artwork, without
-        // changing the ordinary UI's image cache or its render helpers.
-        let previous_mask=ui.mask;
-        let art_mask=ui.painter().add_mask(art,radius,false,rust_glass::paint::Feather::default());
-        ui.mask=art_mask;
-        artwork(ui,art);
-        ui.mask=previous_mask;
-        let cover=l.shape==MiniShape::Cover;
-        // Clip the dimming scrim to the same rounded artwork; not across
-        // the whole square render target. The art stays cover-first.
+    // chrome::native_frame enables DPI-aware DWM rounding. Paint through
+    // the client edges; a GDI region would disable antialiased corners.
+    Panel::new("mini-player",a).padding(0.).corner(0.).show(ctx,|ui| {
         if cover {
+            // Glass antialiases even square edges. Put its coverage ramp
+            // one physical pixel outside the viewport at every scale.
+            let bleed=1./ui.ctx.pixels_per_point;
+            artwork(ui,art.expand(bleed));
             let mut p=ui.painter();
-            p.with_mask(art_mask,|p|{
-                p.gradient(sub(compact,0.,0.,compact.width(),56.),0.,
-                    Color::black(0.70),Color::TRANSPARENT,vec2(0.,1.));
-                p.gradient(sub(compact,0.,compact.height()-175.,compact.width(),48.),0.,
-                    Color::TRANSPARENT,Color::black(0.66),vec2(0.,1.));
-                p.gradient(sub(compact,0.,compact.height()-127.,compact.width(),127.),0.,
-                    Color::black(0.66),Color::black(0.94),vec2(0.,1.));
-            });
+            let width=compact.width()+2.*bleed;
+            p.gradient(sub(compact,-bleed,compact.height()-175.,width,48.),0.,
+                Color::TRANSPARENT,Color::black(0.66),vec2(0.,1.));
+            p.gradient(sub(compact,-bleed,compact.height()-127.,width,127.+bleed),0.,
+                Color::black(0.66),Color::black(0.94),vec2(0.,1.));
             p.fill(l.restore,Corner::Capsule,Color::black(0.52));
             p.fill(l.lyrics,Corner::Capsule,Color::black(0.52));
+        } else {
+            let previous_mask=ui.mask;
+            ui.mask=ui.painter().add_mask(art,radius,false,rust_glass::paint::Feather::default());
+            artwork(ui,art);
+            ui.mask=previous_mask;
+            ui.painter().stroke(art.shrink(0.5),radius,1.,Color::white(0.12));
         }
-        ui.painter().stroke(art.shrink(0.5),radius,1.,Color::white(0.12));
-        let status=if snapshot.loading {tr("Loading track…")}
-            else if !snapshot.has_track {tr("Nothing playing")}
-            else if snapshot.playing {tr("Playing")} else {tr("Paused")};
-        let meta_artist=if snapshot.loading||!snapshot.has_track{status}else{&snapshot.artist};
+        let meta_artist=if snapshot.loading {tr("Loading track…")} else {&snapshot.artist};
         text(ui,l.title,&snapshot.title,if cover{18.}else{14.},Weight::Bold,if cover{WHITE}else{text_color()});
         text(ui,l.artist,meta_artist,if cover{13.}else{11.},Weight::Regular,
             if cover{Color::white(0.86)}else{muted_color()});
-        if cover&&(snapshot.loading||!snapshot.playing) {
-            text(ui,l.status,status,11.,Weight::Medium,Color::white(0.85));
-        }
         label_node(ui,"mini-title-label",l.title,&snapshot.title);
-        label_node(ui,"mini-artist-label",l.artist,&snapshot.artist);
-        if cover||snapshot.loading||!snapshot.has_track { label_node(ui,"mini-status-label",l.status,status); }
+        label_node(ui,"mini-artist-label",l.artist,meta_artist);
         if icon(ui,"mini-restore",l.restore,Icon::ArrowsOut,tr("Restore window"),false) {
             action=Some(MiniAction::Restore);
         }
@@ -874,6 +815,9 @@ pub fn draw(
             if mini_lyrics_panel(ui,panel,snapshot){action=Some(MiniAction::LoadLyrics);}
         }
     });
+    if escape {
+        return Some(if snapshot.lyrics.open {MiniAction::Lyrics}else{MiniAction::Restore});
+    }
     if action.is_none() {
         if ctx.input.take_key(Key::Space) && snapshot.can_toggle { action=Some(MiniAction::Toggle); }
         else if snapshot.can_volume {
@@ -986,7 +930,10 @@ mod tests {
                 assert!(!l.artwork.intersects(&l.title));
                 assert!(!l.artwork.intersects(&l.prev));
             }
-            assert!(!l.status.intersects(&l.play));
+            assert!(l.restore.top()>=10. && w-l.restore.right()>=10.);
+            assert!(l.restore.left()-l.lyrics.right()>=8.);
+            assert!(!l.lyrics.intersects(&l.title));
+            assert!(!l.lyrics.intersects(&l.artist));
             assert!(!l.elapsed.intersects(&l.seek));
             assert!(!l.duration.intersects(&l.seek));
             assert!(!l.restore.intersects(&l.title));
@@ -996,6 +943,8 @@ mod tests {
     fn mini_cover_bar_and_rectangle_are_distinct_and_lyrics_reserves_header() {
         let square=layout(rect(0.,0.,320.,320.));
         assert_eq!(square.shape,MiniShape::Cover);
+        assert_eq!(square.restore.right(),304.);
+        assert_eq!(square.lyrics.top(),16.);
         assert_eq!(square.artwork.width(),320.);
         assert_eq!(square.artwork.height(),320.);
         let bar=layout(rect(0.,0.,320.,104.));
@@ -1014,18 +963,31 @@ mod tests {
         for (w,h) in [(320.,104.),(320.,320.),(410.,320.),(472.,148.)] {
             let screen=rect(0.,0.,w,h);
             let l=layout(screen);
-            let art=artwork_bounds(screen,l);
+            let art=artwork_bounds(l);
             let radius=artwork_radius(art);
-            assert!(art.is_positive() && art.left()>=MINI_INSET && art.top()>=MINI_INSET);
-            assert!(art.right()<=w-MINI_INSET && art.bottom()<=h-MINI_INSET);
-            assert!(radius>=8. && radius<=MINI_CORNER);
             if l.shape==MiniShape::Cover {
-                assert_eq!(art,screen.shrink(MINI_INSET));
+                assert_eq!(art,screen);
             } else {
+                assert!(art.is_positive() && art.left()>=MINI_INSET && art.top()>=MINI_INSET);
+                assert!(art.right()<=w-MINI_INSET && art.bottom()<=h-MINI_INSET);
+                assert!(radius>=8. && radius<=MINI_CORNER);
                 assert!(!art.intersects(&l.title));
                 assert!(!art.intersects(&l.play));
             }
         }
+    }
+    #[test]
+    fn mini_reveal_runs_once_in_each_direction_and_respects_reduced_motion() {
+        let mut window=MiniWindow::default();
+        assert_eq!(window.reveal(false,0.,false),0.);
+        for (mini,start) in [(true,1.),(false,2.)] {
+            assert_eq!(window.reveal(mini,start,false),1.);
+            let mid=window.reveal(mini,start+0.1,false);
+            assert!(mid>0. && mid<1.);
+            assert_eq!(window.reveal(mini,start+0.3,false),0.);
+        }
+        assert_eq!(window.reveal(true,3.,true),0.);
+        assert_eq!(window.reveal(true,3.01,false),0.);
     }
     #[test]
     fn disabled_remote_controls_follow_actual_capabilities() {
@@ -1324,6 +1286,32 @@ mod tests {
             host.step(&mut app,0.05,&[E::Key(Key::Escape)]);
             assert!(!app.snapshot.lyrics.open);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens a temporary borderless Windows window"]
+    fn mini_native_windows_restore() {
+        use rust_glass::winit::{
+            event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
+        };
+        let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
+        let attrs = Window::default_attributes().with_title("Rustify mini geometry test")
+            .with_decorations(false).with_active(false)
+            .with_inner_size(LogicalSize::new(900., 600.))
+            .with_min_inner_size(LogicalSize::new(NORMAL_MIN_W, NORMAL_MIN_H));
+        #[allow(deprecated)]
+        let w = event_loop.create_window(attrs).unwrap();
+        chrome::native_frame(&w, true);
+        let mut mini = MiniWindow::default();
+        let original = capture(&w);
+        assert!(mini.enter(&w));
+        let size = w.inner_size().to_logical::<f64>(w.scale_factor());
+        assert!((size.width - MINI_W).abs() < 1. && (size.height - MINI_H).abs() < 1.);
+        mini.toggle_lyrics(&w);
+        mini.observe(&w);
+        mini.exit(&w);
+        assert_eq!(capture(&w), original);
     }
 
     /// Native X11/WM smoke (not the renderer test). Run only on a disposable
