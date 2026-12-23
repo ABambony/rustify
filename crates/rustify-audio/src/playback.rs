@@ -13,6 +13,41 @@ use std::time::{Duration, Instant};
 
 const FADE_SECS: f32 = 0.12;
 
+/// On Windows cpal starts the output thread at normal priority unless its `realtime` feature is
+/// on. Register it with MMCSS so heavy CPU or disk load cannot starve the callback.
+#[cfg(target_os = "windows")]
+mod mmcss {
+    use std::ffi::c_void;
+
+    #[link(name = "avrt")]
+    extern "system" {
+        fn AvSetMmThreadCharacteristicsW(task_name: *const u16, task_index: *mut u32) -> *mut c_void;
+    }
+
+    pub struct Boost {
+        tried: bool,
+    }
+
+    impl Boost {
+        pub fn new() -> Self {
+            Self { tried: false }
+        }
+
+        pub fn ensure(&mut self) {
+            if self.tried {
+                return;
+            }
+            self.tried = true;
+            let name = [b'A' as u16, b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0];
+            let mut index = 0u32;
+            // Failure only leaves the thread at cpal's normal priority.
+            unsafe {
+                AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index);
+            }
+        }
+    }
+}
+
 /// Hides a cut in the sound, as after a seek or when the decoder was late: what was heard last dies
 /// away while the rest fades in from silence. A jump between the two would click.
 struct Splice {
@@ -112,7 +147,7 @@ fn run_stream_producer(
     let src_ch = reader.channels;
     let dst_ch = out_channels as usize;
     let dst_rate = out_rate as u64;
-    let limit = (out_rate as usize / 4).max(1) * dst_ch;
+    let limit = (out_rate as usize / 2).max(1) * dst_ch;
     let mut generation = 0;
     let mut phase = 0;
     let mut buf = Vec::new();
@@ -222,10 +257,16 @@ impl Output {
             None => host.default_output_device(),
         }
         .ok_or("audio output device unavailable")?;
-        let config = device
+        let mut config = device
             .default_output_config()
             .map_err(|e| format!("default output config: {e}"))?
             .config();
+        #[cfg(target_os = "windows")]
+        {
+            // Shared-mode WASAPI otherwise queues only one device period (~10 ms). A little slack
+            // keeps a late callback from reaching the speakers while the PC is busy.
+            config.buffer_size = cpal::BufferSize::Fixed((config.sample_rate / 20).max(1));
+        }
         Ok(Self::Device(device, config))
     }
 
@@ -245,6 +286,7 @@ impl Output {
         self,
         rate: u32,
         title: &str,
+        #[allow(unused_mut)]
         mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Result<Stream, String> {
         match self {
@@ -272,14 +314,40 @@ impl Output {
                 pulse::play(&server, sink.as_deref(), rate, title, fill).map(Stream::Server)
             }
             Self::Device(device, config) => {
-                let stream = device
-                    .build_output_stream(
+                let fill = Arc::new(Mutex::new(fill));
+                let build = |config: cpal::StreamConfig| {
+                    let fill = fill.clone();
+                    #[cfg(target_os = "windows")]
+                    let mut boost = mmcss::Boost::new();
+                    device.build_output_stream(
                         config,
-                        move |output: &mut [f32], _| fill(output),
+                        move |output: &mut [f32], _| {
+                            #[cfg(target_os = "windows")]
+                            boost.ensure();
+                            if let Ok(mut fill) = fill.lock() {
+                                fill(output);
+                            } else {
+                                output.fill(0.);
+                            }
+                        },
                         |err| eprintln!("audio stream error: {err}"),
                         None,
                     )
-                    .map_err(|e| format!("build output stream: {e}"))?;
+                };
+                let stream = match build(config) {
+                    Ok(stream) => stream,
+                    Err(first) => {
+                        if config.buffer_size != cpal::BufferSize::Default {
+                            let retry = cpal::StreamConfig {
+                                buffer_size: cpal::BufferSize::Default,
+                                ..config
+                            };
+                            build(retry).map_err(|e| format!("build output stream: {first}; retry: {e}"))?
+                        } else {
+                            return Err(format!("build output stream: {first}"));
+                        }
+                    }
+                };
                 stream.play().map_err(|e| format!("play stream: {e}"))?;
                 Ok(Stream::Device {
                     _stream: stream,
@@ -484,7 +552,7 @@ impl Player {
         })
     }
 
-    /// Decode and resample on a worker, buffering at most 250 ms of output.
+    /// Decode and resample on a worker, buffering at most 500 ms of output.
     pub fn play_stream(data: Arc<Vec<u8>>, duration_ms: u64) -> Result<Self, String> {
         Self::play_stream_on(data, duration_ms, None)
     }
@@ -532,7 +600,7 @@ impl Player {
         let shared = Arc::new(StreamShared {
             queue: Mutex::new(StreamQueue {
                 samples: VecDeque::with_capacity(
-                    (out_rate as usize / 4).max(1) * out_channels as usize,
+                    (out_rate as usize / 2).max(1) * out_channels as usize,
                 ),
                 ..Default::default()
             }),
@@ -590,7 +658,7 @@ impl Player {
             if q.eof && q.samples.is_empty() && playing_now {
                 sh.finished.store(true, Ordering::Relaxed);
             }
-            let low = (out_rate as usize / 8) * out_ch;
+            let low = (out_rate as usize / 4).max(1) * out_ch;
             if before > low && q.samples.len() <= low {
                 sh.wake.notify_one();
             }
