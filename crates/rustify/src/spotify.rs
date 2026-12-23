@@ -282,7 +282,17 @@ impl Desk {
         } else if r.secondary_clicked {
             self.song_menu(ui.ctx)
         }
-        self.track_line(ui, sub(a, 80., 20., side - 88., 42.), 14.);
+        let song = self.audio.now_playing.clone();
+        let tempo = song.as_ref().filter(|t| t.narration.is_none() && t.uri.starts_with("spotify:track:")).and_then(|t| {
+            if let Some(tempo) = self.tempo(&t.uri).cloned() {
+                return Some(tempo);
+            }
+            let audio = self.audio.clone();
+            let ahead = audio.upcoming.iter().map(|i| i.track.uri.as_str());
+            self.want_tempos(&t.uri, audio.upcoming.len(), ahead.chain([t.uri.as_str()]));
+            None
+        });
+        self.track_line_tempo(ui, sub(a, 80., 20., side - 88., 42.), 14., tempo.as_ref());
         let mid = (w * 0.4).min(722.);
         self.transport(ui, vec2(a.center().x, a.top() + 27.), 0.78);
         if !speaking {

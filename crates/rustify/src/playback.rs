@@ -176,6 +176,77 @@ pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
     }
     l.lines.partition_point(|x| x.start_ms <= ms).checked_sub(1)
 }
+/// Small tempo and key beside the current track, as on Spotify's player bar.
+const BPM_SIZE: f32 = 11.;
+const TEMPO_GAP: f32 = 16.;
+const CHIP_HEIGHT: f32 = 17.;
+const MIN_TRACK_TEXT: f32 = 44.;
+fn bpm_text(bpm: f32) -> Option<String> {
+    (bpm.is_finite() && bpm > 0.).then(|| format!("{:.0} BPM", bpm))
+}
+fn tempo_fits(width: f32, tempo_w: f32) -> bool {
+    width >= MIN_TRACK_TEXT + TEMPO_GAP + tempo_w
+}
+struct TempoBlock {
+    bpm: Option<String>,
+    bpm_w: f32,
+    key: Option<rustify_core::mix::Tempo>,
+    chip_w: f32,
+    width: f32,
+}
+impl TempoBlock {
+    fn new(ui: &mut Ui, t: &rustify_core::mix::Tempo) -> Option<Self> {
+        let bpm = bpm_text(t.bpm);
+        let bpm_w = bpm.as_ref().map_or(0., |s| ui.ctx.measure(s, BPM_SIZE, Weight::Regular).x);
+        let chip_w = (!t.key.is_empty()).then(|| ui.ctx.measure(&t.key, 11., Weight::Bold).x + 10.);
+        let width = bpm_w.max(chip_w.unwrap_or(0.));
+        (width > 0.).then(|| Self {
+            bpm,
+            bpm_w,
+            key: chip_w.map(|_| t.clone()),
+            chip_w: chip_w.unwrap_or(0.),
+            width,
+        })
+    }
+    /// BPM above the key chip, both ending at `right`, between the text rows.
+    fn rects(&self, outer: Rect, right: f32) -> (Option<Rect>, Option<Rect>) {
+        match (self.bpm.is_some(), self.key.is_some()) {
+            (true, true) => {
+                let chip_y = outer.bottom() - CHIP_HEIGHT;
+                let bpm_y = chip_y - 14.;
+                (Some(rect(right - self.bpm_w, bpm_y, self.bpm_w, 14.)), Some(rect(right - self.chip_w, chip_y, self.chip_w, CHIP_HEIGHT)))
+            }
+            (true, false) => (Some(rect(right - self.bpm_w, outer.center().y - 10., self.bpm_w, 20.)), None),
+            (false, true) => (None, Some(rect(right - self.chip_w, outer.center().y - CHIP_HEIGHT * 0.5, self.chip_w, CHIP_HEIGHT))),
+            (false, false) => (None, None),
+        }
+    }
+    fn draw(&self, ui: &mut Ui, key: impl Hash, right: f32, outer: Rect) {
+        let (bpm_a, key_a) = self.rects(outer, right);
+        let Some(first) = bpm_a.or(key_a) else { return };
+        let block = bpm_a.zip(key_a).map_or(first, |(a, b)| Rect {
+            min: vec2(a.left().min(b.left()), a.top().min(b.top())),
+            max: vec2(a.right().max(b.right()), a.bottom().max(b.bottom())),
+        });
+        let mut parts = Vec::with_capacity(2);
+        if let Some(bpm) = &self.bpm {
+            parts.push(bpm.clone());
+        }
+        if let Some(t) = &self.key {
+            parts.push(format!("{} {}", tr("Key"), t.key));
+        }
+        let id = ui.make_id(key);
+        if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Label, block) {
+            n.label(parts.join(", "));
+        }
+        if let (Some(a), Some(bpm)) = (bpm_a, &self.bpm) {
+            text(ui, a, bpm, BPM_SIZE, Weight::Regular, MUTED);
+        }
+        if let (Some(a), Some(t)) = (key_a, &self.key) {
+            mixer::key_chip(ui, a, t)
+        }
+    }
+}
 impl Desk {
     pub fn progress(&mut self, ui: &mut Ui, a: Rect) {
         let duration = self.audio.duration_ms.max(1);
@@ -380,7 +451,14 @@ impl Desk {
         self.cover_squashed(ui, b, &old.unwrap_or(t).art, false, Icon::Music, 1., angle.sin() * 0.4)
     }
     /// Title over artists for the current track. Without one it offers Liked Songs.
-    pub fn track_line(&mut self, ui: &mut Ui, mut a: Rect, size: f32) {
+    pub fn track_line(&mut self, ui: &mut Ui, a: Rect, size: f32) {
+        self.track_line_with(ui, a, size, None, false)
+    }
+    /// [`Self::track_line`] with Spotify's tempo and key beside the title.
+    pub fn track_line_tempo(&mut self, ui: &mut Ui, a: Rect, size: f32, tempo: Option<&rustify_core::mix::Tempo>) {
+        self.track_line_with(ui, a, size, tempo, true)
+    }
+    fn track_line_with(&mut self, ui: &mut Ui, mut a: Rect, size: f32, tempo: Option<&rustify_core::mix::Tempo>, with_tempo: bool) {
         if a.width() < 24. {
             return;
         }
@@ -401,10 +479,11 @@ impl Desk {
         let by_size = size * 0.87;
         const GAP: f32 = 8.;
         const HEART: f32 = 34.;
-        let show_heart = a.width() >= 72. + GAP + HEART && !local_files::is_local_uri(&t.uri) && t.narration.is_none();
-        if show_heart {
-            // artist_links lays out each name and separator independently.
-            let title = ui.ctx.measure(name(&t), size, Weight::Semibold).x;
+        let outer = a;
+        let block = if with_tempo { tempo.and_then(|t| TempoBlock::new(ui, t)) } else { None };
+        let show_tempo = block.as_ref().filter(|b| tempo_fits(a.width(), b.width));
+        let natural = |ui: &mut Ui, t: &Track| {
+            let title = ui.ctx.measure(name(t), size, Weight::Semibold).x;
             let artists = if t.artists.is_empty() {
                 ui.ctx.measure(i18n::label(&t.artist_names), by_size, Weight::Regular).x
             } else {
@@ -412,10 +491,29 @@ impl Desk {
                 t.artists.iter().map(|ar| ui.ctx.measure(&ar.name, by_size, Weight::Regular).x).sum::<f32>()
                     + sep * (t.artists.len() - 1) as f32
             };
-            let column = title.max(artists + if t.explicit { 24. } else { 0. }).ceil();
-            a.max.x = (a.left() + column).min(a.right() - GAP - HEART);
+            title.max(artists + if t.explicit { 24. } else { 0. }).ceil()
+        };
+        let can_like = !local_files::is_local_uri(&t.uri) && t.narration.is_none();
+        let show_heart;
+        if let Some(b) = show_tempo {
+            // Tempo sits right after the text, with the heart after it as on Spotify's bar.
+            let reserve = TEMPO_GAP + b.width;
+            show_heart = can_like && a.width() >= 72. + GAP + reserve + GAP + HEART;
+            let room = (a.width() - reserve - if show_heart { GAP + HEART } else { 0. }).max(0.);
+            a.max.x = a.left() + natural(ui, &t).min(room);
+        } else {
+            show_heart = a.width() >= 72. + GAP + HEART && can_like;
+            if show_heart {
+                // artist_links lays out each name and separator independently.
+                let column = natural(ui, &t);
+                a.max.x = (a.left() + column).min(a.right() - GAP - HEART);
+            }
         }
-        let heart = rect(a.right() + GAP, a.center().y - HEART * 0.5, HEART, HEART);
+        let tempo_at = show_tempo.map(|b| (b, a.right() + TEMPO_GAP + b.width));
+        let heart = tempo_at.map_or_else(
+            || rect(a.right() + GAP, a.center().y - HEART * 0.5, HEART, HEART),
+            |(_, right)| rect(right + GAP, a.center().y - HEART * 0.5, HEART, HEART),
+        );
         let (top, low) = rows(a);
         let x = self.track_change(ui);
         if x < 1. {
@@ -433,6 +531,25 @@ impl Desk {
                     low
                 };
                 text(ui, low.translate(by), i18n::label(&s.artist_names), size * 0.87, Weight::Regular, MUTED);
+            }
+            if with_tempo {
+                // The tempo follows its song across while the next one comes in.
+                ui.clip = clip.intersect(outer);
+                if let Some((b, at)) = tempo_at {
+                    ui.opacity = base * x;
+                    b.draw(ui, "tempo", at + 26. * (1. - x) * self.v.bar_sign, outer);
+                }
+                let old_tempo = old.as_ref().and_then(|s| self.tempo(&s.uri).cloned());
+                let old_at = old.as_ref().zip(old_tempo).and_then(|(s, t)| {
+                    let b = TempoBlock::new(ui, &t)?;
+                    let room = (outer.width() - TEMPO_GAP - b.width).max(0.);
+                    let at = outer.left() + natural(ui, s).min(room) + TEMPO_GAP + b.width - 26. * x * self.v.bar_sign;
+                    Some((b, at))
+                });
+                if let Some((b, at)) = old_at {
+                    ui.opacity = base * (1. - x);
+                    b.draw(ui, ("tempo", "old"), at, outer);
+                }
             }
             (ui.clip, ui.opacity) = (clip, base);
             if show_heart {
@@ -455,6 +572,10 @@ impl Desk {
         let clip = ui.clip;
         ui.clip = clip.intersect(a);
         let menu = self.artist_line(ui, ui.make_id("by"), low, &t, by_size);
+        ui.clip = clip.intersect(outer);
+        if let Some((b, at)) = tempo_at {
+            b.draw(ui, "tempo", at, outer);
+        }
         ui.clip = clip;
         if show_heart {
             self.heart(ui, "like", heart, &t, 1.);
@@ -988,5 +1109,59 @@ mod tests {
         assert_eq!(m.available, Some(true));
         assert_eq!(m.frames.len(), 1);
         assert!(m.video_due(20.));
+    }
+    #[test]
+    fn tempo_label_is_rounded_bpm() {
+        assert_eq!(bpm_text(150.).as_deref(), Some("150 BPM"));
+        assert_eq!(bpm_text(149.6).as_deref(), Some("150 BPM"));
+        assert_eq!(bpm_text(108.2).as_deref(), Some("108 BPM"));
+        assert_eq!(bpm_text(0.), None);
+        assert_eq!(bpm_text(f32::NAN), None);
+        assert_eq!(bpm_text(f32::INFINITY), None);
+    }
+    #[test]
+    fn tempo_fits_only_with_room_for_text() {
+        assert!(tempo_fits(140., 46.), "a 760px window keeps room for the song");
+        assert!(!tempo_fits(92., 46.), "a 600px window is too narrow");
+        assert!(!tempo_fits(105.9, 46.));
+        assert!(tempo_fits(106., 46.));
+    }
+    #[test]
+    fn tempo_block_sits_right_of_text_between_the_two_lines() {
+        let outer = rect(80., 20., 296., 42.);
+        let block = TempoBlock {
+            bpm: Some("150 BPM".into()),
+            bpm_w: 46.,
+            key: Some(Default::default()),
+            chip_w: 24.,
+            width: 46.,
+        };
+        let right = 80. + 120. + TEMPO_GAP + block.width;
+        let (bpm, key) = block.rects(outer, right);
+        let (bpm, key) = (bpm.unwrap(), key.unwrap());
+        assert_eq!((bpm.right(), key.right()), (right, right), "both end where the slot ends");
+        assert!(bpm.left() >= outer.left() && key.left() >= outer.left());
+        assert_eq!(key.bottom(), outer.bottom());
+        assert!(bpm.bottom() <= key.top());
+        let rows = (20. + 14. * 1.5 * 0.5, 20. + 14. * 1.5 + 14. * 1.35 * 0.5);
+        assert!(bpm.center().y > rows.0 && bpm.center().y < rows.1, "{bpm:?}");
+        assert!(key.center().y > rows.1, "{key:?}");
+
+        let bpm_only = TempoBlock { bpm: Some("150 BPM".into()), bpm_w: 46., key: None, chip_w: 0., width: 46. };
+        let (bpm, key) = bpm_only.rects(outer, right);
+        assert!(key.is_none());
+        let bpm = bpm.unwrap();
+        assert_eq!(bpm.right(), right);
+        assert!((bpm.center().y - outer.center().y).abs() < 0.01);
+
+        let key_only = TempoBlock { bpm: None, bpm_w: 0., key: Some(Default::default()), chip_w: 22., width: 22. };
+        let (bpm, key) = key_only.rects(outer, right);
+        assert!(bpm.is_none());
+        let key = key.unwrap();
+        assert_eq!(key.right(), right);
+        assert!((key.center().y - outer.center().y).abs() < 0.01);
+
+        let empty = TempoBlock { bpm: None, bpm_w: 0., key: None, chip_w: 0., width: 0. };
+        assert_eq!(empty.rects(outer, right), (None, None));
     }
 }
