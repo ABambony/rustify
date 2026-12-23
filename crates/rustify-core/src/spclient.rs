@@ -703,7 +703,13 @@ impl SpClient {
                     Ok(license) => {
                         let predownloaded = match predownload {
                             Some(Ok(bytes)) => Some(bytes),
-                            Some(Err(e)) => return Err(e),
+                            Some(Err(e)) => {
+                                self.clear_format_hint();
+                                all_forbidden = false;
+                                last_err = Some(e);
+                                order.remove(0);
+                                continue;
+                            }
                             None => None,
                         };
                         picked = Some((candidate, license, predownloaded));
@@ -758,9 +764,6 @@ impl SpClient {
             });
             return Err(err);
         };
-        if let Ok(mut guard) = shared_format_hint().lock() {
-            *guard = Some((chosen.format, Instant::now()));
-        }
         let mut enc = match predownloaded {
             Some(bytes) => bytes,
             None => {
@@ -783,6 +786,9 @@ impl SpClient {
             engine
                 .decrypt(0, &mut enc)
                 .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+        }
+        if let Ok(mut guard) = shared_format_hint().lock() {
+            *guard = Some((chosen.format, Instant::now()));
         }
         // Some Spotify Ogg objects carry trailing container padding; decode
         // handles trimming, but keep decryption output byte-exact here.
