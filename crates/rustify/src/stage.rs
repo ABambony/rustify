@@ -595,7 +595,11 @@ impl Desk {
         } else {
             text(ui, low, tr("Press play for Liked Songs"), 16., Weight::Regular, MUTED)
         }
-        self.progress(ui, sub(a, -4., 112., w + 8., 32.));
+        if song.as_ref().is_some_and(|t| t.narration.is_some()) {
+            self.v.seek = None;
+        } else {
+            self.progress(ui, sub(a, -4., 112., w + 8., 32.));
+        }
         self.transport(ui, vec2(a.center().x, a.top() + 176.), if w < 300. { 0.9 } else { 1.1 });
         let y = 220.;
         self.volume(ui, sub(a, -6., y + 1., (w - 128.).min(170.), 34.));

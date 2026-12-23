@@ -466,6 +466,10 @@ impl Desk {
     /// The player that floats over the page. `small` puts the seek line on a row of its own.
     pub fn player_bar(&mut self, ui: &mut Ui, a: Rect, small: bool) {
         let w = a.width();
+        let speaking = self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some());
+        if speaking {
+            self.v.seek = None;
+        }
         let art = sub(a, 14., if small { 10. } else { 14. }, 48., 48.);
         self.now_cover(ui, art);
         let (r, h) = hit(ui, "expand", art, tr("Expand player"));
@@ -481,7 +485,9 @@ impl Desk {
             self.track_line(ui, sub(a, 74., 14., right - 196., 42.), 14.5);
             self.steps(ui, vec2(a.left() + right - 62., a.top() + 34.));
             self.more_button(ui, sub(a, right, 17., 34., 34.), false);
-            self.progress(ui, sub(a, 10., 64., w - 20., 32.));
+            if !speaking {
+                self.progress(ui, sub(a, 10., 64., w - 20., 32.));
+            }
             return;
         }
         let roomy = w >= 860.;
@@ -496,7 +502,9 @@ impl Desk {
             self.heart(ui, "like", sub(a, 74. + long.min(room) + 4., 21., 34., 34.), &t, 1.)
         }
         self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.82);
-        self.progress(ui, sub(a, mid - mid_w * 0.5, 43., mid_w, 32.));
+        if !speaking {
+            self.progress(ui, sub(a, mid - mid_w * 0.5, 43., mid_w, 32.));
+        }
         let x = w - 122.;
         if roomy {
             self.volume(ui, sub(a, x - 138., 21., 126., 34.))
