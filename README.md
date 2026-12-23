@@ -165,6 +165,17 @@ environment.systemPackages = [ inputs.rustify.packages.${pkgs.system}.default ];
 
 The `.deb`, `.rpm`, Arch, AppImage, and `.tar.gz` downloads remain the standard Linux packages for other distributions.
 
+### Linux package repositories
+
+Rustify also includes packaging and release automation for Linux repositories and desktop stores:
+
+- **Arch Linux (AUR):** `rustify` source package from `packaging/aur/PKGBUILD` (AUR push runs on release when `AUR_SSH_PRIVATE_KEY` is configured)
+- **Flatpak / Flathub:** `io.github.davidonchik.Rustify`, with a `.flatpak` bundle attached to each GitHub Release and a Flathub-ready manifest in `packaging/flatpak/`
+- **Snap Store:** `rustify` from `snap/snapcraft.yaml`, with a `.snap` bundle attached to each release and stable upload when `SNAPCRAFT_STORE_CREDENTIALS` is configured
+- **Nix / NixOS:** `nix run github:Davidonchik/rustify`
+
+The packages share the desktop entry, icon, and AppStream metainfo for `io.github.davidonchik.Rustify`. See [LINUX.md](LINUX.md#package-repositories-and-stores) for package names, installation commands, required secrets, and the one-time Flathub/Snap/AUR setup steps.
+
 ## Features
 
 - OAuth device-flow login;
@@ -178,7 +189,7 @@ The `.deb`, `.rpm`, Arch, AppImage, and `.tar.gz` downloads remain the standard 
 - [Spotify Connect (beta)](#spotify-connect-beta) for two-way playback control and device switching;
 - GitHub Releases auto-updates in an iOS-style sheet: **Update Now / Not Now**, download progress/pause, and SHA-256 verification;
 - one running copy: launching Rustify again brings the open window forward, and reinstalling closes it automatically;
-- Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`, and NixOS/Nix flake; macOS: universal `.dmg` and `.zip`.
+- Windows: per-user installer and portable `.exe`; Linux: `.deb`, `.rpm`, `.pkg.tar.zst`, AppImage, `.tar.gz`, Flatpak, Snap, AUR, and NixOS/Nix flake; macOS: universal `.dmg` and `.zip`.
 
 ## Discord Rich Presence
 
