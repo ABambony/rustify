@@ -252,7 +252,9 @@ impl Desk {
         if !speaking {
             self.progress(ui, sub(a, (w - mid) * 0.5, 45., mid, 32.));
         }
-        let loud = side >= 330.;
+        // The volume slider takes 134 more pixels from the right-hand tools, so
+        // only draw it when the timeline still clears them by a small gap.
+        let loud = w - 348. - (w + mid) * 0.5 >= 8.;
         let mut x = w - 44.;
         self.more_button(ui, sub(a, x, 23., 34., 34.), loud);
         x -= 34.;
