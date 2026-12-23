@@ -11,12 +11,15 @@ pub enum Start {
     Existing,
 }
 
-pub fn acquire(handoff: bool) -> Start {
+pub fn acquire(handoff: bool, background: bool) -> Start {
     let deadline = Instant::now() + Duration::from_secs(if handoff { 15 } else { 4 });
     let mut last_focus = None;
     loop {
         if let Some(guard) = imp::try_acquire() {
             return Start::First(guard);
+        }
+        if background {
+            return Start::Existing;
         }
         if !handoff
             && last_focus.is_none_or(|at: Instant| at.elapsed() >= Duration::from_millis(250))
@@ -273,7 +276,7 @@ mod imp {
             }
         }
         if failed {
-            Err("Couldn’t close the open Rustify window.".into())
+            Err(crate::i18n::tr("Couldn’t close the open Rustify window.").into())
         } else {
             Ok(selected.len())
         }
@@ -324,6 +327,10 @@ mod imp {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            #[cfg(target_os = "linux")]
+            if crate::tray::raise_running() {
+                return true;
+            }
             for (bin, args) in [
                 ("wmctrl", vec!["-a", "Rustify"]),
                 (

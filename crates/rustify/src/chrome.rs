@@ -5,6 +5,7 @@ use rust_glass::winit::window::ResizeDirection;
 const STRIP: f32 = 36.;
 /// Width kept free for the window controls at the right end of the strip.
 const CONTROLS: f32 = 105.;
+pub const OWN_FRAME: bool = !cfg!(target_os = "macos");
 
 #[cfg(windows)]
 use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -28,6 +29,25 @@ extern "system" {
         size: u32,
     ) -> i32;
 }
+
+#[cfg(windows)]
+pub fn show_minimized(w: &Window) {
+    if let Ok(handle) = w.window_handle() {
+        if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+            unsafe {
+                let _ = ShowWindow(HWND(raw.hwnd.get() as _), SW_SHOWMINNOACTIVE);
+            }
+            return;
+        }
+    }
+    w.set_visible(true);
+    w.set_minimized(true);
+}
+
+/// Zoom of the interface in percent. The title strip grows with it, and the hit test below
+/// learns it from here.
+#[cfg(windows)]
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
 // Native non-client hit tests run before press/move events can be batched
 // by the frame limiter. No Rust pointers are retained by the window.
@@ -94,7 +114,8 @@ unsafe extern "system" fn test_frame(
                     return LRESULT(code as isize);
                 }
             }
-            if y < STRIP && x < w - CONTROLS {
+            let zoom = ZOOM.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.;
+            if y < STRIP * zoom && x < w - CONTROLS * zoom {
                 return LRESULT(HTCAPTION as isize);
             }
         }
@@ -320,8 +341,12 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
 
 /// Draws the window controls and carries out what they ask for.
 pub fn controls(ctx: &mut Context, w: &Window) {
-    // macOS keeps its native frame.
-    if cfg!(target_os = "macos") || w.fullscreen().is_some() {
+    #[cfg(windows)]
+    {
+        let zoom = ctx.pixels_per_point / w.scale_factor() as f32;
+        ZOOM.store((zoom * 100.).round() as u32, std::sync::atomic::Ordering::Relaxed);
+    }
+    if !OWN_FRAME || w.fullscreen().is_some() {
         return;
     }
     let Some(action) = strip(ctx, w.is_maximized(), cfg!(windows)) else {
@@ -346,7 +371,8 @@ pub fn controls(ctx: &mut Context, w: &Window) {
         Action::Resize(d) if ctx.hand_off_press() => w.drag_resize_window(d),
         Action::Move | Action::Resize(_) => Ok(()),
         Action::Menu(p) => {
-            w.show_window_menu(rust_glass::winit::dpi::LogicalPosition::new(p.x, p.y));
+            let p = p * ctx.pixels_per_point;
+            w.show_window_menu(rust_glass::winit::dpi::PhysicalPosition::new(p.x, p.y));
             Ok(())
         }
     };

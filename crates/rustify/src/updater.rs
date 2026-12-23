@@ -639,6 +639,8 @@ pub struct Updater {
     offer: Option<UpdateRelease>,
     transfer: Option<Transfer>,
     ready: Option<StagedUpdate>,
+    /// The new version has started and takes over once this one is gone.
+    pub installed: bool,
     failed: Option<String>,
     status: String,
     opened: f64,
@@ -654,6 +656,7 @@ impl Default for Updater {
             offer: None,
             transfer: None,
             ready: None,
+            installed: false,
             failed: None,
             status: String::new(),
             opened: 0.,
@@ -762,6 +765,7 @@ impl Updater {
         }
         self.ready = None;
         self.failed = None;
+        self.status.clear();
         self.closing_at = Some(now);
     }
 
@@ -874,6 +878,7 @@ impl Updater {
             self.closing_at = None;
             self.failed = None;
             self.ready = None;
+            self.status.clear();
             return false;
         }
         if t < 1. {
@@ -1022,6 +1027,7 @@ impl Updater {
                 let mut staged = self.ready.take().unwrap();
                 match staged.install() {
                     Ok(()) => {
+                        self.installed = true;
                         self.restarting = true;
                         ctx.host_commands
                             .push(rust_glass::context::HostCommand::Close);
@@ -1284,7 +1290,7 @@ impl News {
         }
         let screen = ctx.screen;
         let layer = ctx.layer(Id::new("news-scrim"), Order::Modal);
-        let top = if cfg!(windows) { 36. } else { 0. };
+        let top = if chrome::OWN_FRAME { 36. } else { 0. };
         let body = sub(screen, 0., top, screen.width(), screen.height() - top);
         ctx.interact(Id::new("news-block"), body, screen, layer, Sense::Click);
         let blur = !ctx.theme.reduce_motion && ctx.quality != Quality::Low;

@@ -180,6 +180,10 @@ impl SpClient {
         Self { api }
     }
 
+    pub fn api(&self) -> &ApiClient {
+        &self.api
+    }
+
     fn license_cooldown_remaining(&self) -> Option<Duration> {
         let guard = shared_license_cooldown().lock().ok()?;
         let until = (*guard)?;
@@ -508,25 +512,17 @@ impl SpClient {
         }
     }
 
-    /// Fetch extended-metadata audio file entries (Ogg/FLAC/AAC formats).
-    pub async fn audio_files_for_track(
-        &self,
-        track_uri: &str,
-    ) -> Result<Vec<AudioFileEntry>, SpotifyError> {
-        // Track = extension kind 5 (verified against live backend).
+    async fn extended_metadata(&self, uri: &str, kind: u64) -> Result<Vec<u8>, SpotifyError> {
         let mut ent = Vec::new();
-        field_string(&mut ent, 1, track_uri);
-        let mut kind = Vec::new();
-        field_varint(&mut kind, 1, 5);
-        field_bytes(&mut ent, 2, &kind);
+        field_string(&mut ent, 1, uri);
+        let mut query = Vec::new();
+        field_varint(&mut query, 1, kind);
+        field_bytes(&mut ent, 2, &query);
         let mut body = Vec::new();
         field_bytes(&mut body, 2, &ent);
-
-        let url = format!("{SPCLIENT_BASE}{PATH_EXTENDED_METADATA_V0}");
-        let raw = self
-            .api
+        self.api
             .post_bytes_with_headers(
-                url.as_str(),
+                &format!("{SPCLIENT_BASE}{PATH_EXTENDED_METADATA_V0}"),
                 body,
                 &[
                     ("Content-Type", "application/protobuf"),
@@ -534,26 +530,22 @@ impl SpClient {
                     ("App-Platform", "Win32"),
                 ],
             )
-            .await?;
+            .await
+    }
 
-        fn path_error(msg: &'static str) -> SpotifyError {
-            SpotifyError::Status {
-                status: 200,
-                body: msg.into(),
-            }
-        }
+    async fn alternative_tracks(&self, track_uri: &str) -> Result<Vec<String>, SpotifyError> {
+        let raw = self.extended_metadata(track_uri, 10).await?;
+        parse_alternatives(extension_value(&raw)?)
+    }
 
-        let outer = parse_fields(&raw)?;
-        let ext_meta = first_bytes(&outer, 2).ok_or_else(|| path_error("xmeta: no outer field2"))?;
-        let meta_fields = parse_fields(ext_meta)?;
-        let ext_entry =
-            first_bytes(&meta_fields, 3).ok_or_else(|| path_error("xmeta: no extension field3"))?;
-        let ext_entry_fields = parse_fields(ext_entry)?;
-        let ext = first_bytes(&ext_entry_fields, 3)
-            .ok_or_else(|| path_error("xmeta: no extension payload"))?;
-        let ext_fields = parse_fields(ext)?;
-        let typed = first_bytes(&ext_fields, 2).ok_or_else(|| path_error("xmeta: no value field2"))?;
-        let value_fields = parse_fields(typed)?;
+    /// Fetch extended-metadata audio file entries (Ogg/FLAC/AAC formats).
+    pub async fn audio_files_for_track(
+        &self,
+        track_uri: &str,
+    ) -> Result<Vec<AudioFileEntry>, SpotifyError> {
+        // Audio files = extension kind 5 (verified against live backend).
+        let raw = self.extended_metadata(track_uri, 5).await?;
+        let value_fields = parse_fields(extension_value(&raw)?)?;
 
         let mut out = Vec::new();
         for field in value_fields {
@@ -580,7 +572,7 @@ impl SpClient {
             });
         }
         if out.is_empty() {
-            return Err(path_error("xmeta: no audio files found"));
+            return Err(metadata_error("xmeta: no audio files found"));
         }
         Ok(out)
     }
@@ -628,7 +620,27 @@ impl SpClient {
 
     /// Full audio pipeline for one track: extended metadata -> client token ->
     /// PlayPlay license (Ogg 320 -> 160 -> 96 fallback) -> CDN -> decrypt.
+    /// Withdrawn or replaced releases that refuse every format fall back to
+    /// Spotify's alternative track versions from extended metadata.
     pub async fn fetch_decrypted_ogg(
+        &self,
+        track_uri: &str,
+    ) -> Result<(u32, Vec<u8>), SpotifyError> {
+        let refused = match self.fetch_release(track_uri).await {
+            Err(e) if is_forbidden(&e) => e,
+            result => return result,
+        };
+        for uri in self.alternative_tracks(track_uri).await.unwrap_or_default() {
+            match self.fetch_release(&uri).await {
+                Ok(audio) => return Ok(audio),
+                Err(e @ SpotifyError::Status { status: 429, .. }) => return Err(e),
+                Err(_) => {}
+            }
+        }
+        Err(refused)
+    }
+
+    async fn fetch_release(
         &self,
         track_uri: &str,
     ) -> Result<(u32, Vec<u8>), SpotifyError> {
@@ -670,93 +682,96 @@ impl SpClient {
                 candidates.insert(0, c);
             }
         }
-        let mut attempt = 0usize;
-        let mut selected: Option<(&AudioFileEntry, Vec<u8>, Option<Vec<u8>>)> = None;
-        if preferred == Some(candidates[0].format) {
-            let candidate = candidates[0];
-            let token = self.client_token_cached().await?;
-            let (license_res, download_res) = tokio::join!(
-                self.playplay_license(&candidate.file_id, &token),
-                self.download_audio_interactive(candidate.format, &candidate.file_id)
-            );
-            match license_res {
-                Ok(license) => match download_res {
-                    Ok(enc) => selected = Some((candidate, license, Some(enc))),
-                    Err(e) => return Err(e),
-                },
-                Err(e) => {
-                    let status = match &e { SpotifyError::Status { status, .. } => *status, _ => 0 };
-                    match status {
-                        429 => return Err(self.license_rate_limited()),
-                        401 => {
-                            self.invalidate_client_token();
-                            attempt = 1;
-                        }
-                        403 => {
-                            self.clear_format_hint();
-                            // Do not re-request this known-denied format in the loop.
-                            candidates.remove(0);
-                            if candidates.is_empty() {
-                                return Err(e);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        if selected.is_none() {
-            selected = Some(loop {
+        let mut retried_client_token = false;
+        let mut retried_auth = false;
+        let (chosen, license, predownloaded) = loop {
+            let mut order: Vec<&AudioFileEntry> = candidates.clone();
+            let mut picked = None;
+            let mut last_err = None;
+            let mut all_forbidden = true;
+            let mut retry_token = false;
+            while !order.is_empty() {
+                let candidate = order[0];
+                let fast = preferred == Some(candidate.format);
                 let client_token = self.client_token_cached().await?;
-                let mut picked = None;
-                let mut last_err = None;
-                for candidate in candidates.iter().copied() {
-                    match self
-                        .playplay_license(&candidate.file_id, &client_token)
-                        .await
-                    {
-                        Ok(license) => {
-                            picked = Some((candidate, license));
-                            break;
-                        }
-                        Err(e) => {
-                            let status = match &e { SpotifyError::Status { status, .. } => *status, _ => 0 };
-                            if status == 429 {
-                                return Err(self.license_rate_limited());
+                let (license_res, predownload) = if fast {
+                    let (license_res, download_res) = tokio::join!(
+                        self.playplay_license(&candidate.file_id, &client_token),
+                        self.download_audio_interactive(candidate.format, &candidate.file_id)
+                    );
+                    (license_res, Some(download_res))
+                } else {
+                    (
+                        self.playplay_license(&candidate.file_id, &client_token)
+                            .await,
+                        None,
+                    )
+                };
+                match license_res {
+                    Ok(license) => {
+                        let predownloaded = match predownload {
+                            Some(Ok(bytes)) => Some(bytes),
+                            Some(Err(e)) => {
+                                self.clear_format_hint();
+                                all_forbidden = false;
+                                last_err = Some(e);
+                                order.remove(0);
+                                continue;
                             }
+                            None => None,
+                        };
+                        picked = Some((candidate, license, predownloaded));
+                        break;
+                    }
+                    Err(e) => {
+                        let status = match &e {
+                            SpotifyError::Status { status, .. } => *status,
+                            _ => 0,
+                        };
+                        if status == 429 {
+                            return Err(self.license_rate_limited());
+                        }
+                        if status == 403 {
+                            self.clear_format_hint();
                             last_err = Some(e);
-                            // 403 = format not licensed for this account; try the
-                            // next lower format. Other errors (e.g. 401) stop the
-                            // scan so a bad Client-Token does not burn one request
-                            // per format.
-                            if status != 403 {
+                            order.remove(0);
+                            continue;
+                        }
+                        if status == 401 {
+                            self.invalidate_client_token();
+                            if !retried_client_token {
+                                retried_client_token = true;
+                                retry_token = true;
+                                last_err = Some(e);
                                 break;
                             }
                         }
+                        all_forbidden = false;
+                        last_err = Some(e);
+                        order.remove(0);
+                        break;
                     }
                 }
-                if let Some((candidate, license)) = picked {
-                    break (candidate, license, None);
-                }
-                let err = last_err.unwrap_or_else(|| SpotifyError::Status {
-                    status: 200,
-                    body: "no playable Ogg format".into(),
-                });
-                // An invalid/expired Client-Token yields 401 for every format;
-                // get a fresh one and retry the whole candidate list once.
-                let unauthorized = matches!(&err, SpotifyError::Status { status: 401, .. });
-                if unauthorized && attempt == 0 {
-                    attempt += 1;
-                    self.invalidate_client_token();
-                    continue;
-                }
-                return Err(err);
+            }
+            if let Some(selected) = picked {
+                break selected;
+            }
+            if retry_token {
+                continue;
+            }
+            // A token invalidated by another Spotify process can come back as
+            // 403 on every format. Refresh once and retry all formats before
+            // reporting the track as restricted.
+            if all_forbidden && !retried_auth && self.api.force_refresh().await {
+                retried_auth = true;
+                continue;
+            }
+            let err = last_err.unwrap_or_else(|| SpotifyError::Status {
+                status: 200,
+                body: "no playable Ogg format".into(),
             });
-        }
-        let (chosen, license, predownloaded) = selected.expect("audio candidate selected");
-        if let Ok(mut guard) = shared_format_hint().lock() {
-            *guard = Some((chosen.format, Instant::now()));
-        }
+            return Err(err);
+        };
         let mut enc = match predownloaded {
             Some(bytes) => bytes,
             None => {
@@ -779,6 +794,9 @@ impl SpClient {
             engine
                 .decrypt(0, &mut enc)
                 .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+        }
+        if let Ok(mut guard) = shared_format_hint().lock() {
+            *guard = Some((chosen.format, Instant::now()));
         }
         // Some Spotify Ogg objects carry trailing container padding; decode
         // handles trimming, but keep decryption output byte-exact here.
@@ -806,6 +824,107 @@ impl SpClient {
         }
         Ok((format, data))
     }
+
+    /// Official track relinking. Returns the playable audio track URI when
+    /// Spotify maps a track to another edition (e.g. explicit -> clean), or
+    /// provides a separate video version alongside the audio track.
+    pub async fn resolved_track_uri(&self, uri: &str) -> Option<String> {
+        if !uri.starts_with("spotify:track:") {
+            return None;
+        }
+        let url = format!(
+            "{SPCLIENT_BASE}{PATH_TRACK_PLAYBACK_MEDIA}{}?manifestFileFormat=file_ids_mp3",
+            encode_segment(uri)
+        );
+        let v = self.api.get_json(&url).await.ok()?;
+        playback_audio_uri(&v, uri)
+    }
+}
+
+fn is_forbidden(e: &SpotifyError) -> bool {
+    matches!(e, SpotifyError::Status { status: 403, .. })
+}
+
+fn metadata_error(msg: &'static str) -> SpotifyError {
+    SpotifyError::Status {
+        status: 200,
+        body: msg.into(),
+    }
+}
+
+fn extension_value(raw: &[u8]) -> Result<&[u8], SpotifyError> {
+    let mut value = raw;
+    for (field, missing) in [
+        (2, "xmeta: no outer field2"),
+        (3, "xmeta: no extension field3"),
+        (3, "xmeta: no extension payload"),
+        (2, "xmeta: no value field2"),
+    ] {
+        value = first_bytes(&parse_fields(value)?, field).ok_or_else(|| metadata_error(missing))?;
+    }
+    Ok(value)
+}
+
+fn parse_alternatives(track: &[u8]) -> Result<Vec<String>, SpotifyError> {
+    let mut out = Vec::new();
+    for field in parse_fields(track)? {
+        if field.num != 13 || field.wire != 2 {
+            continue;
+        }
+        if let Some(uri) = first_bytes(&parse_fields(field.bytes)?, 1).and_then(track_uri_from_gid) {
+            out.push(uri);
+        }
+    }
+    Ok(out)
+}
+
+fn track_uri_from_gid(gid: &[u8]) -> Option<String> {
+    const DIGITS: &[u8; 62] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let mut n = u128::from_be_bytes(gid.try_into().ok()?);
+    let mut id = [0u8; 22];
+    for c in id.iter_mut().rev() {
+        *c = DIGITS[(n % 62) as usize];
+        n /= 62;
+    }
+    Some(format!("spotify:track:{}", std::str::from_utf8(&id).ok()?))
+}
+
+/// Picks the audio track from a track-playback media response. Video versions
+/// (music videos) sit next to the audio track with `track_type: "VIDEO"` and
+/// must never be selected for playback; their audio can have extra intro/outro.
+fn playback_audio_uri(v: &Value, uri: &str) -> Option<String> {
+    let media = v.get("media")?.as_object()?;
+    // A linked music video can have a longer intro/outro even when its
+    // own item omits track_type. Check both the map key and resolved URI.
+    let videos: std::collections::HashSet<_> = media.values()
+        .filter_map(|entry| entry.get("video_version_uri")?.as_str())
+        .collect();
+    let mut audio = None;
+    let mut fallback = None;
+    for (key, entry) in media {
+        let item = entry.get("item").unwrap_or(entry);
+        let kind = item.get("track_type").and_then(Value::as_str).unwrap_or("");
+        if kind == "VIDEO" {
+            continue;
+        }
+        let resolved = item
+            .pointer("/metadata/uri")
+            .and_then(Value::as_str)
+            .filter(|u| !u.is_empty())
+            .unwrap_or(key.as_str());
+        if videos.contains(key.as_str()) || videos.contains(resolved) {
+            continue;
+        }
+        if kind == "AUDIO" {
+            if resolved == uri {
+                return None;
+            }
+            audio.get_or_insert(resolved);
+        } else if fallback.is_none() || resolved == uri {
+            fallback = Some(resolved);
+        }
+    }
+    audio.or(fallback).filter(|r| *r != uri).map(str::to_string)
 }
 
 /// Parses the JSON returned by `/context-resolve/v1/autoplay`.
@@ -897,6 +1016,95 @@ mod tests {
     }
 
     #[test]
+    fn playback_media_prefers_audio_over_video_version() {
+        let v = serde_json::json!({
+            "media": {
+                "spotify:track:video": {
+                    "item": {
+                        "track_type": "VIDEO",
+                        "metadata": {"uri": "spotify:track:video"}
+                    },
+                    "video_version_uri": null
+                },
+                "spotify:track:audio": {
+                    "item": {
+                        "track_type": "AUDIO",
+                        "metadata": {"uri": "spotify:track:audio"}
+                    },
+                    "video_version_uri": "spotify:track:video"
+                }
+            }
+        });
+        assert_eq!(playback_audio_uri(&v, "spotify:track:audio"), None);
+        assert_eq!(
+            playback_audio_uri(&v, "spotify:track:relinked"),
+            Some("spotify:track:audio".into())
+        );
+        let video_only = serde_json::json!({
+            "media": {
+                "spotify:track:video": {
+                    "item": {
+                        "track_type": "VIDEO",
+                        "metadata": {"uri": "spotify:track:video"}
+                    }
+                }
+            }
+        });
+        assert_eq!(playback_audio_uri(&video_only, "spotify:track:video"), None);
+    }
+
+    #[test]
+    fn playback_media_skips_untyped_video_by_key_or_metadata() {
+        let v = serde_json::json!({
+            "media": {
+                "spotify:track:a": {"item": {"metadata": {"uri": "spotify:track:clip"}}},
+                "spotify:track:b": {"item": {"metadata": {"uri": "spotify:track:a"}}},
+                "spotify:track:song": {"video_version_uri": "spotify:track:a"}
+            }
+        });
+        assert_eq!(
+            playback_audio_uri(&v, "spotify:track:original").as_deref(),
+            Some("spotify:track:song")
+        );
+    }
+
+    #[test]
+    fn playback_media_keeps_requested_audio_among_multiple_versions() {
+        let v = serde_json::json!({
+            "media": {
+                "spotify:track:alternate": {"track_type": "AUDIO"},
+                "spotify:track:song": {"track_type": "AUDIO"}
+            }
+        });
+        assert_eq!(playback_audio_uri(&v, "spotify:track:song"), None);
+        assert_eq!(playback_audio_uri(&v, "spotify:track:alternate"), None);
+    }
+
+    #[test]
+    fn reads_alternative_releases_from_track_metadata() {
+        let gid = |id: &str| {
+            let digits = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            id.chars()
+                .fold(0u128, |n, c| n * 62 + digits.find(c).unwrap() as u128)
+                .to_be_bytes()
+        };
+        let mut alternative = Vec::new();
+        field_bytes(&mut alternative, 1, &gid("4UgQtwlW2Kd6fyv3y6DQ3e"));
+        let mut invalid = Vec::new();
+        field_bytes(&mut invalid, 1, &[1, 2, 3]);
+        let mut track = Vec::new();
+        field_bytes(&mut track, 1, &gid("2LtCEKs68u3RpNh4wybCF8"));
+        field_string(&mut track, 2, "Hotel");
+        field_bytes(&mut track, 13, &invalid);
+        field_bytes(&mut track, 13, &alternative);
+        assert_eq!(
+            parse_alternatives(&track).unwrap(),
+            vec!["spotify:track:4UgQtwlW2Kd6fyv3y6DQ3e"]
+        );
+        assert_eq!(track_uri_from_gid(&[0; 16]).unwrap(), format!("spotify:track:{}", "0".repeat(22)));
+    }
+
+    #[test]
     fn quality_format_ranks() {
         assert_eq!(AudioQuality::Auto.rank(22), Some(0));
         assert_eq!(AudioQuality::Auto.rank(0), Some(4));
@@ -910,5 +1118,26 @@ mod tests {
         assert_eq!(AudioQuality::Low.rank(1), None);
         assert_eq!(AudioQuality::from_index(2), AudioQuality::High);
         assert_eq!(AudioQuality::High.cache_tag(), "high");
+    }
+
+    #[tokio::test]
+    async fn pinned_download_is_read_without_network_or_auth() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustify-spclient-pin-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = AudioCache::new(&dir, 1024);
+        let uri = "spotify:track:pinned-offline";
+        let data = vec![6u8; 256];
+        cache.put_pinned(uri, 2, &data).unwrap();
+        let sp = SpClient::new(ApiClient::new(""));
+        let (format, out) = sp
+            .fetch_decrypted_ogg_cached(uri, Some(&cache))
+            .await
+            .expect("pinned audio");
+        assert_eq!(format, 2);
+        assert_eq!(&*out, &data);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

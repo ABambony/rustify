@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod client;
 pub mod discord;
 pub mod dj;
+pub mod downloads;
 pub mod error;
 pub mod local_files;
 pub mod login;
@@ -17,6 +18,7 @@ pub mod pathfinder;
 pub mod playplay;
 pub mod podcast;
 pub mod spclient;
+pub mod time_zone;
 pub mod user_data;
 mod proto;
 

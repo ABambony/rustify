@@ -11,6 +11,7 @@ use updater::{update_primary, update_secondary, CURRENT_VERSION};
 
 mod drives;
 mod install;
+pub(crate) use install::same_target;
 
 static INSTALLED: OnceLock<bool> = OnceLock::new();
 
@@ -50,7 +51,6 @@ pub fn startup() -> Option<Result<(), String>> {
         let _ = INSTALLED.set(install::sync_version(&exe));
         return None;
     }
-    crate::i18n::set(crate::i18n::Language::detect());
     let existing = install::registered();
     if remove && !install::installed(&exe) {
         return Some(Err(tr("Rustify is not installed here.").into()));
@@ -324,9 +324,9 @@ impl App for Setup {
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
         ctx.theme.body_size = 15.;
+        ctx.theme.scroll_bars = false;
         ctx.theme.control_height = 40.;
         ctx.theme.accent = Color::hex(0x518fff);
-        ctx.theme.focus_ring = true;
         ctx.quality = Quality::Reduced;
         self.glow = Some(glow(ctx));
         if !self.remove {

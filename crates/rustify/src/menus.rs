@@ -89,6 +89,7 @@ pub struct PickState {
     pub loading: bool,
     pub request: u64,
     pub focus: bool,
+    pub error: Option<&'static str>,
 }
 impl PickState {
     fn new(track: Track) -> Self {
@@ -100,6 +101,7 @@ impl PickState {
             loading: false,
             request: 0,
             focus: true,
+            error: None,
         }
     }
 }
@@ -187,6 +189,11 @@ enum Do {
         blocked: bool,
     },
     Credits(Box<Track>),
+    Cover(String),
+    CoverReset(String),
+    Download(String),
+    DownloadCancel(String),
+    DownloadRemove(String),
 }
 use Menu::*;
 
@@ -358,29 +365,31 @@ impl Desk {
                                         list.push(entry);
                                     }
                                 };
-                                if i > 0 {
-                                    add(Entry::new(
-                                        Icon::ChevronUp,
-                                        tr("Move up"),
-                                        mv(Position::BeforeUid(p.uids[i - 1].clone())),
-                                    ));
-                                    add(Entry::new(
-                                        Icon::ArrowUp,
-                                        tr("Move to top"),
-                                        mv(Position::Top),
-                                    ))
-                                }
-                                if i + 1 < p.uids.len() {
-                                    add(Entry::new(
-                                        Icon::ChevronDown,
-                                        tr("Move down"),
-                                        mv(Position::AfterUid(p.uids[i + 1].clone())),
-                                    ));
-                                    add(Entry::new(
-                                        Icon::Download,
-                                        tr("Move to bottom"),
-                                        mv(Position::Bottom),
-                                    ))
+                                if self.playlist_sort_for(u, false).key == PlaylistSort::Custom {
+                                    if i > 0 {
+                                        add(Entry::new(
+                                            Icon::ChevronUp,
+                                            tr("Move up"),
+                                            mv(Position::BeforeUid(p.uids[i - 1].clone())),
+                                        ));
+                                        add(Entry::new(
+                                            Icon::ArrowUp,
+                                            tr("Move to top"),
+                                            mv(Position::Top),
+                                        ))
+                                    }
+                                    if i + 1 < p.uids.len() {
+                                        add(Entry::new(
+                                            Icon::ChevronDown,
+                                            tr("Move down"),
+                                            mv(Position::AfterUid(p.uids[i + 1].clone())),
+                                        ));
+                                        add(Entry::new(
+                                            Icon::Download,
+                                            tr("Move to bottom"),
+                                            mv(Position::Bottom),
+                                        ))
+                                    }
                                 }
                                 add(Entry::new(
                                     Icon::Trash,
@@ -561,6 +570,46 @@ impl Desk {
                         .danger(),
                     );
                 }
+                if u.starts_with("spotify:playlist:")
+                    || u == LIKED
+                    || matches!(item.map(|i| i.kind), Some(LibraryKind::LikedSongs))
+                {
+                    list.push(Entry::new(
+                        Icon::Photo,
+                        tr("Set custom cover"),
+                        Do::Cover(u.clone()),
+                    ));
+                    if self.extra.playlist_covers.contains_key(&u) {
+                        list.push(Entry::new(
+                            Icon::Trash,
+                            tr("Remove custom cover"),
+                            Do::CoverReset(u.clone()),
+                        ));
+                    }
+                    if self
+                        .download
+                        .as_ref()
+                        .is_some_and(|d| canonical_uri(&d.uri) == canonical_uri(&u))
+                    {
+                        list.push(Entry::new(
+                            Icon::Close,
+                            tr("Cancel download"),
+                            Do::DownloadCancel(u.clone()),
+                        ));
+                    } else if self.is_downloaded(&u) {
+                        list.push(Entry::new(
+                            Icon::Trash,
+                            tr("Remove download"),
+                            Do::DownloadRemove(u.clone()),
+                        ));
+                    } else {
+                        list.push(Entry::new(
+                            Icon::Download,
+                            tr("Download for offline listening"),
+                            Do::Download(u.clone()),
+                        ));
+                    }
+                }
                 list.push(Entry::new(Icon::Link, tr("Copy link"), Do::Copy(u)));
             }
             Move(u) => {
@@ -632,7 +681,7 @@ impl Desk {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
             Delete(..) | Clear => 206.,
-            _ => (content + pad * 2. + 2.).clamp(62., ctx.screen.height() - 24.),
+            _ => (content + pad * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
         };
         (w, h, pad)
     }
@@ -684,7 +733,7 @@ impl Desk {
                 let list_h = (rows as f32 * ROW_H).min(ROW_H * 9.);
                 let back = if pick.folder.is_some() { 34. } else { 0. };
                 let h = MENU_PAD * 2. + 42. + back + ROW_H + 10. + list_h + 4.;
-                vec2(PICK_W, h.clamp(220., ctx.screen.height() - 24.))
+                vec2(PICK_W, h.clamp(220., (ctx.screen.height() - 24.).max(220.)))
             }
         }
     }
@@ -716,6 +765,7 @@ impl Desk {
             pick.folder = Some(folder);
             pick.items = None;
             pick.loading = true;
+            pick.error = None;
             pick.query.clear();
             pick.request = request;
             pick.focus = true;
@@ -735,9 +785,8 @@ impl Desk {
         if ctx.input.secondary_clicked && ctx.time > self.v.menu_time && self.v.menu_exit.is_none()
         {
             let pointer = ctx.input.pointer.unwrap_or(self.v.menu_pos);
-            let target = self
-                .v
-                .right_targets
+            let covered = self.v.floating.iter().any(|f| f.contains(pointer));
+            let target = self.v.right_targets[if covered { self.v.page_targets } else { 0 }..]
                 .iter()
                 .rev()
                 .find(|(rect, _)| rect.contains(pointer))
@@ -754,13 +803,15 @@ impl Desk {
                 Rect::from_min_size(self.v.submenu_pos, size).clamp_inside(ctx.screen.shrink(8.))
             });
             let inside = area.contains(pointer) || sub_rect.is_some_and(|r| r.contains(pointer));
-            if let Some(target_menu) = target {
+            if inside {
+                // Right-clicks inside the open dialog/menu belong to its fields.
+            } else if let Some(target_menu) = target {
                 if target_menu.same_target(&m) {
                     self.dismiss_menu(ctx, m.clone(), false);
                     if self.v.menu_exit.is_none() {
                         return;
                     }
-                } else if !inside {
+                } else {
                     self.v.menu = Some(target_menu.clone());
                     self.v.menu_exit = None;
                     self.v.menu_time = ctx.time;
@@ -771,11 +822,6 @@ impl Desk {
                     ctx.request_repaint();
                     m = target_menu;
                     entries = self.options(&m, ctx);
-                } else {
-                    self.dismiss_menu(ctx, m.clone(), false);
-                    if self.v.menu_exit.is_none() {
-                        return;
-                    }
                 }
             } else {
                 self.dismiss_menu(ctx, m.clone(), false);
@@ -864,6 +910,9 @@ impl Desk {
         let mut plain_hover = false;
         let offset = 1. - presence;
         let panel_rect = area.scale_from_center(1. - 0.08 * offset, 1. - 0.12 * offset);
+        if dialog {
+            ctx.clear_focus_list();
+        }
         Panel::new(("options", self.v.menu_time.to_bits()), panel_rect)
             .presence(1. - offset)
             .order(Order::Popup)
@@ -1140,6 +1189,7 @@ impl Desk {
                         pick.folder = None;
                         pick.items = None;
                         pick.loading = false;
+                        pick.error = None;
                         pick.query.clear();
                         pick.focus = true;
                     }
@@ -1160,7 +1210,7 @@ impl Desk {
                     ctx.set_focus(None);
                     if item.kind == LibraryKind::LikedSongs {
                         if !self.saved(&track.uri) {
-                            self.change(ctx, Change::Like(track, true));
+                            self.like(ctx, &track);
                         } else {
                             ctx.toast(Some(Icon::Info), tr("Already in Liked Songs"));
                         }
@@ -1186,6 +1236,7 @@ impl Desk {
             self.v.submenu = None;
             ctx.set_focus(None);
             match d {
+                Do::Change(Change::Like(t, _)) => self.like(ctx, &t),
                 Do::Change(c) => self.change(ctx, c),
                 Do::Open(r) => self.go(r),
                 Do::Copy(u) => copy(ctx, &u),
@@ -1257,7 +1308,9 @@ impl Desk {
                             .map(|t| t.uri.clone())
                             .unwrap_or_default()
                     };
-                    self.jobs.radio(label, context, seed);
+                    self.v.radio_seq = self.v.radio_seq.wrapping_add(1);
+                    let request = self.v.radio_seq;
+                    self.jobs.radio(label, context, seed, request);
                     ctx.toast(Some(Icon::Music), tr("Starting radio…"));
                 }
                 Do::BlockArtist { uri, name, blocked } => {
@@ -1299,6 +1352,11 @@ impl Desk {
                     self.save();
                 }
                 Do::Credits(track) => self.open_credits(ctx, *track),
+                Do::Cover(u) => self.choose_playlist_cover(ctx, &u),
+                Do::CoverReset(u) => self.set_playlist_cover(ctx, &u, None),
+                Do::Download(u) => self.start_download(ctx, &u),
+                Do::DownloadCancel(u) => self.cancel_download(ctx, &u),
+                Do::DownloadRemove(u) => self.remove_download(ctx, &u),
             }
         } else if close {
             self.v.submenu = None;
@@ -1397,6 +1455,34 @@ impl Desk {
                     Color::white(0.10),
                 );
                 let list_h = ui.available_height().max(60.);
+                if let Some(err) = pick.error {
+                    let mut retry = false;
+                    ScrollArea::new()
+                        .id("pick-list")
+                        .height(list_h)
+                        .show(ui, |ui| {
+                            let a = row(ui, 68.);
+                            center(ui, a, tr(err), 13.5, Weight::Regular, MUTED);
+                            let b = row(ui, 34.);
+                            let w = 132.;
+                            if pill(
+                                ui,
+                                "pick-retry",
+                                rect(b.center().x - w * 0.5, b.top(), w, 34.),
+                                tr("Try again"),
+                                Some(Icon::Repeat),
+                                false,
+                            ) {
+                                retry = true;
+                            }
+                        });
+                    if retry {
+                        if let Some(folder) = pick.folder.clone() {
+                            return Some(SubAction::Pick(PickAction::OpenFolder(folder)));
+                        }
+                    }
+                    return None;
+                }
                 if pick.loading {
                     ScrollArea::new()
                         .id("pick-list")
@@ -1444,7 +1530,12 @@ impl Desk {
                             if !ui.clip.intersects(&b) {
                                 continue;
                             }
-                            let (r, h) = hit(ui, ("pick-item", n, &item.uri), b, &item.name);
+                            let (r, h) = hit(
+                                ui,
+                                ("pick-item", n, &item.uri),
+                                b,
+                                item_title(&item.uri, &item.name),
+                            );
                             ui.painter().fill(b, 11., Color::white(0.085 * h));
                             let is_folder = item.kind == LibraryKind::Folder;
                             let is_liked = item.kind == LibraryKind::LikedSongs;
@@ -1462,7 +1553,7 @@ impl Desk {
                             text(
                                 ui,
                                 sub(b, 40., 0., b.width() - 72., ROW_H),
-                                &item.name,
+                                item_title(&item.uri, &item.name),
                                 14.5,
                                 Weight::Medium,
                                 c,
@@ -1607,8 +1698,6 @@ fn sign_out_dialog(
             let w = (a.width() - 12.) * 0.5;
             let cancel = rect(a.left(), a.bottom() - 54., w, 54.);
             let confirm = cancel.translate(vec2(w + 12., 0.));
-            let rings = ui.ctx.theme.focus_ring;
-            ui.ctx.theme.focus_ring = true;
             if ui.enabled && ui.ctx.time > opened && !ui.ctx.shows_focus(ui.make_id("sign-out")) {
                 ui.ctx.set_focus(Some(ui.make_id("update-secondary")));
             }
@@ -1629,7 +1718,6 @@ fn sign_out_dialog(
                 p.stroke(body, Corner::Capsule, 1., Color::white(0.22));
             }
             center(ui, body, tr("Sign out"), 17., Weight::Bold, Color::WHITE);
-            ui.ctx.theme.focus_ring = rings;
             if dismiss || cancelled {
                 Some(false)
             } else if r.clicked() {

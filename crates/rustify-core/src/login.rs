@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 mod dpapi;
+#[cfg(target_os = "macos")]
+mod keychain;
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 const DEVICE_AUTHORIZE_URL: &str = "https://accounts.spotify.com/oauth2/device/authorize";
@@ -70,7 +72,7 @@ pub fn session_path() -> PathBuf {
 }
 
 pub fn load_stored_session() -> Option<StoredSession> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     read_session(&session_path())
 }
@@ -79,12 +81,14 @@ fn read_session(path: &Path) -> Option<StoredSession> {
     let bytes = fs::read(path).ok()?;
     #[cfg(windows)]
     let (session, legacy) = dpapi::decode(bytes).ok()?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let (session, legacy) = keychain::decode(bytes).ok()?;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let session: StoredSession = serde_json::from_slice(&bytes).ok()?;
     if session.refresh_token.is_empty() {
         return None;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if legacy {
         write_session(path, &session).ok()?;
     }
@@ -104,7 +108,9 @@ fn write_session(path: &Path, session: &StoredSession) -> Result<(), SpotifyErro
     }
     #[cfg(windows)]
     let data = dpapi::encode(session)?;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let data = keychain::encode(session)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let data = serde_json::to_vec_pretty(session)?;
     let tmp = path.with_extension("json.tmp");
     #[cfg(unix)]
@@ -273,9 +279,25 @@ pub async fn start_device_login(scope: &str) -> Result<DeviceCode, SpotifyError>
 #[derive(Debug)]
 pub enum DevicePoll {
     Pending,
+    /// Spotify asked for fewer requests: add [`SLOW_DOWN`] to the interval.
+    SlowDown,
     Approved(StoredSession),
     Expired,
     Denied,
+}
+
+/// Extra wait after each `slow_down` reply (RFC 8628, section 3.5).
+pub const SLOW_DOWN: Duration = Duration::from_secs(5);
+
+/// Whether a failed poll is worth repeating while the code is still valid.
+pub fn poll_retryable(err: &SpotifyError) -> bool {
+    match err {
+        SpotifyError::Http(_) => true,
+        SpotifyError::Status { status, .. } => {
+            matches!(status, 408 | 429) || (500..600).contains(status)
+        }
+        _ => false,
+    }
 }
 
 /// Polls the token endpoint for a pending device code.
@@ -300,7 +322,7 @@ pub async fn poll_device_token(device_code: &str) -> Result<DevicePoll, SpotifyE
     if status != 200 {
         match v.get("error").and_then(|e| e.as_str()) {
             Some("authorization_pending") => Ok(DevicePoll::Pending),
-            Some("slow_down") => Ok(DevicePoll::Pending),
+            Some("slow_down") => Ok(DevicePoll::SlowDown),
             Some("expired_token") => Ok(DevicePoll::Expired),
             Some("access_denied") => Ok(DevicePoll::Denied),
             _ => Err(SpotifyError::Status {
@@ -348,7 +370,7 @@ pub async fn await_device_login(
     notify(&code, "pending");
     let interval = code.interval.max(1).min(60);
     let deadline = now_ms().saturating_add(code.expires_in.saturating_mul(1000));
-    let wait = interval;
+    let mut wait = Duration::from_secs(interval);
     loop {
         if now_ms() >= deadline {
             return Err(SpotifyError::Status {
@@ -356,9 +378,17 @@ pub async fn await_device_login(
                 body: "device login expired".into(),
             });
         }
-        tokio::time::sleep(Duration::from_secs(wait)).await;
-        match poll_device_token(&code.device_code).await? {
+        tokio::time::sleep(wait).await;
+        let poll = match poll_device_token(&code.device_code).await {
+            Err(e) if poll_retryable(&e) => DevicePoll::Pending,
+            other => other?,
+        };
+        match poll {
             DevicePoll::Pending => {
+                notify(&code, "pending");
+            }
+            DevicePoll::SlowDown => {
+                wait += SLOW_DOWN;
                 notify(&code, "pending");
             }
             DevicePoll::Approved(mut session) => {
@@ -388,6 +418,18 @@ pub async fn await_device_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_poll_does_not_end_pairing() {
+        let status = |status| SpotifyError::Status { status, body: String::new() };
+        for code in [408, 429, 500, 503] {
+            assert!(poll_retryable(&status(code)), "{code}");
+        }
+        for code in [400, 401, 403] {
+            assert!(!poll_retryable(&status(code)), "{code}");
+        }
+        assert!(!poll_retryable(&SpotifyError::MissingToken));
+    }
 
     #[test]
     fn form_encode_escapes_reserved_chars() {

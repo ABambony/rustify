@@ -2,6 +2,9 @@
 //! audio fetching/caching/decoding and output. UI layers only send commands and
 //! read immutable snapshots.
 
+mod ab_repeat;
+pub use ab_repeat::{AbRepeat, AbRepeatAction, MIN_AB_GAP_MS};
+
 use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
@@ -12,10 +15,62 @@ use rustify_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
 /// stopping with the last error.
 const MAX_AUTO_SKIPS: u8 = 8;
 
+/// What mixers show next to the volume of the stream.
+fn stream_title(track: &Track) -> String {
+    match track.artist_names.as_str() {
+        "" => track.title.clone(),
+        artists => format!("{artists} - {}", track.title),
+    }
+}
+
 fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
 }
-use std::collections::HashSet;
+
+/// Typical tracks are decoded from memory so disk contention cannot stall the
+/// playback worker; long files above the limit stay file-backed.
+const CACHE_MEMORY_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn cached_decoder(mut file: std::fs::File) -> Result<StreamDecoder, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+    if len <= CACHE_MEMORY_LIMIT {
+        let mut bytes = Vec::with_capacity(len as usize);
+        if file.read_to_end(&mut bytes).is_ok() {
+            return StreamDecoder::audio(Arc::new(bytes));
+        }
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return Err("audio cache seek failed".into());
+        }
+    }
+    StreamDecoder::cached(file)
+}
+
+fn relinked_uris() -> &'static Mutex<HashMap<String, String>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn resolve_track_uri(sp: &SpClient, uri: &str) -> String {
+    if !uri.starts_with("spotify:track:") {
+        return uri.to_string();
+    }
+    if let Ok(guard) = relinked_uris().lock() {
+        if let Some(resolved) = guard.get(uri) {
+            return resolved.clone();
+        }
+    }
+    let resolved = sp.resolved_track_uri(uri).await;
+    if let Some(resolved) = resolved {
+        if let Ok(mut guard) = relinked_uris().lock() {
+            guard.insert(uri.to_string(), resolved.clone());
+            guard.insert(resolved.clone(), resolved.clone());
+        }
+        return resolved;
+    }
+    uri.to_string()
+}
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -58,6 +113,11 @@ pub struct PlayerState {
     pub playing: bool,
     pub paused: bool,
     pub position_ms: u64,
+    /// Changes on every track start, even for two occurrences of the same URI.
+    pub playback_generation: u64,
+    pub ab_repeat: AbRepeat,
+    /// The current output supports the existing seek path.
+    pub ab_repeat_available: bool,
     pub duration_ms: u64,
     pub volume: f32,
     pub finished_serial: u64,
@@ -66,6 +126,8 @@ pub struct PlayerState {
     pub error_serial: u64,
     pub error: Option<String>,
     pub format_label: String,
+    /// What the last track was played through. Empty before the first one.
+    pub audio_backend: &'static str,
     pub dj_level: f32,
     pub upcoming: Arc<Vec<UpcomingItem>>,
 }
@@ -86,6 +148,9 @@ impl Default for PlayerState {
             playing: false,
             paused: false,
             position_ms: 0,
+            playback_generation: 0,
+            ab_repeat: AbRepeat::Off,
+            ab_repeat_available: false,
             duration_ms: 0,
             volume: 0.8,
             finished_serial: 0,
@@ -93,6 +158,7 @@ impl Default for PlayerState {
             error_serial: 0,
             error: None,
             format_label: String::new(),
+            audio_backend: "",
             dj_level: 0.,
             upcoming: Arc::new(Vec::new()),
         }
@@ -102,6 +168,10 @@ impl Default for PlayerState {
 impl PlayerState {
     pub fn is_playing(&self) -> bool {
         self.playing && !self.paused && self.now_playing.is_some()
+    }
+
+    fn ab_output_available(&self, duration_ms: u64) -> bool {
+        duration_ms >= MIN_AB_GAP_MS && self.now_playing.as_ref().is_some_and(|t| t.narration.is_none())
     }
 
     pub fn is_context_active(&self, uri: &str) -> bool {
@@ -132,6 +202,7 @@ pub enum PlayerCommand {
     Next,
     Previous,
     SeekMs(u64),
+    SetAbRepeat { generation: u64, action: AbRepeatAction },
     SetVolume(f32),
     SetEqualizer {
         enabled: bool,
@@ -149,6 +220,8 @@ pub enum PlayerCommand {
     AddToQueue(Track),
     /// Plays the item at this index of the published `upcoming` snapshot.
     PlayUpcoming(usize),
+    /// Moves a track within the user queue, context order or autoplay tail.
+    MoveUpcoming { from: usize, to: usize },
     AppendDj { revision: u64, tracks: Vec<Track> },
     SkipDjSpeech(bool),
     Stop,
@@ -288,6 +361,10 @@ impl Player {
 
     pub fn play_upcoming(&self, index: usize) {
         self.send(PlayerCommand::PlayUpcoming(index));
+    }
+
+    pub fn move_upcoming(&self, from: usize, to: usize) {
+        self.send(PlayerCommand::MoveUpcoming { from, to });
     }
 
     pub fn stop(&self) {
@@ -759,6 +836,91 @@ impl QueueModel {
         out
     }
 
+    /// Reorders an item inside the current upcoming snapshot. Tracks can move
+    /// within the user queue, the context order or the autoplay tail.
+    pub fn move_upcoming(&mut self, from: usize, to: usize) -> bool {
+        if from == to {
+            return false;
+        }
+        let items = self.upcoming(usize::MAX);
+        let (Some(a), Some(b)) = (items.get(from), items.get(to)) else {
+            return false;
+        };
+        match (a.source, b.source) {
+            (UpcomingSource::UserQueue(fi), UpcomingSource::UserQueue(ti)) => {
+                if fi >= self.up_next.len() || ti >= self.up_next.len() {
+                    return false;
+                }
+                let track = self.up_next.remove(fi);
+                self.up_next.insert(ti, track);
+                true
+            }
+            (UpcomingSource::Context(fi), UpcomingSource::Context(ti)) => {
+                if fi == ti {
+                    return false;
+                }
+                if self.shuffle {
+                    let Some(fp) = self.shuffle_order.iter().position(|x| *x == fi) else {
+                        return false;
+                    };
+                    let Some(tp) = self.shuffle_order.iter().position(|x| *x == ti) else {
+                        return false;
+                    };
+                    if fp <= self.shuffle_pos || tp <= self.shuffle_pos {
+                        return false;
+                    }
+                    let idx = self.shuffle_order.remove(fp);
+                    self.shuffle_order.insert(tp, idx);
+                    true
+                } else {
+                    if fi >= self.context_tracks.len()
+                        || ti >= self.context_tracks.len()
+                        || fi == self.context_index
+                        || ti == self.context_index
+                    {
+                        return false;
+                    }
+                    let current = self.context_index;
+                    let track = self.context_tracks.remove(fi);
+                    self.context_tracks.insert(ti, track);
+                    let mut c = current;
+                    if fi < c {
+                        c -= 1;
+                    }
+                    if ti <= c {
+                        c += 1;
+                    }
+                    self.context_index = c.min(self.context_tracks.len().saturating_sub(1));
+                    true
+                }
+            }
+            (UpcomingSource::Autoplay(fi), UpcomingSource::Autoplay(ti)) => {
+                if fi >= self.autoplay_tracks.len()
+                    || ti >= self.autoplay_tracks.len()
+                    || fi == ti
+                    || self.autoplay_current == Some(fi)
+                    || self.autoplay_current == Some(ti)
+                {
+                    return false;
+                }
+                let track = self.autoplay_tracks.remove(fi);
+                self.autoplay_tracks.insert(ti, track);
+                if let Some(cur) = self.autoplay_current {
+                    let mut c = cur;
+                    if fi < c {
+                        c -= 1;
+                    }
+                    if ti <= c {
+                        c += 1;
+                    }
+                    self.autoplay_current = Some(c);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Selects an item from the current upcoming snapshot by index.
     pub fn select_upcoming(&mut self, upcoming_index: usize) -> Option<Track> {
         let items = self.upcoming(usize::MAX);
@@ -823,6 +985,7 @@ struct Engine {
     pending_auto: bool,
     auto_skips: u8,
     dj_levels: Vec<f32>,
+    device_losses: Vec<Instant>,
 }
 
 impl Engine {
@@ -860,8 +1023,15 @@ impl Engine {
                     let Ok(permit) = permits.acquire_owned().await else {
                         return;
                     };
-                    if job.cache.open(&job.uri).is_none() {
-                        let _ = sp.fetch_decrypted_ogg_cached(&job.uri, Some(&job.cache)).await;
+                    let resolved = if job.cache.open(&job.uri).is_some() {
+                        None
+                    } else {
+                        Some(resolve_track_uri(&sp, &job.uri).await)
+                    };
+                    if let Some(resolved) = resolved {
+                        if job.cache.open(&resolved).is_none() {
+                            let _ = sp.fetch_decrypted_ogg_cached(&resolved, Some(&job.cache)).await;
+                        }
                     }
                     drop(permit);
                     if let Ok(mut guard) = job.prefetching.lock() {
@@ -893,6 +1063,7 @@ impl Engine {
             pending_auto: false,
             auto_skips: 0,
             dj_levels: Vec::new(),
+            device_losses: Vec::new(),
         }
     }
 
@@ -1185,12 +1356,19 @@ impl Engine {
     }
 
     fn fade_player(&mut self) {
+        if self.state.ab_repeat_available || self.state.ab_repeat != AbRepeat::Off {
+            self.state.ab_repeat_available = false;
+            self.state.ab_repeat.clear();
+            self.publish();
+        }
         if let Some(player) = self.player.take() {
             player.fade_out(Duration::from_millis(190));
         }
     }
 
     fn fail(&mut self, message: String) {
+        self.state.ab_repeat_available = false;
+        self.state.ab_repeat.clear();
         self.state.audio_loading = false;
         self.state.playing = false;
         self.state.paused = false;
@@ -1261,19 +1439,30 @@ impl Engine {
                 return;
             }
             let fetched = if let Some((format, file)) = self.cache.open(&track.uri) {
-                Ok((format, StreamDecoder::cached(file)))
+                // Pinned downloads and cached audio are playable without a
+                // network relink lookup or token refresh.
+                Ok((format, cached_decoder(file)))
             } else {
-                self.rt
-                    .block_on(self.sp.fetch_decrypted_ogg_cached(&track.uri, Some(&self.cache)))
-                    .map(|(format, data)| {
-                        // On a cache miss the download has just been written to disk.
-                        // Release its buffer before starting a long playback session.
-                        let decoder = match self.cache.open(&track.uri) {
-                            Some((f, file)) if f == format => StreamDecoder::cached(file),
-                            _ => StreamDecoder::audio(data),
-                        };
-                        (format, decoder)
-                    })
+                let play_uri = self.rt.block_on(resolve_track_uri(&self.sp, &track.uri));
+                if let Some((format, file)) = self.cache.open(&play_uri) {
+                    Ok((format, cached_decoder(file)))
+                } else {
+                    self.rt
+                        .block_on(self.sp.fetch_decrypted_ogg_cached(&play_uri, Some(&self.cache)))
+                        .map(|(format, data)| {
+                            // Typical songs are decoded straight from memory so a busy
+                            // disk cannot starve the playback worker mid-track.
+                            let decoder = if data.len() as u64 <= CACHE_MEMORY_LIMIT {
+                                StreamDecoder::audio(data)
+                            } else {
+                                match self.cache.open(&play_uri) {
+                                    Some((f, file)) if f == format => cached_decoder(file),
+                                    _ => StreamDecoder::audio(data),
+                                }
+                            };
+                            (format, decoder)
+                        })
+                }
             };
             if self.drain_during_load() {
                 if self.take_loaded_pending(&mut track, &mut auto) {
@@ -1331,7 +1520,7 @@ impl Engine {
     fn play_stream(&mut self, track: Track, format: u32, audio: StreamDecoder) {
         let sample_rate = audio.sample_rate();
         let output = AudioOutput::play_decoder(
-            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume,
+            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume, &stream_title(&track),
         );
         self.start_output(output, track.duration_ms, format, sample_rate);
     }
@@ -1351,7 +1540,11 @@ impl Engine {
         self.state.paused = false;
         self.state.position_ms = 0;
         self.state.duration_ms = duration_ms;
+        // Actual playable outputs share the existing seek API, regardless of source.
+        // Spoken DJ transitions are not tracks, and unknown/short durations cannot form A/B.
+        self.state.ab_repeat_available = self.state.ab_output_available(duration_ms);
         self.state.format_label = Self::audio_format_label(format, sample_rate);
+        self.state.audio_backend = player.backend();
         self.state.error = None;
         if let Some((at, base, uri)) = self.transfer_sync.take() {
             if self.state.now_playing.as_ref().is_some_and(|t| t.uri == uri)
@@ -1374,6 +1567,9 @@ impl Engine {
     }
 
     fn begin_track(&mut self, track: Track) -> Track {
+        self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
+        self.state.ab_repeat_available = false;
+        self.state.ab_repeat.clear();
         self.dj_levels.clear();
         self.state.dj_level = 0.;
         self.state.now_playing = Some(track.clone());
@@ -1644,11 +1840,19 @@ impl Engine {
                     return true;
                 }
             }
+            PlayerCommand::MoveUpcoming { from, to } => {
+                if self.queue.move_upcoming(from, to) {
+                    self.sync_queue_state();
+                    self.publish();
+                }
+            }
             PlayerCommand::Stop => {
                 self.pending = None;
                 self.pending_seek = None;
                 self.autoplay = None;
                 self.stop_requested = true;
+                self.state.ab_repeat_available = false;
+                self.state.ab_repeat.clear();
                 self.state.playing = false;
                 self.state.paused = false;
                 self.state.audio_loading = false;
@@ -1663,7 +1867,7 @@ impl Engine {
             PlayerCommand::TogglePause | PlayerCommand::SetPaused(_) => {
                 // Handled by the active/idle loops.
             }
-            PlayerCommand::SeekMs(_) => {}
+            PlayerCommand::SeekMs(_) | PlayerCommand::SetAbRepeat { .. } => {}
             PlayerCommand::Transfer { label, uri, tracks, index, position_ms, paused } => {
                 if tracks.is_empty() {
                     return false;
@@ -1702,6 +1906,9 @@ impl Engine {
                 self.state.position_ms = position_ms;
                 self.state.now_playing = self.queue.current_track();
                 self.state.duration_ms = self.state.now_playing.as_ref().map_or(0, |t| t.duration_ms);
+                self.state.ab_repeat_available = false;
+                self.state.ab_repeat.clear();
+                self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
                 self.pending_seek = (position_ms > 0).then_some(position_ms);
                 self.sync_queue_state();
                 self.publish();
@@ -1710,10 +1917,11 @@ impl Engine {
         false
     }
 
-    fn play_audio(&mut self, track: Track, format: u32, audio: DecodedAudio) {
-        // DJ narration is already mastered speech; keep it out of music EQ/effects.
+    fn play_audio(&mut self, track: Track, format: u32, mut audio: DecodedAudio) {
+        // Level DJ narration before master volume, outside music EQ/effects.
+        level_narration(&mut audio.samples);
         let output = AudioOutput::play_owned(audio.samples, audio.sample_rate, audio.channels,
-            self.output.as_deref(), Arc::new(EqShared::new()), self.state.volume);
+            self.output.as_deref(), Arc::new(EqShared::new()), self.state.volume, &stream_title(&track));
         self.start_output(output, track.duration_ms, format, audio.sample_rate);
     }
 
@@ -1758,10 +1966,32 @@ impl Engine {
                         }
                         self.publish();
                     }
+                    PlayerCommand::SetAbRepeat { generation, action } => {
+                        if generation == self.state.playback_generation && self.state.ab_repeat_available {
+                            if let Some(player) = self.player.as_ref() {
+                                let position = player.position_ms();
+                                if self.state.ab_repeat.apply(action, position, duration_ms) {
+                                    // Apply B immediately, even while paused. Don't toggle playback.
+                                    if let Some((start, _)) = self.state.ab_repeat.bounds() {
+                                        if player.seek_ms(start).is_ok() {
+                                            self.state.position_ms = start;
+                                        } else {
+                                            self.state.ab_repeat.clear();
+                                        }
+                                    }
+                                    self.publish();
+                                }
+                            }
+                        }
+                    }
                     PlayerCommand::SeekMs(ms) => {
-                        let target = ms.min(duration_ms);
+                        let target = self.state.ab_repeat.seek_target(ms.min(duration_ms));
                         if let Some(player) = self.player.as_ref() {
-                            let _ = player.seek_ms(target);
+                            if player.seek_ms(target).is_err() && self.state.ab_repeat != AbRepeat::Off {
+                                self.state.ab_repeat.clear();
+                                self.publish();
+                                continue;
+                            }
                         }
                         self.state.position_ms = target;
                         self.publish();
@@ -1774,6 +2004,8 @@ impl Engine {
                         self.state.audio_loading = false;
                         self.state.position_ms = 0;
                         self.state.format_label.clear();
+                        self.state.ab_repeat_available = false;
+                        self.state.ab_repeat.clear();
                         self.publish();
                         self.fade_player();
                         return;
@@ -1792,6 +2024,7 @@ impl Engine {
                         }
                     }
                     PlayerCommand::Previous => {
+                        self.state.ab_repeat.clear();
                         let pos = self
                             .player
                             .as_ref()
@@ -1838,7 +2071,30 @@ impl Engine {
                 return;
             };
             let pos = player.position_ms();
+            // Open the output again at the same place: now, or on the next press of play.
+            if player.is_lost() {
+                self.reopen_output(pos);
+                return;
+            }
+            let pos = player.position_ms();
             let finished = player.is_finished();
+            if self.state.ab_repeat != AbRepeat::Off && player.stream_error().is_some() {
+                self.state.ab_repeat.clear();
+                self.state.ab_repeat_available = false;
+                self.publish();
+            }
+            if let Some(target) = self.state.ab_repeat.loop_target(pos, duration_ms, self.state.is_playing(), finished) {
+                if player.stream_error().is_none() && player.seek_ms(target).is_ok() {
+                    player.resume();
+                    self.state.position_ms = target;
+                    self.publish();
+                    std::thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                // Failed loop seeks must not trap the player in a retry cycle.
+                self.state.ab_repeat.clear();
+                self.publish();
+            }
             if finished {
                 if let Some(error) = player.stream_error() {
                     self.fail(format!("Decode error: {error}"));
@@ -1863,6 +2119,8 @@ impl Engine {
                 };
                 let want_autoplay =
                     next.is_none() && self.can_autoplay() && self.autoplay_seed().is_some();
+                self.state.ab_repeat_available = false;
+                self.state.ab_repeat.clear();
                 self.state.playing = false;
                 self.state.paused = false;
                 self.state.position_ms = duration_ms;
@@ -1925,6 +2183,30 @@ impl Engine {
         }
     }
 
+    /// Continues on the device that is there now after the output was unplugged
+    /// or reconfigured, while refusing to loop on a device that keeps vanishing.
+    fn reopen_output(&mut self, position_ms: u64) {
+        const WINDOW: Duration = Duration::from_secs(15);
+        self.player = None;
+        self.pending_seek = Some(position_ms);
+        self.device_losses.retain(|at| at.elapsed() < WINDOW);
+        self.device_losses.push(Instant::now());
+        if !self.state.playing {
+            // Paused: the next resume opens the output again.
+            return;
+        }
+        if self.device_losses.len() > 4 {
+            self.fail("Audio output error: the output device keeps disconnecting".into());
+            return;
+        }
+        // Mostly it was a restart, which takes the server a moment.
+        if !cfg!(test) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        self.pending = self.state.now_playing.clone();
+        self.pending_auto = false;
+    }
+
     fn run(mut self) {
         loop {
             // Wait for work while idle.
@@ -1985,10 +2267,58 @@ impl Engine {
     }
 }
 
+fn level_narration(samples: &mut [f32]) {
+    // One gain per clip avoids pumping between words. Target -16 dBFS RMS,
+    // with at most +12 dB of boost for very quiet recordings.
+    const TARGET: f32 = 0.1585;
+    let energy = samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+    if energy == 0.0 {
+        return;
+    }
+    let rms = (energy / samples.len() as f64).sqrt() as f32;
+    if rms >= TARGET {
+        return;
+    }
+    let gain = (TARGET / rms).min(4.0);
+    for sample in samples {
+        let x = *sample * gain;
+        // Soft-limit only the peaks above 80% of full scale.
+        *sample = if x.abs() > 0.8 {
+            x.signum() * (0.8 + 0.2 * ((x.abs() - 0.8) / 0.2).tanh())
+        } else {
+            x
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rustify_core::catalog::Track;
+
+    #[test]
+    fn narration_levels_quiet_clips_and_limits_peaks() {
+        let mut speech = [0.08, -0.08];
+        level_narration(&mut speech);
+        assert!((speech[0] - 0.1585).abs() < 1e-5);
+        assert_eq!(speech[0], -speech[1]);
+
+        let mut quiet = [0.01; 1024];
+        quiet[0] = -0.75;
+        level_narration(&mut quiet);
+        assert_eq!(quiet[1], 0.04);
+        assert!((-1.0..-0.8).contains(&quiet[0]));
+    }
+
+    #[test]
+    fn narration_preserves_silence_and_loud_clips() {
+        level_narration(&mut []);
+        for mut clip in [[0.0; 2], [0.95, -0.3]] {
+            let original = clip;
+            level_narration(&mut clip);
+            assert_eq!(clip, original);
+        }
+    }
 
     fn track(id: &str) -> Track {
         Track {
