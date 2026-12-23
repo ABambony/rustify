@@ -1571,3 +1571,28 @@ async fn covers_and_debug_info_in_settings() {
     let [text] = &copied[..] else { panic!("copied {} times", copied.len()) };
     assert!(text.starts_with(&format!("**Rustify** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn mix_visual_check() {
+    let mut w = Walk::new(WIDE).await;
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+    w.go(list("m_road")).await;
+    w.click("Mix");
+    w.wait().await;
+    w.save("mixui-0-list");
+    let chip = w.top("Transition: Auto");
+    w.press(chip);
+    w.wait().await;
+    w.save("mixui-1-panel");
+    if let Some(p) = w.find("Expand to fullscreen") {
+        w.press(p);
+        w.wait().await;
+        w.save("mixui-2-full");
+        if let Some(p) = w.find("Try out") {
+            w.press(p);
+            w.wait().await;
+            w.save("mixui-3-tryout");
+        }
+    }
+}

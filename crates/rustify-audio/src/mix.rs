@@ -76,29 +76,40 @@ pub enum EqBlend {
     BassSwap,
     /// The highs of the incoming song come first, then its mids, then its lows.
     Rise,
+    /// The three bands cross over separately, like Spotify's Blend preset.
+    EqSwap,
 }
 
 impl EqBlend {
-    pub const ALL: [Self; 3] = [Self::None, Self::BassSwap, Self::Rise];
+    pub const ALL: [Self; 4] = [Self::None, Self::BassSwap, Self::Rise, Self::EqSwap];
 }
 
-/// A sweep on the outgoing song that closes towards the end.
+/// A filter sweep on the outgoing or incoming song.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FilterBlend {
     #[default]
     None,
     LowPass,
     HighPass,
+    LowPassIn,
+    HighPassIn,
 }
 
 impl FilterBlend {
-    pub const ALL: [Self; 3] = [Self::None, Self::LowPass, Self::HighPass];
+    pub const ALL: [Self; 5] = [Self::None, Self::LowPass, Self::HighPass, Self::LowPassIn, Self::HighPassIn];
 
-    fn at(self, progress: f32, rate: f32) -> Biquad {
+    fn out_at(self, progress: f32, rate: f32) -> Option<Biquad> {
         match self {
-            Self::None => Biquad::default(),
-            Self::LowPass => Biquad::lowpass(rate, 18_000. * (200f32 / 18_000.).powf(progress), FLAT_Q),
-            Self::HighPass => Biquad::highpass(rate, 20. * (8_000f32 / 20.).powf(progress), FLAT_Q),
+            Self::LowPass => Some(Biquad::lowpass(rate, 18_000. * (200f32 / 18_000.).powf(progress), FLAT_Q)),
+            Self::HighPass => Some(Biquad::highpass(rate, 20. * (8_000f32 / 20.).powf(progress), FLAT_Q)),
+            _ => None,
+        }
+    }
+    fn in_at(self, progress: f32, rate: f32) -> Option<Biquad> {
+        match self {
+            Self::LowPassIn => Some(Biquad::lowpass(rate, 250. * (18_000f32 / 250.).powf(progress), FLAT_Q)),
+            Self::HighPassIn => Some(Biquad::highpass(rate, 8_000. * (20f32 / 8_000.).powf(progress), FLAT_Q)),
+            _ => None,
         }
     }
 }
@@ -116,8 +127,9 @@ pub(crate) struct Blender {
     pub(crate) to: Vec<f32>,
     no_lows: Biquad,
     highs: Biquad,
-    sweep: Biquad,
-    states: Vec<[State; 4]>,
+    sweep: Option<Biquad>,
+    sweep_in: Option<Biquad>,
+    states: Vec<[State; 5]>,
     decay: f32,
 }
 
@@ -130,8 +142,9 @@ impl Blender {
             to: vec![0.; channels],
             no_lows: Biquad::highpass(rate, LOWS_HZ, FLAT_Q),
             highs: Biquad::highpass(rate, HIGHS_HZ, FLAT_Q),
-            sweep: Biquad::default(),
-            states: vec![[State::default(); 4]; channels],
+            sweep: None,
+            sweep_in: None,
+            states: vec![[State::default(); 5]; channels],
             decay: (-1. / (0.004 * rate)).exp(),
         }
     }
@@ -139,7 +152,7 @@ impl Blender {
     pub(crate) fn begin(&mut self) {
         self.from.fill(0.);
         self.to.fill(0.);
-        self.states.fill([State::default(); 4]);
+        self.states.fill([State::default(); 5]);
     }
 
     /// The song ended before the blend did, and a jump to silence would click.
@@ -153,18 +166,23 @@ impl Blender {
         let progress = at as f32 / length as f32;
         let (leaves, enters) = blend.volume.gains(progress, 0.0025 * self.rate / length as f32);
         if at % 32 == 0 {
-            self.sweep = blend.filter.at(progress, self.rate);
+            self.sweep = blend.filter.out_at(progress, self.rate);
+            self.sweep_in = blend.filter.in_at(progress, self.rate);
         }
         // Every filter is faded in or out against the plain song, as switching it would click.
         let sweep = ramp(progress, 0., 0.1) as f64;
         let swap = ramp(progress, 0.5, 0.6) as f64;
         let mids = ramp(progress, 0.33, 0.43) as f64;
         let lows = ramp(progress, 0.66, 0.76) as f64;
+        let (out_filter, in_filter) = (self.sweep, self.sweep_in);
         for (c, out) in out.iter_mut().enumerate() {
             let (mut from, mut to) = (self.from[c] as f64, self.to[c] as f64);
-            let [swept, from_lows, to_lows, to_highs] = &mut self.states[c];
-            if blend.filter != FilterBlend::None {
-                from += (swept.run(self.sweep, from) - from) * sweep;
+            let [swept, from_lows, to_lows, to_highs, swept_in] = &mut self.states[c];
+            if let Some(f) = out_filter {
+                from += (swept.run(f, from) - from) * sweep;
+            }
+            if let Some(f) = in_filter {
+                to += (swept_in.run(f, to) - to) * sweep;
             }
             match blend.eq {
                 EqBlend::None => {}
@@ -172,7 +190,7 @@ impl Blender {
                     from += (from_lows.run(self.no_lows, from) - from) * swap;
                     to += (to_lows.run(self.no_lows, to) - to) * (1. - swap);
                 }
-                EqBlend::Rise => {
+                EqBlend::Rise | EqBlend::EqSwap => {
                     let highs = to_highs.run(self.highs, to);
                     let no_lows = to_lows.run(self.no_lows, to);
                     let risen = highs + (no_lows - highs) * mids;

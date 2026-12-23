@@ -100,6 +100,139 @@ fn parse_wave(value: &[u8]) -> Option<Vec<[u8; 3]>> {
     Some((0..len).map(|i| [level(&bands[0], i), level(&bands[1], i), level(&bands[2], i)]).collect())
 }
 
+/// Ready-made transitions Spotify offers under these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preset {
+    Fade,
+    Rise,
+    Blend,
+    Wave,
+    Melt,
+    Slam,
+    Dissolve,
+    Surge,
+    Afterglow,
+    NoTransition,
+}
+impl Preset {
+    pub const ALL: [Self; 10] = [
+        Self::Fade, Self::Rise, Self::Blend, Self::Wave, Self::Melt,
+        Self::Slam, Self::Dissolve, Self::Surge, Self::Afterglow, Self::NoTransition,
+    ];
+    /// The name Spotify shows for this transition.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fade => "Fade",
+            Self::Rise => "Rise",
+            Self::Blend => "Blend",
+            Self::Wave => "Wave",
+            Self::Melt => "Melt",
+            Self::Slam => "Slam",
+            Self::Dissolve => "Dissolve",
+            Self::Surge => "Surge",
+            Self::Afterglow => "Afterglow",
+            Self::NoTransition => "No transition",
+        }
+    }
+    /// The settings this preset starts from.
+    pub fn transition(self) -> Transition {
+        let mut t = Transition { preset: Some(self), ..Default::default() };
+        match self {
+            Self::Fade => { t.eq = EqBlend::None; }
+            Self::Rise => { t.volume = VolumeBlend::Overlap; }
+            Self::Blend => { t.volume = VolumeBlend::Overlap; t.eq = EqBlend::EqSwap; }
+            Self::Wave => { t.volume = VolumeBlend::Overlap; t.filter = FilterBlend::LowPassIn; }
+            Self::Melt => { t.volume = VolumeBlend::Overlap; t.filter = FilterBlend::HighPassIn; }
+            Self::Slam => { t.volume = VolumeBlend::Cut; t.eq = EqBlend::None; }
+            Self::Dissolve => { t.eq = EqBlend::None; t.effect = FxStyle::ReverbOutCentre; }
+            Self::Surge => { t.volume = VolumeBlend::Overlap; t.filter = FilterBlend::HighPass; }
+            Self::Afterglow => { t.eq = EqBlend::EqSwap; t.effect = FxStyle::ReverbOutEnd; }
+            Self::NoTransition => { t.volume = VolumeBlend::Cut; t.eq = EqBlend::None; }
+        }
+        t
+    }
+}
+/// The new-effects palette Spotify unlocks after "Try out".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FxStyle {
+    #[default]
+    None,
+    ReverbOutCentre,
+    ReverbCutEnd,
+    ReverbOutEnd,
+    EchoHalfCutEnd,
+    EchoHalfOutEnd,
+    Echo3QCutEnd,
+    Echo3QOutEnd,
+    Echo1CutEnd,
+    Echo1OutEnd,
+    DelayHalfCutEnd,
+    Delay3QCutEnd,
+}
+impl FxStyle {
+    pub const ALL: [Self; 12] = [
+        Self::None, Self::ReverbOutCentre, Self::ReverbCutEnd, Self::ReverbOutEnd,
+        Self::EchoHalfCutEnd, Self::EchoHalfOutEnd, Self::Echo3QCutEnd, Self::Echo3QOutEnd,
+        Self::Echo1CutEnd, Self::Echo1OutEnd, Self::DelayHalfCutEnd, Self::Delay3QCutEnd,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::ReverbOutCentre => "Reverb out center",
+            Self::ReverbCutEnd => "Reverb cut end",
+            Self::ReverbOutEnd => "Reverb out end",
+            Self::EchoHalfCutEnd => "Echo ? cut end",
+            Self::EchoHalfOutEnd => "Echo ? out end",
+            Self::Echo3QCutEnd => "Echo ? cut end",
+            Self::Echo3QOutEnd => "Echo ? out end",
+            Self::Echo1CutEnd => "Echo 1 cut end",
+            Self::Echo1OutEnd => "Echo 1 out end",
+            Self::DelayHalfCutEnd => "Delay ? cut end",
+            Self::Delay3QCutEnd => "Delay ? cut end",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopStyle {
+    #[default]
+    None,
+    OneBeat,
+    TwoBeat,
+    FourBeat,
+    EightBeat,
+    SixteenBeat,
+    HalvingEnd,
+}
+impl LoopStyle {
+    pub const ALL: [Self; 7] = [
+        Self::None, Self::OneBeat, Self::TwoBeat, Self::FourBeat,
+        Self::EightBeat, Self::SixteenBeat, Self::HalvingEnd,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::OneBeat => "1 beat loop",
+            Self::TwoBeat => "2 beat loop",
+            Self::FourBeat => "4 beat loop",
+            Self::EightBeat => "8 beat loop",
+            Self::SixteenBeat => "16 beat loop",
+            Self::HalvingEnd => "Loop halving",
+        }
+    }
+}
+/// Whether the incoming song is speed-matched to the outgoing one's beat.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Beatmatch {
+    /// Match when both songs have a usable beat grid.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
 /// What the listener chose for a pair of songs. Without a choice [`plan`] decides.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -110,19 +243,36 @@ pub struct Transition {
     pub filter: FilterBlend,
     /// Beats that the way out of the first song and the way into the second are moved by.
     pub shift: [i16; 2],
+    /// The named preset this came from, or `None` for a hand-tuned transition.
+    #[serde(default)]
+    pub preset: Option<Preset>,
+    /// Extra effect, available after opting into the new effects.
+    #[serde(default)]
+    pub effect: FxStyle,
+    /// Loop pointed at the end of the overlap, available after opting in.
+    #[serde(default)]
+    pub looping: LoopStyle,
+    /// Whether the incoming song is sped up to match the outgoing one's beat.
+    #[serde(default)]
+    pub beatmatch: Beatmatch,
 }
 impl Default for Transition {
     fn default() -> Self {
-        Self { bars: 8, volume: VolumeBlend::Smooth, eq: EqBlend::BassSwap, filter: FilterBlend::None, shift: [0; 2] }
+        Self {
+            bars: 8,
+            volume: VolumeBlend::Smooth,
+            eq: EqBlend::BassSwap,
+            filter: FilterBlend::None,
+            shift: [0; 2],
+            preset: None,
+            effect: FxStyle::None,
+            looping: LoopStyle::None,
+            beatmatch: Beatmatch::Auto,
+        }
     }
 }
-/// Ready-made transitions, by the names Spotify gives them.
-pub const PRESETS: [(&str, VolumeBlend, EqBlend, FilterBlend); 4] = [
-    ("Fade", VolumeBlend::Smooth, EqBlend::None, FilterBlend::None),
-    ("Rise", VolumeBlend::Overlap, EqBlend::Rise, FilterBlend::HighPass),
-    ("Blend", VolumeBlend::Overlap, EqBlend::BassSwap, FilterBlend::None),
-    ("Cut", VolumeBlend::Cut, EqBlend::None, FilterBlend::None),
-];
+/// Ready-made transitions, in the order Spotify lists them.
+pub const PRESETS: [Preset; 10] = Preset::ALL;
 
 /// What [`plan`] knows about a song. Tempo is 0 and there is no grid when Spotify has none.
 #[derive(Clone, Copy)]
@@ -164,6 +314,10 @@ fn matched(a: f32, b: f32) -> Option<f32> {
     let ratio = if a > 0. && b > 0. { a / b } else { return None };
     [1., 2., 0.5].into_iter().map(|k| ratio * k).find(|r| (0.92..=1.08).contains(r))
 }
+/// Whether the two songs have beat grids and a tempo ratio that can be matched.
+pub fn beatmatchable(a: &Song, b: &Song) -> Option<f32> {
+    matched(a.bpm, b.bpm).filter(|_| !a.beats().is_empty() && !b.beats().is_empty())
+}
 /// The transition for a pair nobody has chosen one for: long with the basses swapped where the
 /// beats match, and otherwise a short fade.
 fn auto(matched: bool) -> Transition {
@@ -171,9 +325,14 @@ fn auto(matched: bool) -> Transition {
 }
 /// Where and how `a` goes over into `b`. `None` when one of them is too short for it.
 pub fn plan(a: &Song, b: &Song, chosen: Option<&Transition>) -> Option<Blend> {
+    if chosen.is_some_and(|t| t.preset == Some(Preset::NoTransition)) {
+        return None;
+    }
     // The same tempo is no use without knowing where the beats are.
-    let speed = matched(a.bpm, b.bpm).filter(|_| !a.beats().is_empty() && !b.beats().is_empty());
-    let t = chosen.copied().unwrap_or_else(|| auto(speed.is_some()));
+    let possible = beatmatchable(a, b);
+    let beaten = chosen.map_or(true, |t| !matches!(t.beatmatch, Beatmatch::Off));
+    let speed = possible.filter(|_| beaten);
+    let t = chosen.copied().unwrap_or_else(|| auto(possible.is_some()));
     let beats = a.beats();
     let bars: Vec<usize> = beats.iter().enumerate().filter(|b| b.1 .1).map(|b| b.0).take(2).collect();
     let per_bar = if let [from, to] = bars[..] { to - from } else { 4 };

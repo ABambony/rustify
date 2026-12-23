@@ -518,6 +518,9 @@ pub struct Extras {
     pub playlist_sort: HashMap<String, PlaylistSortSetting>,
     /// Playlists whose songs go over into each other, by URI.
     pub mixes: HashMap<String, mixer::Mix>,
+    /// Whether the new Mix effects and looping controls were opted into.
+    #[serde(default)]
+    pub mix_effects: bool,
     /// Local cover images (playlist URI -> file path inside the data dir).
     #[serde(default)]
     pub playlist_covers: HashMap<String, String>,
