@@ -5,7 +5,6 @@ use crate::StreamDecoder;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -22,28 +21,64 @@ mod mmcss {
     #[link(name = "avrt")]
     extern "system" {
         fn AvSetMmThreadCharacteristicsW(task_name: *const u16, task_index: *mut u32) -> *mut c_void;
+        fn AvSetMmThreadPriority(handle: *mut c_void, priority: i32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> *mut c_void;
+        fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
     }
 
-    pub struct Boost {
-        tried: bool,
+    const PRO_AUDIO: [u16; 10] = [
+        b'P' as u16, b'r' as u16, b'o' as u16, b' ' as u16, b'A' as u16,
+        b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0,
+    ];
+    const AUDIO: [u16; 6] = [b'A' as u16, b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0];
+
+    fn register(task: &[u16]) -> *mut c_void {
+        let mut index = 0u32;
+        unsafe { AvSetMmThreadCharacteristicsW(task.as_ptr(), &mut index) }
     }
+
+    /// Callback-thread MMCSS registration. "Pro Audio" puts the callback in the
+    /// High scheduling category above foreground games; "Audio" is the fallback.
+    pub struct Boost {
+        handle: *mut c_void,
+        attempts: u32,
+    }
+    // The handle is only touched on the callback thread owning this Boost.
+    unsafe impl Send for Boost {}
 
     impl Boost {
         pub fn new() -> Self {
-            Self { tried: false }
+            Self { handle: std::ptr::null_mut(), attempts: 0 }
         }
 
         pub fn ensure(&mut self) {
-            if self.tried {
+            if !self.handle.is_null() || self.attempts >= 64 {
                 return;
             }
-            self.tried = true;
-            let name = [b'A' as u16, b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0];
-            let mut index = 0u32;
-            // Failure only leaves the thread at cpal's normal priority.
-            unsafe {
-                AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index);
+            self.attempts += 1;
+            let mut handle = register(&PRO_AUDIO);
+            if handle.is_null() {
+                handle = register(&AUDIO);
             }
+            if !handle.is_null() {
+                self.handle = handle;
+                // AVRT_PRIORITY_CRITICAL keeps the callback above ordinary work.
+                unsafe { AvSetMmThreadPriority(handle, 2); }
+            }
+        }
+    }
+
+    /// Decode/resample worker: keep it ahead of ordinary background load. Its
+    /// MMCSS registration lasts for the worker thread's lifetime.
+    pub fn boost_stream_worker() {
+        let handle = register(&AUDIO);
+        if handle.is_null() {
+            unsafe { SetThreadPriority(GetCurrentThread(), 2); } // THREAD_PRIORITY_HIGHEST
+        } else {
+            unsafe { AvSetMmThreadPriority(handle, 2); }
         }
     }
 }
@@ -101,14 +136,83 @@ struct FullInner {
     eq: Arc<EqShared>,
 }
 
-#[derive(Default)]
+/// Fixed-capacity ring for decoded samples. Reading never shifts the rest of
+/// the queue, keeping the audio callback O(chunk) and allocation-free.
+struct SampleRing {
+    data: Vec<f32>,
+    head: usize,
+    len: usize,
+}
+impl SampleRing {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            data: vec![0.; capacity.max(1)],
+            head: 0,
+            len: 0,
+        }
+    }
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+    fn push(&mut self, samples: &[f32]) {
+        let cap = self.data.len();
+        let n = samples.len().min(cap - self.len);
+        if n == 0 {
+            return;
+        }
+        let start = (self.head + self.len) % cap;
+        let first = (cap - start).min(n);
+        self.data[start..start + first].copy_from_slice(&samples[..first]);
+        let rest = n - first;
+        if rest > 0 {
+            self.data[..rest].copy_from_slice(&samples[first..first + rest]);
+        }
+        self.len += n;
+    }
+    fn take(&mut self, out: &mut [f32]) -> usize {
+        let cap = self.data.len();
+        let n = out.len().min(self.len);
+        if n == 0 {
+            return 0;
+        }
+        let first = (cap - self.head).min(n);
+        out[..first].copy_from_slice(&self.data[self.head..self.head + first]);
+        let rest = n - first;
+        if rest > 0 {
+            out[first..first + rest].copy_from_slice(&self.data[..rest]);
+        }
+        self.head = (self.head + n) % cap;
+        self.len -= n;
+        n
+    }
+}
+
 struct StreamQueue {
-    samples: VecDeque<f32>,
+    samples: SampleRing,
     eof: bool,
     error: Option<String>,
     generation: u64,
     target: u64,
     stop: bool,
+}
+impl StreamQueue {
+    fn new(capacity: usize) -> Self {
+        Self {
+            samples: SampleRing::with_capacity(capacity),
+            eof: false,
+            error: None,
+            generation: 0,
+            target: 0,
+            stop: false,
+        }
+    }
 }
 
 struct StreamShared {
@@ -144,15 +248,20 @@ fn run_stream_producer(
     out_rate: u32,
     out_channels: u16,
 ) {
+    #[cfg(all(target_os = "windows", not(test)))]
+    mmcss::boost_stream_worker();
     let src_rate = reader.rate as u64;
     let src_ch = reader.channels;
     let dst_ch = out_channels as usize;
     let dst_rate = out_rate as u64;
-    let limit = (out_rate as usize / 2).max(1) * dst_ch;
+    // Two seconds absorb CPU/disk stalls; refill in short slices so the queue
+    // lock is never held across a large copy.
+    let limit = (out_rate as usize * 2).max(1) * dst_ch;
+    let max_chunk = (out_rate as usize / 10).max(1) * dst_ch;
     let mut generation = 0;
     let mut phase = 0;
     let mut buf = Vec::new();
-    let mut chunk = Vec::with_capacity(limit);
+    let mut chunk = Vec::with_capacity(max_chunk);
     let mut packet = Ok(true);
     loop {
         let mut q = shared.queue.lock().unwrap();
@@ -164,7 +273,7 @@ fn run_stream_producer(
         }
         let current = q.generation;
         let target = q.target;
-        let space = limit - q.samples.len();
+        let space = (limit - q.samples.len()).min(max_chunk);
         drop(q);
         if current != generation {
             generation = current;
@@ -200,7 +309,7 @@ fn run_stream_producer(
         buf.drain(..used as usize * src_ch);
         let mut q = shared.queue.lock().unwrap();
         if generation == q.generation {
-            q.samples.extend(chunk.iter().copied());
+            q.samples.push(&chunk);
             if !ready && buf.is_empty() {
                 // Stay asleep at EOF so repeat-one can seek back to the start.
                 q.error = packet.as_ref().err().cloned();
@@ -285,9 +394,9 @@ impl Output {
             .config();
         #[cfg(target_os = "windows")]
         {
-            // Shared-mode WASAPI otherwise queues only one device period (~10 ms). A little slack
-            // keeps a late callback from reaching the speakers while the PC is busy.
-            config.buffer_size = cpal::BufferSize::Fixed((config.sample_rate / 20).max(1));
+            // Shared-mode WASAPI otherwise queues only one device period (~10 ms). Extra
+            // slack keeps late callbacks from reaching the speakers while the PC is busy.
+            config.buffer_size = cpal::BufferSize::Fixed(((config.sample_rate as u64 * 80 / 1000) as u32).max(1));
         }
         Ok(Self::Device(device, config))
     }
@@ -622,13 +731,9 @@ impl Player {
         };
         let output = Output::find(id)?;
         let (out_rate, out_channels) = output.format(reader.rate);
+        let out_ch = out_channels.max(1) as usize;
         let shared = Arc::new(StreamShared {
-            queue: Mutex::new(StreamQueue {
-                samples: VecDeque::with_capacity(
-                    (out_rate as usize / 2).max(1) * out_channels as usize,
-                ),
-                ..Default::default()
-            }),
+            queue: Mutex::new(StreamQueue::new((out_rate as usize * 2).max(1) * out_ch)),
             wake: Condvar::new(),
             position_out: AtomicU64::new(0),
             playing: AtomicBool::new(true),
@@ -638,7 +743,6 @@ impl Player {
             eq,
         });
         let sh = shared.clone();
-        let out_ch = out_channels.max(1) as usize;
         let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let eq_rt = shared.eq.clone();
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_ch);
@@ -674,17 +778,13 @@ impl Player {
             }
             let before = q.samples.len();
             let count = before.min(wanted * out_ch);
-            let (a, b) = q.samples.as_slices();
-            let first = a.len().min(count);
-            output[..first].copy_from_slice(&a[..first]);
-            output[first..count].copy_from_slice(&b[..count - first]);
-            q.samples.drain(..count);
+            q.samples.take(&mut output[..count]);
             sh.position_out
                 .fetch_add((count / out_ch) as u64, Ordering::Relaxed);
             if q.eof && q.samples.is_empty() && playing_now {
                 sh.finished.store(true, Ordering::Relaxed);
             }
-            let low = (out_rate as usize / 4).max(1) * out_ch;
+            let low = ((out_rate as usize * 2).max(1) * out_ch) * 3 / 4;
             if before > low && q.samples.len() <= low {
                 sh.wake.notify_one();
             }
@@ -988,6 +1088,29 @@ fn a_cut_in_the_sound_does_not_click() {
     assert!(jump < 0.04, "a jump of {jump}, and the tone itself makes steps of 0.03");
     assert!(heard.iter().all(|x| x.abs() <= 1.), "and nothing gets louder than the music");
     assert_eq!(*heard.last().unwrap(), tone(8056), "after that the music is untouched");
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+
+    #[test]
+    fn sample_ring_wraps_without_losing_order() {
+        let mut ring = SampleRing::with_capacity(5);
+        ring.push(&[1., 2., 3.]);
+        let mut out = [0.; 2];
+        assert_eq!(ring.take(&mut out), 2);
+        assert_eq!(out, [1., 2.]);
+        ring.push(&[4., 5., 6., 7.]);
+        let mut rest = [0.; 8];
+        assert_eq!(ring.take(&mut rest), 5);
+        assert_eq!(&rest[..5], &[3., 4., 5., 6., 7.]);
+        assert!(ring.is_empty());
+        ring.push(&[8., 9., 10., 11., 12., 13.]);
+        assert_eq!(ring.len(), 5);
+        assert_eq!(ring.take(&mut rest), 5);
+        assert_eq!(&rest[..5], &[8., 9., 10., 11., 12.]);
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

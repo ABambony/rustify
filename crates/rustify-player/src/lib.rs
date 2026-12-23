@@ -27,6 +27,25 @@ fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
 }
 
+/// Typical tracks are decoded from memory so disk contention cannot stall the
+/// playback worker; long files above the limit stay file-backed.
+const CACHE_MEMORY_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn cached_decoder(mut file: std::fs::File) -> Result<StreamDecoder, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+    if len <= CACHE_MEMORY_LIMIT {
+        let mut bytes = Vec::with_capacity(len as usize);
+        if file.read_to_end(&mut bytes).is_ok() {
+            return StreamDecoder::audio(Arc::new(bytes));
+        }
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return Err("audio cache seek failed".into());
+        }
+    }
+    StreamDecoder::cached(file)
+}
+
 fn relinked_uris() -> &'static Mutex<HashMap<String, String>> {
     static CACHE: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1422,20 +1441,24 @@ impl Engine {
             let fetched = if let Some((format, file)) = self.cache.open(&track.uri) {
                 // Pinned downloads and cached audio are playable without a
                 // network relink lookup or token refresh.
-                Ok((format, StreamDecoder::cached(file)))
+                Ok((format, cached_decoder(file)))
             } else {
                 let play_uri = self.rt.block_on(resolve_track_uri(&self.sp, &track.uri));
                 if let Some((format, file)) = self.cache.open(&play_uri) {
-                    Ok((format, StreamDecoder::cached(file)))
+                    Ok((format, cached_decoder(file)))
                 } else {
                     self.rt
                         .block_on(self.sp.fetch_decrypted_ogg_cached(&play_uri, Some(&self.cache)))
                         .map(|(format, data)| {
-                            // On a cache miss the download has just been written to disk.
-                            // Release its buffer before starting a long playback session.
-                            let decoder = match self.cache.open(&play_uri) {
-                                Some((f, file)) if f == format => StreamDecoder::cached(file),
-                                _ => StreamDecoder::audio(data),
+                            // Typical songs are decoded straight from memory so a busy
+                            // disk cannot starve the playback worker mid-track.
+                            let decoder = if data.len() as u64 <= CACHE_MEMORY_LIMIT {
+                                StreamDecoder::audio(data)
+                            } else {
+                                match self.cache.open(&play_uri) {
+                                    Some((f, file)) if f == format => cached_decoder(file),
+                                    _ => StreamDecoder::audio(data),
+                                }
                             };
                             (format, decoder)
                         })
