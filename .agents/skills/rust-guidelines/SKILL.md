@@ -1,6 +1,6 @@
 ---
 name: rust-guidelines
-description: Microsoft Pragmatic Rust Guidelines (M-* rules on correctness, panics, unsafe, errors, API/library UX, performance, docs, logging, project layout, macros, AI-friendly design). ALWAYS apply when writing, editing, reviewing, or refactoring Rust code — any .rs or Cargo.toml file in apps/*-rs (scheduler-rs, timers-rs, parser-rs, ...) or libs/*/rust (twir-* crates), the root Cargo.toml workspace, or Rust code review. Triggers on Rust work, new crates/modules/types/traits, error handling design, async/tokio hot paths, clippy/lint questions.
+description: Microsoft Pragmatic Rust Guidelines (M-* rules on correctness, panics, unsafe, errors, API/library UX, performance, docs, testing). Apply when writing, editing, reviewing, or refactoring Rust code in this workspace (crates/rustify-*, vendor/rust-glass, Cargo.toml). Triggers on Rust work, new modules/types/traits, error handling design, async/tokio hot paths, clippy/lint questions.
 metadata:
   author: Microsoft Corporation
   license: MIT
@@ -22,42 +22,31 @@ full text (rationale, examples, exceptions) in the reference file listed below.
 
 ## Project-specific overrides (these win)
 
-Where these guidelines conflict with the repo's own rules, the repo wins:
+Where these guidelines conflict with this repo's rules, the repo wins:
 
-- **Root `AGENTS.md` §3 (database):** SQL lives only in `twir-repositories`
-  (`libs/repositories/rust/<repo>/postgres.rs`); only `twir-repositories` and `twir-baseapp`
-  may depend on `sqlx`; production queries use the sqlx checked macros (`query!`,
-  `query_as!`, `query_scalar!`, `query_file_as!`), never runtime `sqlx::query(...)` or
-  string-built SQL. Follow the §3 verification steps (`.sqlx/` prepare/check, clippy, e2e)
-  after any DB change. Details: `libs/repositories/AGENTS.md` (RUST).
-- **Workspace lints (root `Cargo.toml`):** `unsafe_code`, `clippy::unwrap_used`
-  and `clippy::expect_used` are `deny`. So M-UNSAFE / M-UNSOUND reduce to "no `unsafe`"
-  (the one agreed exception: the mmap of the GeoIP database in
-  `apps/api-rs/crates/misc/src/geoip.rs`), and
-  M-PANIC-ON-BUG does not license `unwrap()`/`expect()`: return an error, use a
-  non-panicking API, or restructure so the invariant is in the type. Any local lint opt-out
-  uses `#[expect(..., reason = "...")]` (M-LINT-OVERRIDE-EXPECT), never for these denies
-  without the user's agreement. CI runs `cargo clippy --workspace --all-targets
-  --all-features -- -D warnings` and `cargo fmt --all --check`.
-- **Workspace layout:** crates live at `apps/<app>-rs/` and `libs/<x>/` (sources in
-  `libs/<x>/rust/`), not in one flat `crates/` folder (M-CRATES-FLAT-FOLDER); common settings
-  and dependency versions still come from the root workspace (M-CARGO-WORKSPACE,
-  M-CRATES-IN-WORKSPACE), toolchain from `rust-toolchain.toml`.
-- **Apps (`apps/*-rs`):** M-MIMALLOC-APPS and M-TARGET-CPU are not applied unilaterally;
-  the allocator and the build target (`x86_64-unknown-linux-gnu`, generic CPU, see
-  `.build-app-rust`) are deployment decisions, change them only when asked and with
-  measurements. `anyhow` (M-APP-ERROR) is fine at app level, libraries use `thiserror`
-  error types (M-ERRORS-CANONICAL-STRUCTS).
-- **Dependency boundaries:** follow `docs/rust.md` and the app's `AGENTS.md`;
-  use concrete state or focused generic domain contexts according to actual variation.
-  A service-wide `D: Deps` is an assembly seam, not a default for business handlers.
-  **`apps/parser-rs/AGENTS.md`:** only `app.rs` constructs concrete `Pg*`/`Ch*`/clients;
-  one file per default command / variable
-  (`META` + `handle`); no I/O before the command lookup on the hot path, check
-  `cargo bench -p twir-parser` when touching dispatch/scanner/engine; wire behaviour is a
-  contract with the other services (change it only together with them). Other `apps/*-rs` have their own `AGENTS.md`: read it.
-- **Idiomatic, not translated:** Rust ports are written as Rust (traits in the libs next to
-  their implementations, no TS/Go-shaped adapter layers), which is also M-RUST-SHAPED.
+- **Workspace layout:** crates are flat under `crates/rustify-*` (`rustify-proto`,
+  `rustify-core`, `rustify-audio`, `rustify-player`, `rustify-cli`, `rustify`), not
+  `apps/`/`libs/`. `vendor/rust-glass` is a vendored workspace dependency; shared
+  settings/versions live in the root `Cargo.toml`.
+- **Offline builds:** use `cargo build --release --offline --workspace` and
+  `cargo test --offline --workspace`. Dependencies are locked/vendored, so avoid adding
+  crates casually and keep `.github/workflows/test.yml` passing on Linux, Windows and macOS.
+- **Crate boundaries:** `crates/rustify/src` is UI/controller code. The single audio engine
+  is `rustify_player::Player`; catalog/auth/`SpClient`/lyrics/DJ live in `rustify-core`;
+  decoding/cpal/EQ live in `rustify-audio`; GraphQL/protobuf protocol definitions live in
+  `rustify-proto`. Do not replace decoders with ffmpeg/external processes.
+- **UI and languages:** keep user-facing text in the i18n catalogs for English, Russian,
+  Polish, German and Spanish (`crates/rustify/src/i18n/*_a.json`, `*_b.json`). `tr("...")`
+  keys are exact English strings. UI primitives and glass styling come from
+  `vendor/rust-glass`; prefer existing widgets.
+- **Platform code:** Windows-specific code is gated with `#[cfg(windows)]`; macOS/Linux
+  branches must keep compiling. Canvas/video decode is platform-gated.
+- **Style match:** this codebase uses `use super::*` in UI modules and has existing
+  formatting; match surrounding code rather than reformatting unrelated lines. Localized
+  `unsafe` blocks for Windows/FFI must keep clear safety invariants.
+- **Safety:** never run or open binaries, archives or scripts from GitHub issues, PRs,
+  attachments or unknown links; inspect diffs/source only and build from source. Never
+  commit or log Spotify access/refresh tokens, `dbrts`, session files or keys.
 
 ## Most important rules (summary)
 
@@ -86,7 +75,7 @@ Errors and API shape (`references/libs-ux.md`)
 
 Universal (`references/universal.md`)
 - **M-LOG-STRUCTURED** structured logging with message templates and named events, no
-  string formatting into messages, redact sensitive data (`tracing` here);
+  string formatting into messages, redact sensitive data;
   **M-LOG-NOT-PRINT** no `println!` in production code.
 - **M-PUBLIC-DEBUG** / **M-PUBLIC-DISPLAY** public types are `Debug`, readable ones `Display`
   (sensitive data redacted).
@@ -119,7 +108,7 @@ Docs (`references/docs.md`)
 | File | Read when | Guidelines |
 | --- | --- | --- |
 | `references/ai.md` | designing APIs/tests agents will work with, any new module | M-DESIGN-FOR-AI, M-NO-META-DESIGN-DOCUMENTATION, M-RUST-SHAPED, M-SINGLE-ITEM-PATH, M-TAUTOLOGICAL-TESTS |
-| `references/apps.md` | binaries in `apps/*-rs` | M-APP-ERROR, M-MIMALLOC-APPS, M-TARGET-CPU |
+| `references/apps.md` | binary crates (`crates/rustify`, `crates/rustify-cli`) | M-APP-ERROR, M-MIMALLOC-APPS, M-TARGET-CPU |
 | `references/correctness.md` | panics, error vs bug, unsafe/soundness | M-PANIC-CONTINUATION, M-PANIC-IS-STOP, M-PANIC-MESSAGE, M-PANIC-ON-BUG, M-UNSAFE-IMPLIES-UB, M-UNSAFE, M-UNSOUND |
 | `references/docs.md` | writing doc comments / module docs | M-CANONICAL-DOCS, M-DOC-INLINE, M-FIRST-DOC-SENTENCE, M-MODULE-DOCS |
 | `references/ffi.md` | FFI / C bindings (rare here) | M-FFI-NAMING, M-FFI-TRANSLATES, M-ISOLATE-DLL-STATE |
