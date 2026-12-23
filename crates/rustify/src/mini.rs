@@ -360,48 +360,6 @@ pub struct LyricsPanel {
     pub can_load:bool,
     pub page:Option<Arc<Page>>,
 }
-fn parse_lrc_timestamp(s:&str)->Option<u64>{
-    let (m,seconds)=s.split_once(':')?;
-    let (sec,frac)=seconds.split_once('.').map_or((seconds,""),|(a,b)|(a,b));
-    if m.is_empty()||sec.is_empty()||frac.len()>3||
-        !m.bytes().chain(sec.bytes()).chain(frac.bytes()).all(|b|b.is_ascii_digit()){return None;}
-    let m=m.parse::<u64>().ok()?;let sec=sec.parse::<u64>().ok()?;
-    if m>1440||sec>=60{return None;}
-    let ms=if frac.is_empty(){0}else{frac.parse::<u64>().ok()?*10u64.pow(3-frac.len()as u32)};
-    let t=m*60000+sec*1000+ms;
-    (t<=86_400_000).then_some(t)
-}
-fn parse_local_lyrics(timed:bool,bytes:&[u8])->Option<lyrics::Lyrics>{
-    if bytes.len()>128*1024{return None;}
-    let text=std::str::from_utf8(bytes).ok()?.trim_start_matches('\u{feff}');
-    let mut lines=Vec::new();let mut plain=Vec::new();
-    for raw in text.lines().take(2048){
-        let mut rest=raw.trim();
-        if rest.is_empty(){continue;}
-        let mut stamps=Vec::new();
-        if timed {
-            for _ in 0..16 {
-                let Some(after)=rest.strip_prefix('[')else{break;};
-                let Some((tag,next))=after.split_once(']')else{break;};
-                if let Some(ms)=parse_lrc_timestamp(tag){stamps.push(ms);rest=next.trim_start();}
-                else{break;}
-            }
-        }
-        let words=rest.chars().take(512).collect::<String>();
-        if !stamps.is_empty(){
-            for ms in stamps{
-                if lines.len()>=2048{break;}
-                lines.push(lyrics::LyricLine{start_ms:ms,words:words.clone(),..Default::default()});
-            }
-        }else if !timed||!raw.trim_start().starts_with('['){
-            if !words.is_empty(){plain.push(lyrics::LyricLine{words,..Default::default()});}
-        }
-    }
-    let sync_type=if timed&&!lines.is_empty(){lines.sort_by_key(|l|l.start_ms);"LINE_SYNCED"}
-        else{lines=plain;"UNSYNCED"};
-    if lines.is_empty(){return None;}
-    Some(lyrics::Lyrics{sync_type:sync_type.into(),lines,..Default::default()})
-}
 
 /// One bounded sidecar worker at a time. Immediately clear displayed lyrics
 /// on a track change; an old worker result is discarded.
@@ -448,7 +406,7 @@ impl MiniLyricsCache{
                 let (tx,rx)=mpsc::channel();let work=path.clone();
                 std::thread::spawn(move||{
                     let page=local_files::lyric_sidecar(&work)
-                        .and_then(|(timed,bytes)|parse_local_lyrics(timed,&bytes))
+                        .and_then(|(timed,bytes)|lyrics::parse_lrc(timed,&bytes))
                         .map(|l|Arc::new(Page::Lyrics(l)));
                     let _=tx.send(page);
                 });
@@ -1235,15 +1193,15 @@ mod tests {
 
     #[test]
     fn local_lrc_and_plain_lyrics_parse_without_fabricating_timing(){
-        let timed=parse_local_lyrics(true,b"[ar:Metadata]\n[00:03.50][00:10.000]Second synthetic line\n[00:01]First original line\n[00:99]bad timestamp").unwrap();
+        let timed=lyrics::parse_lrc(true,b"[ar:Metadata]\n[00:03.50][00:10.000]Second synthetic line\n[00:01]First original line\n[00:99]bad timestamp").unwrap();
         assert_eq!(timed.sync_type,"LINE_SYNCED");
         assert_eq!(timed.lines.iter().map(|l|l.start_ms).collect::<Vec<_>>(),vec![1000,3500,10000]);
         assert_eq!(crate::playback::active_line(&timed,4000),Some(1));
-        let plain=parse_local_lyrics(false,b"Synthetic line A\nSynthetic line B").unwrap();
+        let plain=lyrics::parse_lrc(false,b"Synthetic line A\nSynthetic line B").unwrap();
         assert_eq!(plain.sync_type,"UNSYNCED");
         assert!(crate::playback::active_line(&plain,5000).is_none());
-        assert!(parse_local_lyrics(true,b"[ar:x]\n[00:99]bad").is_none());
-        assert!(parse_local_lyrics(false,&vec![b'a';128*1024+1]).is_none());
+        assert!(lyrics::parse_lrc(true,b"[ar:x]\n[00:99]bad").is_none());
+        assert!(lyrics::parse_lrc(false,&vec![b'a';128*1024+1]).is_none());
     }
 
     #[test]
@@ -1308,7 +1266,7 @@ mod tests {
 [00:10]We follow the road past sleeping lights
 [00:15]The morning waits beyond the hill
 [00:20]A new day slowly starts";
-            let page=Arc::new(Page::Lyrics(parse_local_lyrics(true,lines).unwrap()));
+            let page=Arc::new(Page::Lyrics(lyrics::parse_lrc(true,lines).unwrap()));
             let mut app=Demo{glow,actions:Vec::new(),snapshot:Snapshot{
                 track_key:"synthetic:lyrics:1".into(),title:"Night Drive".into(),artist:"Original synthetic fixture".into(),
                 playing:true,loading:false,has_track:true,can_toggle:true,can_previous:true,can_next:true,
