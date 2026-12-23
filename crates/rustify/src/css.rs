@@ -289,7 +289,14 @@ impl CssWatcher {
                         if sig != last_sig && enabled.load(Ordering::Relaxed) {
                             last_sig = sig;
                             let theme = if sig.is_some() {
-                                Self::read_theme(&path)
+                                // A save can truncate the file before writing it.
+                                // Ignore a snapshot that changes while it is read.
+                                let before = file_signature(&path);
+                                let theme = Self::read_theme(&path);
+                                if before != file_signature(&path) {
+                                    continue;
+                                }
+                                theme
                             } else {
                                 CustomTheme::default()
                             };
@@ -1359,15 +1366,15 @@ mod tests {
         watcher.poll();
         assert_eq!(active().bg_top, Some(Color::hex(0x101010)));
 
-        std::fs::write(
-            &path,
-            "body { background-color: #203040; } button { opacity: 0.6; }",
-        )
-        .unwrap();
+        let tmp = dir.join("custom.css.tmp");
+        std::fs::write(&tmp, "body { background-color: #203040; } button { opacity: 0.6; }")
+            .unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
 
         let mut reloaded = false;
         for _ in 0..40 {
-            if watcher.poll() {
+            watcher.poll();
+            if active().bg_top == Some(Color::hex(0x203040)) {
                 reloaded = true;
                 break;
             }
