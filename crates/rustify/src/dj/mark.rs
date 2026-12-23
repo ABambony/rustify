@@ -97,42 +97,38 @@ pub(super) fn logo(ui: &mut Ui, c: Vec2, size: f32, time: f32, level: f32) {
 
 pub(super) fn orbit(ui: &mut Ui, c: Vec2, size: f32, time: f32) {
     let time = if ui.ctx.theme.reduce_motion { 0. } else { time };
+    let spin = time * (TAU / 4.8);
+    // View the spinning stack slightly off-axis so the openings change in depth.
+    let (sin, cos) = (spin + 0.72).sin_cos();
+    let (sin_pitch, cos_pitch) = 0.065_f32.sin_cos();
+    let across = vec2(cos, sin * cos_pitch);
+    let along = vec2(-sin, cos * cos_pitch);
+    let depth = vec2(0., sin_pitch);
+    let (sin_tilt, cos_tilt) = 0.75_f32.sin_cos();
+    let minor = along * cos_tilt - depth * sin_tilt;
+    let spacing = (along * sin_tilt + depth * cos_tilt) * (size * 0.245);
+    let radius = size * 0.36;
     let rings = [
-        (Color::hex(0x1ed760), 1.6),
-        (Color::hex(0x3cf2e4), -2.1),
-        (Color::hex(0xd8f3ff), 2.6),
+        (c - spacing, Color::hex(0x1497e4), SKY),
+        (c, Color::hex(0x1abebb), Color::hex(0x3cf2e4)),
+        (c + spacing, Color::hex(0x1ed760), Color::hex(0x26ffaf)),
     ];
-    let radius = size * 0.46;
-    let width = size * 0.056;
     let px = size * ui.ctx.pixels_per_point;
-    let steps = 2 * px.sqrt().ceil().clamp(6., 12.) as usize;
+    let steps = 6 * px.sqrt().ceil().clamp(5., 12.) as usize;
+    let highlight = vec2(0.005, 0.01) * size;
     let mut p = ui.painter();
-    for front in [false, true] {
-        if front {
-            p.fill(disc(c, size * 0.25), Corner::Capsule, Color::hex(0x65ffbf));
-        }
-        for (i, (color, speed)) in rings.into_iter().enumerate() {
-            // Precess around a shared rotation so no two axes can line up.
-            let offset = i as f32 * TAU / 3.;
-            let phase = time * speed;
-            let axis = offset + time * 0.7 + 0.12 * phase.sin();
-            let tilt = 0.45 + 0.035 * (phase + offset).cos();
-            let (sin, cos) = axis.sin_cos();
-            let major = vec2(cos, sin);
-            let minor = vec2(-sin, cos) * tilt;
-            let depth = (1. - tilt * tilt).sqrt();
-            // Tint the far side as well as fading it: translucent round caps
-            // alone would brighten every join.
-            let far = BLUE.lerp(color, 0.45).fade(0.9);
-            let mut last = c + major * radius;
+    for (center, far, near) in rings {
+        // Finish each tube before drawing the next one over it.
+        for (center, weight, shade) in [(center, 1., 0.33), (center - highlight, 0.76, 0.)] {
+            let mut last = center + across * radius;
             for n in 1..=steps {
-                let angle = n as f32 * TAU / (2 * steps) as f32;
+                let angle = n as f32 * TAU / steps as f32;
                 let (y, x) = angle.sin_cos();
-                let y = if front { y } else { -y };
-                let z = y * depth;
-                let next = c + (major * x + minor * y) * (radius / (1. - 0.025 * z));
-                let ink = far.lerp(color, smoothstep(-0.4, 0.4, z));
-                p.line(last, next, width, ink);
+                let next = center + (across * x + minor * y) * radius;
+                let light = 0.5 - 0.34 * y + 0.16 * (angle - spin).cos();
+                let width = size * (0.10 - 0.009 * y);
+                let ink = far.lerp(near, light).lerp(DEEP, shade);
+                p.line(last, next, width * weight, ink);
                 last = next;
             }
         }
@@ -209,11 +205,16 @@ mod tests {
                 assert_eq!(frame.get_pixel(x * scale, y * scale).0, [11, 89, 180, 255]);
             }
             if scale == 4 {
-                // At 4x the gap between the core and the rings resolves to whole pixels.
+                // The opening through all three rings stays clear as they turn.
                 for x in [216, 264, 312, 360, 408] {
-                    let green = |dx| frame.get_pixel(x * scale + dx, 168 * scale)[1];
-                    assert!(green(0) > 245 && green(13) < 32);
+                    assert!(frame.get_pixel(x * scale, 168 * scale)[1] < 32);
                 }
+                // At 0.8 s the horizontal diameter cuts each hoop twice.
+                let stroke = |x| frame.get_pixel(x, 168 * scale)[1] > 80;
+                let crossings = (300 * scale..324 * scale)
+                    .filter(|&x| stroke(x) && !stroke(x - 1))
+                    .count();
+                assert_eq!(crossings, 6);
             }
         }
     }
