@@ -237,11 +237,21 @@ impl Desk {
             AudioCache::default_dir().dir(),
             prefs.audio_cache_limit_mb.clamp(64, 16384) * 1024 * 1024,
         );
-        let mut downloads = OfflineManifest::load_default();
-        if downloads.prune_missing(&cache) {
-            let _ = downloads.save_default();
-        }
-        downloads.cleanup_orphans(&cache);
+        let manifest = OfflineManifest::default_path();
+        let downloads = match OfflineManifest::try_load(&manifest) {
+            Ok(mut downloads) => {
+                if downloads.prune_missing(&cache) {
+                    let _ = downloads.save_default();
+                }
+                downloads.cleanup_orphans(&cache);
+                downloads
+            }
+            // Keep the audio, it is reused if the playlist is downloaded again.
+            Err(_) => {
+                let _ = std::fs::copy(&manifest, manifest.with_extension("json.bak"));
+                OfflineManifest::default()
+            }
+        };
         let player = Player::spawn_with(s.clone(), cache);
         let audio = player.snapshot();
         player.set_volume(prefs.volume);
