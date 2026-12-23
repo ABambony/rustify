@@ -48,6 +48,9 @@ impl Route {
         } else {
             raw.to_owned()
         };
+        if rustify_core::dj::is_uri(&uri) {
+            return Some(Self::item(rustify_core::dj::URI));
+        }
         let mut parts = uri.split(':');
         if parts.next() != Some("spotify") {
             return None;

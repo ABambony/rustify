@@ -1625,6 +1625,14 @@ impl Desk {
     // ----- opening and playing -----
 
     fn choose(&mut self, ctx: &mut Context, c: &Card, autoplay: bool) {
+        if rustify_core::dj::is_uri(&c.uri) {
+            if autoplay {
+                self.play_route(ctx, Route::item(rustify_core::dj::URI));
+            } else {
+                self.open_dj_checked(ctx);
+            }
+            return;
+        }
         if let Route::Search(q) = &self.route {
             let q = q.clone();
             self.extra.remember(&q);
