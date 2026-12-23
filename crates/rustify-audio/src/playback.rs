@@ -36,6 +36,11 @@ impl Splice {
             *last = *x
         }
     }
+    /// Nothing to play, so only what still dies away.
+    fn silence(&mut self, output: &mut [f32]) {
+        output.fill(0.);
+        output.chunks_exact_mut(self.last.len()).for_each(|frame| self.frame(frame))
+    }
 }
 
 pub struct Player {
@@ -169,15 +174,15 @@ fn run_stream_producer(
     }
 }
 
-/// Whether the lab runs on made-up data. A walk must not be heard, or disturb what is playing.
-#[cfg(feature = "lab")]
+/// Whether this is a test, or the lab on made-up data. Neither may be heard, or disturb what is playing.
+#[cfg(any(test, feature = "lab"))]
 fn silent() -> bool {
-    std::env::var_os("RUSTIFY_FIXTURE").is_some()
+    cfg!(test) || std::env::var_os("RUSTIFY_FIXTURE").is_some()
 }
 
 /// Something that can take the sound.
 enum Output {
-    #[cfg(feature = "lab")]
+    #[cfg(any(test, feature = "lab"))]
     Silent,
     #[cfg(target_os = "linux")]
     Server(pulseaudio::Client, Option<String>),
@@ -186,7 +191,7 @@ enum Output {
 
 /// Keeps an output playing until it is dropped.
 enum Stream {
-    #[cfg(feature = "lab")]
+    #[cfg(any(test, feature = "lab"))]
     Silent { _stream: Arc<()> },
     #[cfg(target_os = "linux")]
     Server(pulse::Stream),
@@ -200,7 +205,7 @@ enum Stream {
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 impl Output {
     fn find(id: Option<&str>) -> Result<Self, String> {
-        #[cfg(feature = "lab")]
+        #[cfg(any(test, feature = "lab"))]
         if silent() {
             return Ok(Self::Silent);
         }
@@ -227,7 +232,7 @@ impl Output {
     /// Sample rate and channels to play music of `rate` in.
     fn format(&self, rate: u32) -> (u32, u16) {
         match self {
-            #[cfg(feature = "lab")]
+            #[cfg(any(test, feature = "lab"))]
             Self::Silent => (rate.max(44_100), 2),
             // The equalizer is made for 44.1 kHz and more.
             #[cfg(target_os = "linux")]
@@ -243,16 +248,20 @@ impl Output {
         mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Result<Stream, String> {
         match self {
-            #[cfg(feature = "lab")]
+            #[cfg(any(test, feature = "lab"))]
             Self::Silent => {
                 let stream = Arc::new(());
                 let playing = Arc::downgrade(&stream);
+                #[cfg(test)]
+                let title = title.to_owned();
                 thread::spawn(move || {
-                    let mut buffer = vec![0.; rate as usize / 50 * 2];
+                    let mut buffer = vec![0.; rate as usize / 100 * 2];
                     let mut next = Instant::now();
                     while playing.strong_count() > 0 {
                         fill(&mut buffer);
-                        next += Duration::from_millis(20);
+                        #[cfg(test)]
+                        clicks::TAPES.lock().unwrap().entry(title.clone()).or_default().extend(&buffer);
+                        next += Duration::from_millis(10);
                         thread::sleep(next.saturating_duration_since(Instant::now()));
                     }
                 });
@@ -305,7 +314,7 @@ fn one_way_each(list: Vec<(String, String)>) -> Vec<(String, String)> {
 impl Player {
     /// Stable host ID and user-facing name of each local audio output.
     pub fn outputs() -> Vec<(String, String)> {
-        #[cfg(feature = "lab")]
+        #[cfg(any(test, feature = "lab"))]
         if silent() {
             return ["Headphones", "Speakers"].map(|name| (name.into(), name.into())).to_vec();
         }
@@ -406,43 +415,31 @@ impl Player {
             let out_ch = out_channels as usize;
             let playing_now = plying.load(Ordering::Relaxed);
             let mut fade = f32::from_bits(gain_state.load(Ordering::Relaxed));
+            let volume = f32::from_bits(vol.load(Ordering::Relaxed));
             if !playing_now && fade <= 0.0001 {
                 gain_state.store(0f32.to_bits(), Ordering::Relaxed);
-                for x in output.iter_mut() {
-                    *x = 0.0;
-                }
+                level = volume;
+                splice.silence(output);
                 return;
             }
             let target = if playing_now { 1.0 } else { 0.0 };
-            let volume = f32::from_bits(vol.load(Ordering::Relaxed));
             let mut frame = pos.load(Ordering::Relaxed);
             if frame != next {
                 splice.cut();
                 fade = 0.;
             }
+            let mut played = frames;
             for i in 0..frames {
-                if !playing_now && fade <= 0.0001 {
-                    for x in &mut output[i * out_ch..] {
-                        *x = 0.0;
-                    }
-                    break;
-                }
                 if fade < target {
                     fade = (fade + fade_step).min(target);
                 } else if fade > target {
                     fade = (fade - fade_step).max(target);
                 }
-                if !playing_now && fade <= 0.0001 {
-                    for x in &mut output[i * out_ch..] {
-                        *x = 0.0;
-                    }
-                    break;
-                }
                 if frame >= total_out_frames {
                     fin.store(true, Ordering::Relaxed);
-                    for x in &mut output[i * out_ch..] {
-                        *x = 0.0;
-                    }
+                }
+                if frame >= total_out_frames || !playing_now && fade <= 0.0001 {
+                    played = i;
                     break;
                 }
                 let src_pos = frame as f64 * ratio;
@@ -462,6 +459,10 @@ impl Player {
                 fx.frame(out, level * fade);
                 splice.frame(out);
                 frame += 1;
+            }
+            if played < frames {
+                splice.cut();
+                splice.silence(&mut output[played * out_ch..]);
             }
             next = frame;
             pos.store(frame, Ordering::Relaxed);
@@ -556,15 +557,14 @@ impl Player {
             let frames = output.len() / out_ch;
             let playing_now = sh.playing.load(Ordering::Relaxed);
             let mut fade = f32::from_bits(sh.gain.load(Ordering::Relaxed));
+            let volume = f32::from_bits(sh.volume.load(Ordering::Relaxed));
             if !playing_now && fade <= 0.0001 {
                 sh.gain.store(0f32.to_bits(), Ordering::Relaxed);
-                for x in output.iter_mut() {
-                    *x = 0.0;
-                }
+                level = volume;
+                splice.silence(output);
                 return;
             }
             let target = if playing_now { 1.0 } else { 0.0 };
-            let volume = f32::from_bits(sh.volume.load(Ordering::Relaxed));
             let wanted = if playing_now {
                 frames
             } else {
@@ -595,7 +595,6 @@ impl Player {
                 sh.wake.notify_one();
             }
             drop(q);
-            output[count..].fill(0.);
             for frame in output[..count].chunks_exact_mut(out_ch) {
                 fade = if playing_now {
                     (fade + fade_step).min(target)
@@ -609,7 +608,7 @@ impl Player {
             if count < output.len() {
                 splice.cut();
                 fade = 0.;
-                output[count..].chunks_exact_mut(out_ch).for_each(|frame| splice.frame(frame));
+                splice.silence(&mut output[count..]);
             }
             sh.gain.store(fade.to_bits(), Ordering::Relaxed);
         })?;
@@ -629,7 +628,7 @@ impl Player {
     pub fn backend(&self) -> &'static str {
         let (PlayerInner::Full(FullInner { stream, .. }) | PlayerInner::Stream(StreamInner { stream, .. })) = &self.inner;
         match stream {
-            #[cfg(feature = "lab")]
+            #[cfg(any(test, feature = "lab"))]
             Stream::Silent { .. } => "silent lab output",
             #[cfg(target_os = "linux")]
             Stream::Server(_) => "PulseAudio protocol",
@@ -663,13 +662,16 @@ impl Player {
     }
 
     pub fn position_ms(&self) -> u64 {
-        match &self.inner {
-            PlayerInner::Full(f) => {
-                f.position.load(Ordering::Relaxed) * 1000 / f.out_rate.max(1) as u64
-            }
-            PlayerInner::Stream(s) => {
-                s.shared.position_out.load(Ordering::Relaxed) * 1000 / s.out_rate.max(1) as u64
-            }
+        let (stream, frames, rate) = match &self.inner {
+            PlayerInner::Full(f) => (&f.stream, &*f.position, f.out_rate),
+            PlayerInner::Stream(s) => (&s.stream, &s.shared.position_out, s.out_rate),
+        };
+        let ms = frames.load(Ordering::Relaxed) * 1000 / rate.max(1) as u64;
+        match stream {
+            // What the server still holds was not heard yet, and lyrics would run ahead of it.
+            #[cfg(target_os = "linux")]
+            Stream::Server(_) => ms.saturating_sub(pulse::BUFFER.as_millis() as u64),
+            _ => ms,
         }
     }
 
@@ -694,7 +696,7 @@ impl Player {
             PlayerInner::Stream(s) => &s.stream,
         };
         match stream {
-            #[cfg(feature = "lab")]
+            #[cfg(any(test, feature = "lab"))]
             Stream::Silent { .. } => false,
             #[cfg(target_os = "linux")]
             Stream::Server(stream) => stream.is_lost(),
@@ -791,6 +793,66 @@ impl Player {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod clicks {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// What every stream would have sent to the speakers, by its title.
+    pub static TAPES: std::sync::LazyLock<Mutex<HashMap<String, Vec<f32>>>> = std::sync::LazyLock::new(Default::default);
+    const RATE: u32 = 44_100;
+
+    fn tone() -> impl Iterator<Item = f32> {
+        (0..RATE * 4).map(|n| (n as f32 * std::f32::consts::TAU * 220. / RATE as f32).sin() * 0.9)
+    }
+    /// What a listener does to a song, while it is loud.
+    fn listen(player: Player, title: &str) {
+        let wait = |ms| thread::sleep(Duration::from_millis(ms));
+        let heard = || TAPES.lock().unwrap()[title].iter().step_by(2).copied().collect::<Vec<f32>>();
+        wait(250);
+        player.seek_ms(2_003).unwrap();
+        wait(200);
+        player.set_volume(0.2);
+        wait(50);
+        player.set_volume(1.);
+        wait(200);
+        player.pause();
+        wait(30);
+        // Into the fade of the pause.
+        player.seek_ms(1_001).unwrap();
+        wait(200);
+        player.set_volume(0.);
+        wait(50);
+        let muted = heard().len();
+        player.resume();
+        wait(200);
+        let heard = heard();
+        assert!(heard.iter().any(|x| *x > 0.85), "it was loud");
+        let jump = heard.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0., f32::max);
+        assert!(jump < 0.04, "a jump of {jump}, and the tone itself makes steps of 0.028");
+        let rest = heard[muted..].iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(rest < 1e-3, "muted while paused, and still {rest} on");
+    }
+
+    #[test]
+    fn nothing_a_listener_does_to_a_song_clicks() {
+        let samples: Vec<u8> = tone().flat_map(|x| ((x * 32_767.) as i16).to_le_bytes()).collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((samples.len() as u32 + 36).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend([RATE, RATE * 2].map(u32::to_le_bytes).concat());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend((samples.len() as u32).to_le_bytes());
+        wav.extend(samples);
+        let reader = StreamDecoder::open(Box::new(std::io::Cursor::new(wav)), "wav").unwrap();
+        listen(Player::play_decoder(reader, 0, None, Default::default(), 1., "song").unwrap(), "song")
+    }
+    #[test]
+    fn nor_to_the_voice_of_the_dj() {
+        listen(Player::play_owned(tone().collect(), RATE, 1, None, Default::default(), 1., "voice").unwrap(), "voice")
     }
 }
 

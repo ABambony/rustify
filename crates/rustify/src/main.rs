@@ -73,8 +73,8 @@ struct Rustify {
     desk: Option<Desk>,
     glow: Option<ImageId>,
     login_since: Option<f64>,
-    /// See [`display_scale`].
-    display: f32,
+    /// See [`display_scale`]. `None` until there was a monitor to measure.
+    display: Option<f32>,
 }
 /// The smallest window the layout is made for, in points.
 const MIN_SIZE: (f32, f32) = (760., 540.);
@@ -89,13 +89,17 @@ fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
 }
 impl Rustify {
-    fn measure_display(&mut self) {
-        let Some(w) = &self.window else { return };
-        // Wayland tells which monitor a window is on once it is there.
-        if let Some(m) = w.current_monitor().or_else(|| w.available_monitors().next()) {
-            let size = m.size();
-            self.display = display_scale(size.width.min(size.height) as f32 / w.scale_factor() as f32)
-        }
+    /// Measures the monitor of the window. Returns whether that changes how large things are.
+    fn measure_display(&mut self) -> bool {
+        let Some(w) = &self.window else { return false };
+        // Wayland tells which monitor a window is on once it is there, so the first look guesses.
+        let guess = cfg!(target_os = "linux") && self.display.is_none();
+        let monitor = w.current_monitor().or_else(|| guess.then(|| w.available_monitors().next())?);
+        // On Windows winit panics when asked for the size of a monitor that was just unplugged.
+        let Some(m) = monitor.filter(|m| !cfg!(windows) || m.refresh_rate_millihertz().is_some()) else { return false };
+        let size = m.size();
+        let display = display_scale(size.width.min(size.height) as f32 / w.scale_factor() as f32);
+        self.display.replace(display) != Some(display)
     }
     fn sync_tray_visibility(&self) {
         tray::set_visible(self.window.as_ref().is_some_and(|w| {
@@ -323,7 +327,7 @@ impl Rustify {
 }
 impl App for Rustify {
     fn zoom(&self) -> f32 {
-        USUAL * self.display * self.desk.as_ref().map_or(1., |d| zoom(d.extra.zoom))
+        USUAL * self.display.unwrap_or(1.) * self.desk.as_ref().map_or(1., |d| zoom(d.extra.zoom))
     }
     fn decorations(&self) -> bool {
         // Windows uses the custom traffic-light title strip; other desktops
@@ -362,7 +366,7 @@ impl App for Rustify {
         tray::init(w.clone());
         tray::set_visible(true);
         self.window = Some(w);
-        self.measure_display()
+        self.measure_display();
     }
     fn window_dropped(&mut self) {
         self.window = None;
@@ -392,7 +396,9 @@ impl App for Rustify {
     }
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         ctx.request_repaint_after(Duration::from_millis(400));
-        self.measure_display();
+        if self.measure_display() {
+            ctx.request_repaint()
+        }
         self.sync_tray_visibility();
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -485,7 +491,7 @@ fn run_app() -> Result<(), String> {
         desk: None,
         glow: None,
         login_since: None,
-        display: 1.,
+        display: None,
     };
     let result = run(
         Options {

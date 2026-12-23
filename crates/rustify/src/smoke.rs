@@ -22,7 +22,7 @@ fn login_screens() {
         desk: None,
         glow: Some(glow(&mut host.ctx)),
         login_since: None,
-        display: 1.,
+        display: None,
     };
     let save = |h: &Headless, name: &str| {
         if let Some(dir) = std::env::var_os("RUSTIFY_SETUP_SHOTS") {

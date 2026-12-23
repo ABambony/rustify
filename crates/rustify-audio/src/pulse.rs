@@ -21,7 +21,7 @@ pub const CHANNELS: u16 = 2;
 /// Time from here to the speakers. PipeWire keeps half of what is above 40 ms for itself and asks
 /// for more once 20 ms are gone, so 80 of these are left to bridge a busy desktop. Pause and volume
 /// still feel immediate.
-const BUFFER: Duration = Duration::from_millis(160);
+pub const BUFFER: Duration = Duration::from_millis(160);
 
 /// Connects to the sound server. `None` without one, and then ALSA has to do.
 pub fn connect() -> Option<Client> {
