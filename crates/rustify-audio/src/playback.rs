@@ -144,8 +144,16 @@ fn run_stream_producer(
     }
 }
 
+/// Whether the lab runs on made-up data. A walk must not be heard, or disturb what is playing.
+#[cfg(feature = "lab")]
+fn silent() -> bool {
+    std::env::var_os("RUSTIFY_FIXTURE").is_some()
+}
+
 /// Something that can take the sound.
 enum Output {
+    #[cfg(feature = "lab")]
+    Silent,
     #[cfg(target_os = "linux")]
     Server(pulseaudio::Client, Option<String>),
     Device(cpal::Device, cpal::StreamConfig),
@@ -153,6 +161,8 @@ enum Output {
 
 /// Keeps an output playing until it is dropped.
 enum Stream {
+    #[cfg(feature = "lab")]
+    Silent { _stream: Arc<()> },
     #[cfg(target_os = "linux")]
     Server(pulse::Stream),
     Device {
@@ -165,6 +175,10 @@ enum Stream {
 #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 impl Output {
     fn find(id: Option<&str>) -> Result<Self, String> {
+        #[cfg(feature = "lab")]
+        if silent() {
+            return Ok(Self::Silent);
+        }
         #[cfg(target_os = "linux")]
         if id.is_none_or(|id| id.starts_with(pulse::SCHEME)) {
             if let Some(server) = pulse::connect() {
@@ -188,6 +202,8 @@ impl Output {
     /// Sample rate and channels to play music of `rate` in.
     fn format(&self, rate: u32) -> (u32, u16) {
         match self {
+            #[cfg(feature = "lab")]
+            Self::Silent => (rate.max(44_100), 2),
             // The equalizer is made for 44.1 kHz and more.
             #[cfg(target_os = "linux")]
             Self::Server(..) => (rate.max(44_100), pulse::CHANNELS),
@@ -202,6 +218,21 @@ impl Output {
         mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Result<Stream, String> {
         match self {
+            #[cfg(feature = "lab")]
+            Self::Silent => {
+                let stream = Arc::new(());
+                let playing = Arc::downgrade(&stream);
+                thread::spawn(move || {
+                    let mut buffer = vec![0.; rate as usize / 50 * 2];
+                    let mut next = Instant::now();
+                    while playing.strong_count() > 0 {
+                        fill(&mut buffer);
+                        next += Duration::from_millis(20);
+                        thread::sleep(next.saturating_duration_since(Instant::now()));
+                    }
+                });
+                Ok(Stream::Silent { _stream: stream })
+            }
             #[cfg(target_os = "linux")]
             Self::Server(server, sink) => {
                 pulse::play(&server, sink.as_deref(), rate, title, fill).map(Stream::Server)
@@ -249,6 +280,10 @@ fn one_way_each(list: Vec<(String, String)>) -> Vec<(String, String)> {
 impl Player {
     /// Stable host ID and user-facing name of each local audio output.
     pub fn outputs() -> Vec<(String, String)> {
+        #[cfg(feature = "lab")]
+        if silent() {
+            return ["Headphones", "Speakers"].map(|name| (name.into(), name.into())).to_vec();
+        }
         #[cfg(target_os = "linux")]
         if let Some(server) = pulse::connect() {
             return pulse::outputs(&server);
@@ -601,6 +636,8 @@ impl Player {
             PlayerInner::Stream(s) => &s.stream,
         };
         match stream {
+            #[cfg(feature = "lab")]
+            Stream::Silent { .. } => false,
             #[cfg(target_os = "linux")]
             Stream::Server(stream) => stream.is_lost(),
             Stream::Device { .. } => false,

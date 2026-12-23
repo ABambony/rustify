@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 # Dev only, never in a release: offline fixtures, scripted walks and the runtime tuner.
-lab = []
+lab = ["rustify-player/lab"]
 
 [dependencies]
 rust-glass = { path = "../../vendor/rust-glass" }

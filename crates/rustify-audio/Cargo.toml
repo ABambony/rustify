@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# Dev only: keeps time without a sound server while the lab runs on made-up data.
+lab = []
+
 [dependencies]
 lewton = "0.10"
 cpal = "0.18"
