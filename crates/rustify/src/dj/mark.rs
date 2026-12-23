@@ -36,13 +36,27 @@ fn cubic(a: Vec2, [b, c, d]: [Vec2; 3], t: f32) -> Vec2 {
     a * (u * u * u) + b * (3. * u * u * t) + c * (3. * u * t * t) + d * (t * t * t)
 }
 
+// Speech bends the loop like a liquid wave; at rest it settles into the
+// official folded outline. The phase travels around the ring so the folds
+// breathe together but the echo follows a beat later.
+fn wave(p: Vec2, time: f32, level: f32, delay: f32) -> Vec2 {
+    let phase = time * 1.9 - delay;
+    let angle = p.y.atan2(p.x);
+    let swell = (3. * angle - phase).sin() + 0.34 * (2. * angle + phase * 0.72 + delay).sin();
+    p * (1. + (0.005 + 0.050 * level) * swell)
+}
+
 pub(super) fn logo(ui: &mut Ui, c: Vec2, size: f32, time: f32, level: f32) {
     let px = size * ui.ctx.pixels_per_point;
-    let pulse = if ui.ctx.theme.reduce_motion {
+    let reduce = ui.ctx.theme.reduce_motion;
+    let level = if reduce { 0. } else { level.clamp(0., 1.) };
+    let time = if reduce { 0. } else { time };
+    let pulse = if reduce {
         0.
     } else {
-        0.012 * (time * 1.65).sin() + 0.035 * level.clamp(0., 1.)
+        0.012 * (time * 1.65).sin() + 0.016 * level
     };
+    let warp = |p: Vec2, delay: f32| if reduce { p } else { wave(p, time, level, delay) };
     let scale = size * (1. + pulse) / 670.;
     // At button sizes, leave a little more blue between the two strokes.
     let small = 1. - smoothstep(24., 92., px);
@@ -67,30 +81,31 @@ pub(super) fn logo(ui: &mut Ui, c: Vec2, size: f32, time: f32, level: f32) {
         blue,
         blue,
     );
-    // Painter::arc takes the outer radius.
-    p.arc(
-        c + vec2(-1., 6.) * scale,
-        259. * scale + width * 0.5,
-        width,
-        0.67,
-        3.60,
-        MINT,
-        MINT,
-    );
     let steps = px.sqrt().ceil().clamp(4., 32.) as usize;
-    for (path, ink, stroke) in [
-        (ECHO, Color::hex(0x1abebb), 35. * scale),
-        (fold(18. * small), MINT, width),
+    let arc = |angle: f32| {
+        let point = vec2(-1., 6.) + vec2(angle.cos(), angle.sin()) * 259.;
+        c + warp(point, 0.) * scale
+    };
+    let mut start = arc(0.67);
+    for n in 1..=steps * 3 {
+        let next = arc(0.67 + 3.60 * n as f32 / (steps * 3) as f32);
+        p.line(start, next, width, MINT);
+        start = next;
+    }
+    for (path, ink, stroke, delay) in [
+        (ECHO, Color::hex(0x1abebb), 35. * scale, 0.55),
+        (fold(18. * small), MINT, width, 0.),
     ] {
-        let mut start = START;
-        let mut last = c + start * scale;
+        let mut from = START;
+        let mut last = c + warp(from, delay) * scale;
         for curve in path {
             for i in 1..=steps {
-                let next = c + cubic(start, curve, i as f32 / steps as f32) * scale;
+                let to = cubic(from, curve, i as f32 / steps as f32);
+                let next = c + warp(to, delay) * scale;
                 p.line(last, next, stroke, ink);
                 last = next;
             }
-            start = curve[2];
+            from = curve[2];
         }
     }
 }
@@ -216,6 +231,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn speech_waves_bend_the_loop_within_the_disc() {
+        for step in 0..240 {
+            let time = step as f32 / 24.;
+            for level in [0., 0.5, 1.] {
+                for n in 0..72 {
+                    let angle = n as f32 * TAU / 72.;
+                    let point = vec2(angle.cos(), angle.sin()) * 281.;
+                    for delay in [0., 0.55] {
+                        let moved = wave(point, time, level, delay);
+                        assert!(moved.length() <= 306., "{time} {level} {delay} {moved:?}");
+                    }
+                }
+            }
+        }
+        let point = vec2(0., -281.);
+        let rest = wave(point, 1.2, 0., 0.);
+        let loud = wave(point, 1.2, 1., 0.);
+        assert!((loud - rest).length() > 8.);
+        assert_ne!(wave(point, 1.2, 1., 0.), wave(point, 1.8, 1., 0.));
     }
 
     #[test]
