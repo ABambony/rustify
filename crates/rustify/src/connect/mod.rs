@@ -83,9 +83,10 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
         spirc_version: "3.2.6".into(),
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
         can_play: true,
-        // Non-private sessions keep listening history, Last.fm scrobbling
-        // and Spotify's Discord status in sync with this device.
-        is_private_session: false,
+        // A private session keeps playback out of Spotify's own Discord card
+        // (which would duplicate Rustify's activity); our event sender still
+        // reports listening history and stats.
+        is_private_session: true,
         client_id: "65b708073fc0480ea92a077233ca87bd".into(),
         brand: "spotify".into(),
         model: "PC desktop".into(),
