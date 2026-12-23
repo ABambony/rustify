@@ -966,6 +966,7 @@ struct Engine {
     pending_auto: bool,
     auto_skips: u8,
     dj_levels: Vec<f32>,
+    device_losses: Vec<Instant>,
 }
 
 impl Engine {
@@ -1037,6 +1038,7 @@ impl Engine {
             pending_auto: false,
             auto_skips: 0,
             dj_levels: Vec::new(),
+            device_losses: Vec::new(),
         }
     }
 
@@ -2036,14 +2038,7 @@ impl Engine {
             let pos = player.position_ms();
             // Open the output again at the same place: now, or on the next press of play.
             if player.is_lost() {
-                self.player = None;
-                self.pending_seek = Some(pos);
-                if self.state.playing {
-                    // Mostly it was a restart, which takes the server a moment.
-                    std::thread::sleep(Duration::from_secs(1));
-                    self.pending = self.state.now_playing.clone();
-                    self.pending_auto = false;
-                }
+                self.reopen_output(pos);
                 return;
             }
             let pos = player.position_ms();
@@ -2151,6 +2146,30 @@ impl Engine {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    /// Continues on the device that is there now after the output was unplugged
+    /// or reconfigured, while refusing to loop on a device that keeps vanishing.
+    fn reopen_output(&mut self, position_ms: u64) {
+        const WINDOW: Duration = Duration::from_secs(15);
+        self.player = None;
+        self.pending_seek = Some(position_ms);
+        self.device_losses.retain(|at| at.elapsed() < WINDOW);
+        self.device_losses.push(Instant::now());
+        if !self.state.playing {
+            // Paused: the next resume opens the output again.
+            return;
+        }
+        if self.device_losses.len() > 4 {
+            self.fail("Audio output error: the output device keeps disconnecting".into());
+            return;
+        }
+        // Mostly it was a restart, which takes the server a moment.
+        if !cfg!(test) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        self.pending = self.state.now_playing.clone();
+        self.pending_auto = false;
     }
 
     fn run(mut self) {

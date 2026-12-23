@@ -80,6 +80,7 @@ impl Splice {
 
 pub struct Player {
     inner: PlayerInner,
+    lost: Arc<AtomicBool>,
 }
 
 enum PlayerInner {
@@ -209,6 +210,26 @@ fn run_stream_producer(
     }
 }
 
+/// Errors after which the callback is never run again. The others (a short
+/// underrun, an automatic reroute, no realtime priority) leave the stream alive.
+fn ends_stream(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind::*;
+    matches!(
+        kind,
+        DeviceNotAvailable | StreamInvalidated | HostUnavailable
+    )
+}
+
+fn on_stream_error(lost: &Arc<AtomicBool>) -> impl FnMut(cpal::Error) + Send + 'static {
+    let lost = lost.clone();
+    move |err| {
+        eprintln!("audio stream error: {err}");
+        if ends_stream(err.kind()) {
+            lost.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Whether this is a test, or the lab on made-up data. Neither may be heard, or disturb what is playing.
 #[cfg(any(test, feature = "lab"))]
 fn silent() -> bool {
@@ -252,11 +273,12 @@ impl Output {
             }
         }
         let host = cpal::default_host();
-        let device = match id {
-            Some(raw) => raw.parse().ok().and_then(|id| host.device_by_id(&id)),
-            None => host.default_output_device(),
-        }
-        .ok_or("audio output device unavailable")?;
+        // A chosen device that is unplugged must not leave the player silent.
+        let device = id
+            .and_then(|raw| raw.parse().ok())
+            .and_then(|id| host.device_by_id(&id))
+            .or_else(|| host.default_output_device())
+            .ok_or("audio output device unavailable")?;
         let mut config = device
             .default_output_config()
             .map_err(|e| format!("default output config: {e}"))?
@@ -286,6 +308,7 @@ impl Output {
         self,
         rate: u32,
         title: &str,
+        lost: Arc<AtomicBool>,
         #[allow(unused_mut)]
         mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Result<Stream, String> {
@@ -330,7 +353,7 @@ impl Output {
                                 output.fill(0.);
                             }
                         },
-                        |err| eprintln!("audio stream error: {err}"),
+                        on_stream_error(&lost),
                         None,
                     )
                 };
@@ -459,6 +482,7 @@ impl Player {
         let src_rate = sample_rate.max(1);
         let (out_rate, out_channels) = output.format(src_rate);
         let src_frames = (source.len() / src_channels) as u64;
+        let lost = Arc::new(AtomicBool::new(false));
         let total_out_frames = src_frames as u64 * out_rate as u64 / src_rate as u64;
         let ratio = src_rate as f64 / out_rate as f64;
         let position = Arc::new(AtomicU64::new(0));
@@ -477,7 +501,7 @@ impl Player {
         let mut level = initial_volume.clamp(0., 1.5);
         let mut splice = Splice::new(out_channels as usize, out_rate);
         let mut next = 0;
-        let stream = output.play(out_rate, title, move |output: &mut [f32]| {
+        let stream = output.play(out_rate, title, lost.clone(), move |output: &mut [f32]| {
             fx.begin_buffer();
             let frames = output.len() / out_channels as usize;
             let out_ch = out_channels as usize;
@@ -549,6 +573,7 @@ impl Player {
                 gain,
                 eq,
             }),
+            lost,
         })
     }
 
@@ -620,7 +645,8 @@ impl Player {
         let mut level = initial_volume.clamp(0., 1.5);
         let mut splice = Splice::new(out_ch, out_rate);
         let mut generation = 0;
-        let stream = output.play(out_rate, title, move |output: &mut [f32]| {
+        let lost = Arc::new(AtomicBool::new(false));
+        let stream = output.play(out_rate, title, lost.clone(), move |output: &mut [f32]| {
             fx.begin_buffer();
             let frames = output.len() / out_ch;
             let playing_now = sh.playing.load(Ordering::Relaxed);
@@ -689,6 +715,7 @@ impl Player {
                 out_rate,
                 duration_ms,
             }),
+            lost,
         })
     }
 
@@ -768,7 +795,7 @@ impl Player {
             Stream::Silent { .. } => false,
             #[cfg(target_os = "linux")]
             Stream::Server(stream) => stream.is_lost(),
-            Stream::Device { .. } => false,
+            Stream::Device { .. } => self.lost.load(Ordering::Relaxed),
         }
     }
 
@@ -921,6 +948,22 @@ mod clicks {
     #[test]
     fn nor_to_the_voice_of_the_dj() {
         listen(Player::play_owned(tone().collect(), RATE, 1, None, Default::default(), 1., "voice").unwrap(), "voice")
+    }
+
+    #[test]
+    fn only_errors_that_end_the_stream_count_as_a_lost_device() {
+        for (kind, lost) in [
+            (cpal::ErrorKind::DeviceNotAvailable, true),
+            (cpal::ErrorKind::StreamInvalidated, true),
+            (cpal::ErrorKind::HostUnavailable, true),
+            (cpal::ErrorKind::DeviceChanged, false),
+            (cpal::ErrorKind::RealtimeDenied, false),
+            (cpal::ErrorKind::Xrun, false),
+        ] {
+            let flag = Arc::new(AtomicBool::new(false));
+            on_stream_error(&flag)(cpal::Error::new(kind));
+            assert_eq!(flag.load(Ordering::Relaxed), lost, "{kind:?}");
+        }
     }
 }
 

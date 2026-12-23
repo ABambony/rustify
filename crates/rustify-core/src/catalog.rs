@@ -1980,10 +1980,14 @@ pub async fn load_track(pf: &Pathfinder, uri: &str) -> Result<Track, SpotifyErro
     Ok(parse_track(t, uri))
 }
 
-pub const DEFAULT_TIME_ZONE: &str = "Europe/Warsaw";
+/// Used when the system does not say which time zone it is in.
+pub const DEFAULT_TIME_ZONE: &str = "UTC";
 
+/// Loads Home for the system's time zone, which decides the greeting and the
+/// shelves for the time of day.
 pub async fn load_home(pf: &Pathfinder, facet: &str) -> Result<HomeData, SpotifyError> {
-    load_home_tz(pf, facet, DEFAULT_TIME_ZONE).await
+    let zone = crate::time_zone::local();
+    load_home_tz(pf, facet, zone.as_deref().unwrap_or(DEFAULT_TIME_ZONE)).await
 }
 
 pub async fn load_home_tz(
