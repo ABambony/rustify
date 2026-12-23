@@ -18,6 +18,7 @@ pub mod pathfinder;
 pub mod playplay;
 pub mod podcast;
 pub mod spclient;
+pub mod time_zone;
 pub mod user_data;
 mod proto;
 

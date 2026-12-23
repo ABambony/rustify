@@ -74,6 +74,18 @@ pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
     super::canvas_codec::decode(&bytes, VW as usize, VH as usize, FPS)
 }
 
+/// IANA name of the time zone set in Windows.
+#[cfg(windows)]
+pub fn time_zone() -> Option<String> {
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+    // `load_home` runs on a worker thread, which WinRT needs initialized.
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+    let calendar = windows::Globalization::Calendar::new().ok()?;
+    Some(calendar.GetTimeZone().ok()?.to_string())
+}
+
 #[cfg(windows)]
 struct Apartment;
 #[cfg(windows)]

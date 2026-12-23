@@ -13,6 +13,41 @@ use std::time::{Duration, Instant};
 
 const FADE_SECS: f32 = 0.12;
 
+/// On Windows cpal starts the output thread at normal priority unless its `realtime` feature is
+/// on. Register it with MMCSS so heavy CPU or disk load cannot starve the callback.
+#[cfg(target_os = "windows")]
+mod mmcss {
+    use std::ffi::c_void;
+
+    #[link(name = "avrt")]
+    extern "system" {
+        fn AvSetMmThreadCharacteristicsW(task_name: *const u16, task_index: *mut u32) -> *mut c_void;
+    }
+
+    pub struct Boost {
+        tried: bool,
+    }
+
+    impl Boost {
+        pub fn new() -> Self {
+            Self { tried: false }
+        }
+
+        pub fn ensure(&mut self) {
+            if self.tried {
+                return;
+            }
+            self.tried = true;
+            let name = [b'A' as u16, b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0];
+            let mut index = 0u32;
+            // Failure only leaves the thread at cpal's normal priority.
+            unsafe {
+                AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index);
+            }
+        }
+    }
+}
+
 /// Hides a cut in the sound, as after a seek or when the decoder was late: what was heard last dies
 /// away while the rest fades in from silence. A jump between the two would click.
 struct Splice {
@@ -45,6 +80,7 @@ impl Splice {
 
 pub struct Player {
     inner: PlayerInner,
+    lost: Arc<AtomicBool>,
 }
 
 enum PlayerInner {
@@ -112,7 +148,7 @@ fn run_stream_producer(
     let src_ch = reader.channels;
     let dst_ch = out_channels as usize;
     let dst_rate = out_rate as u64;
-    let limit = (out_rate as usize / 4).max(1) * dst_ch;
+    let limit = (out_rate as usize / 2).max(1) * dst_ch;
     let mut generation = 0;
     let mut phase = 0;
     let mut buf = Vec::new();
@@ -174,6 +210,26 @@ fn run_stream_producer(
     }
 }
 
+/// Errors after which the callback is never run again. The others (a short
+/// underrun, an automatic reroute, no realtime priority) leave the stream alive.
+fn ends_stream(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind::*;
+    matches!(
+        kind,
+        DeviceNotAvailable | StreamInvalidated | HostUnavailable
+    )
+}
+
+fn on_stream_error(lost: &Arc<AtomicBool>) -> impl FnMut(cpal::Error) + Send + 'static {
+    let lost = lost.clone();
+    move |err| {
+        eprintln!("audio stream error: {err}");
+        if ends_stream(err.kind()) {
+            lost.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Whether this is a test, or the lab on made-up data. Neither may be heard, or disturb what is playing.
 #[cfg(any(test, feature = "lab"))]
 fn silent() -> bool {
@@ -217,15 +273,22 @@ impl Output {
             }
         }
         let host = cpal::default_host();
-        let device = match id {
-            Some(raw) => raw.parse().ok().and_then(|id| host.device_by_id(&id)),
-            None => host.default_output_device(),
-        }
-        .ok_or("audio output device unavailable")?;
-        let config = device
+        // A chosen device that is unplugged must not leave the player silent.
+        let device = id
+            .and_then(|raw| raw.parse().ok())
+            .and_then(|id| host.device_by_id(&id))
+            .or_else(|| host.default_output_device())
+            .ok_or("audio output device unavailable")?;
+        let mut config = device
             .default_output_config()
             .map_err(|e| format!("default output config: {e}"))?
             .config();
+        #[cfg(target_os = "windows")]
+        {
+            // Shared-mode WASAPI otherwise queues only one device period (~10 ms). A little slack
+            // keeps a late callback from reaching the speakers while the PC is busy.
+            config.buffer_size = cpal::BufferSize::Fixed((config.sample_rate / 20).max(1));
+        }
         Ok(Self::Device(device, config))
     }
 
@@ -245,6 +308,8 @@ impl Output {
         self,
         rate: u32,
         title: &str,
+        lost: Arc<AtomicBool>,
+        #[allow(unused_mut)]
         mut fill: impl FnMut(&mut [f32]) + Send + 'static,
     ) -> Result<Stream, String> {
         match self {
@@ -272,14 +337,40 @@ impl Output {
                 pulse::play(&server, sink.as_deref(), rate, title, fill).map(Stream::Server)
             }
             Self::Device(device, config) => {
-                let stream = device
-                    .build_output_stream(
+                let fill = Arc::new(Mutex::new(fill));
+                let build = |config: cpal::StreamConfig| {
+                    let fill = fill.clone();
+                    #[cfg(target_os = "windows")]
+                    let mut boost = mmcss::Boost::new();
+                    device.build_output_stream(
                         config,
-                        move |output: &mut [f32], _| fill(output),
-                        |err| eprintln!("audio stream error: {err}"),
+                        move |output: &mut [f32], _| {
+                            #[cfg(target_os = "windows")]
+                            boost.ensure();
+                            if let Ok(mut fill) = fill.lock() {
+                                fill(output);
+                            } else {
+                                output.fill(0.);
+                            }
+                        },
+                        on_stream_error(&lost),
                         None,
                     )
-                    .map_err(|e| format!("build output stream: {e}"))?;
+                };
+                let stream = match build(config) {
+                    Ok(stream) => stream,
+                    Err(first) => {
+                        if config.buffer_size != cpal::BufferSize::Default {
+                            let retry = cpal::StreamConfig {
+                                buffer_size: cpal::BufferSize::Default,
+                                ..config
+                            };
+                            build(retry).map_err(|e| format!("build output stream: {first}; retry: {e}"))?
+                        } else {
+                            return Err(format!("build output stream: {first}"));
+                        }
+                    }
+                };
                 stream.play().map_err(|e| format!("play stream: {e}"))?;
                 Ok(Stream::Device {
                     _stream: stream,
@@ -391,6 +482,7 @@ impl Player {
         let src_rate = sample_rate.max(1);
         let (out_rate, out_channels) = output.format(src_rate);
         let src_frames = (source.len() / src_channels) as u64;
+        let lost = Arc::new(AtomicBool::new(false));
         let total_out_frames = src_frames as u64 * out_rate as u64 / src_rate as u64;
         let ratio = src_rate as f64 / out_rate as f64;
         let position = Arc::new(AtomicU64::new(0));
@@ -409,7 +501,7 @@ impl Player {
         let mut level = initial_volume.clamp(0., 1.5);
         let mut splice = Splice::new(out_channels as usize, out_rate);
         let mut next = 0;
-        let stream = output.play(out_rate, title, move |output: &mut [f32]| {
+        let stream = output.play(out_rate, title, lost.clone(), move |output: &mut [f32]| {
             fx.begin_buffer();
             let frames = output.len() / out_channels as usize;
             let out_ch = out_channels as usize;
@@ -481,10 +573,11 @@ impl Player {
                 gain,
                 eq,
             }),
+            lost,
         })
     }
 
-    /// Decode and resample on a worker, buffering at most 250 ms of output.
+    /// Decode and resample on a worker, buffering at most 500 ms of output.
     pub fn play_stream(data: Arc<Vec<u8>>, duration_ms: u64) -> Result<Self, String> {
         Self::play_stream_on(data, duration_ms, None)
     }
@@ -532,7 +625,7 @@ impl Player {
         let shared = Arc::new(StreamShared {
             queue: Mutex::new(StreamQueue {
                 samples: VecDeque::with_capacity(
-                    (out_rate as usize / 4).max(1) * out_channels as usize,
+                    (out_rate as usize / 2).max(1) * out_channels as usize,
                 ),
                 ..Default::default()
             }),
@@ -552,7 +645,8 @@ impl Player {
         let mut level = initial_volume.clamp(0., 1.5);
         let mut splice = Splice::new(out_ch, out_rate);
         let mut generation = 0;
-        let stream = output.play(out_rate, title, move |output: &mut [f32]| {
+        let lost = Arc::new(AtomicBool::new(false));
+        let stream = output.play(out_rate, title, lost.clone(), move |output: &mut [f32]| {
             fx.begin_buffer();
             let frames = output.len() / out_ch;
             let playing_now = sh.playing.load(Ordering::Relaxed);
@@ -590,7 +684,7 @@ impl Player {
             if q.eof && q.samples.is_empty() && playing_now {
                 sh.finished.store(true, Ordering::Relaxed);
             }
-            let low = (out_rate as usize / 8) * out_ch;
+            let low = (out_rate as usize / 4).max(1) * out_ch;
             if before > low && q.samples.len() <= low {
                 sh.wake.notify_one();
             }
@@ -621,6 +715,7 @@ impl Player {
                 out_rate,
                 duration_ms,
             }),
+            lost,
         })
     }
 
@@ -700,7 +795,7 @@ impl Player {
             Stream::Silent { .. } => false,
             #[cfg(target_os = "linux")]
             Stream::Server(stream) => stream.is_lost(),
-            Stream::Device { .. } => false,
+            Stream::Device { .. } => self.lost.load(Ordering::Relaxed),
         }
     }
 
@@ -853,6 +948,22 @@ mod clicks {
     #[test]
     fn nor_to_the_voice_of_the_dj() {
         listen(Player::play_owned(tone().collect(), RATE, 1, None, Default::default(), 1., "voice").unwrap(), "voice")
+    }
+
+    #[test]
+    fn only_errors_that_end_the_stream_count_as_a_lost_device() {
+        for (kind, lost) in [
+            (cpal::ErrorKind::DeviceNotAvailable, true),
+            (cpal::ErrorKind::StreamInvalidated, true),
+            (cpal::ErrorKind::HostUnavailable, true),
+            (cpal::ErrorKind::DeviceChanged, false),
+            (cpal::ErrorKind::RealtimeDenied, false),
+            (cpal::ErrorKind::Xrun, false),
+        ] {
+            let flag = Arc::new(AtomicBool::new(false));
+            on_stream_error(&flag)(cpal::Error::new(kind));
+            assert_eq!(flag.load(Ordering::Relaxed), lost, "{kind:?}");
+        }
     }
 }
 
