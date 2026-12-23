@@ -667,6 +667,17 @@ impl Desk {
         self.v.search_history_open = false;
         self.v.menu = None;
     }
+    /// A DJ card or link opens the DJ menu, or says why this account cannot use it.
+    pub fn open_dj_checked(&mut self, ctx: &mut Context) {
+        if self.dj_access == Some(true) {
+            self.open_dj();
+        } else {
+            if self.dj_access.is_none() {
+                self.jobs.dj_access();
+            }
+            ctx.toast(Some(Icon::Warning), tr(rustify_core::dj::UNAVAILABLE));
+        }
+    }
     fn dj_close(&mut self) {
         self.dj.open = false;
         self.dj.editing = false;
@@ -779,15 +790,30 @@ impl Desk {
         let over = ctx.input.pointer.is_some_and(|p| home.contains(p));
         let lit = ctx.animate_bool(id.with("lit"), self.dj.open || speaks || over, Tuning::SMOOTH).clamp(0., 1.).max(t);
         let tint = Color::hex(0x095bb5).fade(0.88 * lit);
+        let flat = ctx.theme.flat.is_some();
+        let panel_fade = smoothstep(0.0, 0.24, t);
         let mut shapes = vec![GlassShape::new(home, Corner::Capsule).tint(Some(tint))];
-        if t > 0.001 {
-            shapes.push(GlassShape::new(a, radius).tint(Some(tint.lerp(BLUE.fade(0.94), spread))));
+        if !flat && t > 0.001 {
+            shapes.push(GlassShape::new(a, radius).tint(Some(tint.lerp(BLUE.fade(0.94), spread).fade(panel_fade))));
         }
         let mut glass = Glass::group(shapes, ctx.theme.regular).fuse(fuse);
         ctx.prepare_glass(id, &mut glass, false);
         let mut ui = Ui::new(ctx, layer, id, a);
         ui.surface = Surface::Glass { dark: 1. };
         ui.painter().glass(&glass);
+        if flat && t > 0.001 {
+            // Flat surfaces cannot fuse, so paint the panel as one rounded shape.
+            // Otherwise its 8 px glass corner peeks out behind the larger gradient.
+            ui.opacity = panel_fade;
+            ui.painter().gradient(
+                a,
+                radius,
+                BLUE,
+                Color::hex(0x1e4f9b),
+                vec2(0.24, 1.),
+            );
+            ui.opacity = 1.;
+        }
         let speaking = speaks;
         let level = ui.ctx.animate(
             id.with("voice"),
@@ -808,13 +834,15 @@ impl Desk {
         if t > 0.36 {
             ui.interact(id.with("block"), a, Sense::Hover);
             ui.opacity = smoothstep(0.36, 0.88, t);
-            ui.painter().gradient(
-                a,
-                radius,
-                BLUE.fade(0.66 * spread),
-                Color::hex(0x1e4f9b).fade(0.86 * spread),
-                vec2(0.24, 1.),
-            );
+            if !flat {
+                ui.painter().gradient(
+                    a,
+                    radius,
+                    BLUE.fade(0.66 * spread),
+                    Color::hex(0x1e4f9b).fade(0.86 * spread),
+                    vec2(0.24, 1.),
+                );
+            }
             // The content is already laid out inside the liquid; the moving glass
             // outline reveals it instead of crossfading the whole panel in.
             let edge = (1. - smoothstep(0.65, 1., t)) * 36.;

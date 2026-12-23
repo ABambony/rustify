@@ -760,7 +760,9 @@ impl Desk {
         self.switch(r);
     }
     pub fn open(&mut self, ctx: &mut Context, u: &str) {
-        if let Some(r) = Route::link(u) {
+        if rustify_core::dj::is_uri(u) {
+            self.open_dj_checked(ctx);
+        } else if let Some(r) = Route::link(u) {
             self.go(r)
         } else if u == LOCAL {
             self.go(Route::Files)
@@ -1463,9 +1465,14 @@ impl Desk {
     }
 
     pub fn play_route(&mut self, ctx: &mut Context, r: Route) {
-        if r.uri() == rustify_core::dj::URI {
-            self.open_dj();
-            self.dj_pick(ctx);
+        // A pressed play button picks from DJ; opening the card only opens the menu.
+        if rustify_core::dj::is_uri(r.uri()) {
+            if self.dj_access == Some(true) {
+                self.open_dj();
+                self.dj_pick(ctx);
+            } else {
+                self.open_dj_checked(ctx);
+            }
             return;
         }
         self.dj.cancel();
