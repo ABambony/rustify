@@ -33,7 +33,7 @@ mod updater;
 mod worker;
 
 use model::*;
-use rust_glass::{input::Key, prelude::*};
+use rust_glass::{context::HostCommand, input::Key, prelude::*};
 use rustify_core::{
     actions, canvas,
     catalog::*,
@@ -97,12 +97,11 @@ impl Rustify {
         }
     }
     fn sync_tray_visibility(&self) {
-        if let Some(w) = &self.window {
-            let shown = w.is_visible() != Some(false) && w.is_minimized() != Some(true);
-            tray::set_visible(shown);
-        }
+        tray::set_visible(self.window.as_ref().is_some_and(|w| {
+            w.is_visible() != Some(false) && w.is_minimized() != Some(true)
+        }));
     }
-    fn pump_tray(&mut self) {
+    fn pump_tray(&mut self, ctx: &mut Context) {
         let mut show = false;
         let mut hide = false;
         let mut quit = false;
@@ -129,16 +128,9 @@ impl Rustify {
             }
         }
         if quit {
-            self.shutdown();
-            std::process::exit(0);
-        }
-        if show {
-            if let Some(w) = &self.window {
-                w.set_visible(true);
-                w.set_minimized(false);
-                w.focus_window();
-                w.request_redraw();
-            }
+            ctx.host_commands.push(HostCommand::Close);
+        } else if show {
+            ctx.show_window();
             tray::set_visible(true);
             if let Some(d) = self.desk.as_mut() {
                 d.v.transition = Transition::Reveal;
@@ -150,20 +142,19 @@ impl Rustify {
                 self.login_since = None;
             }
         } else if hide {
-            if let Some(w) = &self.window {
-                w.set_visible(false);
-            }
+            ctx.hide_window();
             tray::set_visible(false);
         }
     }
+    /// Everything that is quick. The slow rest is in `closed`, once the window is gone.
     fn shutdown(&mut self) {
         if let Some(d) = self.desk.as_mut() {
             d.save();
-            d.connect.close();
             d.player.stop();
             if let Some(r) = &d.presence {
                 r.clear()
             }
+            d.media = None;
         }
         tray::shutdown();
     }
@@ -343,7 +334,6 @@ impl App for Rustify {
     }
     fn minimized_update(&mut self) {
         self.sync_tray_visibility();
-        self.pump_tray();
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
             if let Some(media) = &mut d.media {
@@ -373,8 +363,21 @@ impl App for Rustify {
         self.window = Some(w);
         self.measure_display()
     }
+    fn window_dropped(&mut self) {
+        self.window = None;
+        tray::set_visible(false);
+    }
+    fn woken(&mut self, ctx: &mut Context) {
+        self.pump_tray(ctx)
+    }
+    fn closed(&mut self) {
+        if let Some(d) = &self.desk {
+            d.connect.close()
+        }
+    }
 
     fn setup(&mut self, ctx: &mut Context) {
+        tray::set_waker(ctx.waker());
         ctx.theme.dark = true;
         ctx.theme.accent = ACCENT;
         ctx.theme.body_size = 15.;
@@ -390,7 +393,6 @@ impl App for Rustify {
         ctx.request_repaint_after(Duration::from_millis(400));
         self.measure_display();
         self.sync_tray_visibility();
-        self.pump_tray();
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Auth::Ready(s) => {
@@ -471,7 +473,7 @@ fn run_app() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let _enter = rt.enter();
+    let entered = rt.enter();
     let app = Rustify {
         window: None,
         auth: Auth::Start("Sign in to listen on this device."),
@@ -485,6 +487,7 @@ fn run_app() -> Result<(), String> {
     let result = run(
         Options {
             title: "Rustify".into(),
+            app_id: "rustify".into(),
             icon: Some(chrome::app_icon()),
             size: (1340. * USUAL, 844. * USUAL),
             min_size: MIN_SIZE,
@@ -492,6 +495,9 @@ fn run_app() -> Result<(), String> {
         },
         app,
     );
+    drop(entered);
+    // Dropping the runtime would wait for a running file scan or an open folder dialog.
+    rt.shutdown_timeout(Duration::from_millis(250));
     drop(instance);
     result
 }

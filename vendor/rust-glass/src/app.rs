@@ -100,7 +100,15 @@ pub trait App {
     /// Service non-visual work at the interval requested above.
     fn minimized_update(&mut self) {}
     /// Retain the host window when native integration needs a live window handle.
+    /// Called again when a window that Wayland had to destroy to hide it is back.
     fn host_window(&mut self, window: Arc<Window>) { self.window_created(&window); }
+    /// The window is about to be destroyed, because Wayland cannot hide one or the app
+    /// ends there. Drop every handle from [`Self::host_window`], or it stays open.
+    fn window_dropped(&mut self) {}
+    /// A [`Waker`] was used. Runs at once, also while the window is hidden or gets no frames.
+    fn woken(&mut self, _ctx: &mut Context) {}
+    /// Called last, when the window is gone. Slow goodbyes belong here.
+    fn closed(&mut self) {}
     /// Called once, before the first frame. Load images here.
     fn setup(&mut self, _ctx: &mut Context) {}
     /// Describes the whole interface for this frame. Runs only when something
@@ -137,6 +145,8 @@ pub struct WindowIcon {
 pub struct Options {
     /// Window title.
     pub title: String,
+    /// Wayland app id and X11 window class: the name of the `.desktop` file.
+    pub app_id: String,
     /// Initial size in points. The window is made smaller if the screen is.
     pub size: (f32, f32),
     /// Smallest size in points.
@@ -165,6 +175,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             title: "rust-glass".into(),
+            app_id: String::new(),
             size: (1180.0, 780.0),
             min_size: (480.0, 360.0),
             vsync: true,
@@ -248,6 +259,37 @@ struct Live {
     ime: Option<Rect>,
 }
 
+/// What outlives a destroyed window, so that images and glyphs are still there in the next one.
+struct Parked {
+    gpu: Gpu,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Option<Renderer>,
+}
+
+/// Wayland has no way to hide a window.
+fn hides_by_closing(_el: &ActiveEventLoop) -> bool {
+    #[cfg(target_os = "linux")]
+    return winit::platform::wayland::ActiveEventLoopExtWayland::is_wayland(_el);
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Ends what a destroyed window was in the middle of, so that it does not go on in the next one.
+fn abandoned_input() -> Vec<Event> {
+    vec![Event::Focus(false), Event::PointerLeft, Event::Modifiers(Modifiers::default()), Event::Preedit(String::new(), None)]
+}
+
+#[test]
+fn a_press_does_not_outlive_its_window() {
+    let mut input = crate::input::Input::new();
+    let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+    input.begin(&[Event::PointerMoved(vec2(9.0, 9.0)), Event::PointerDown, Event::Modifiers(ctrl)], 0.0);
+    assert!(input.down);
+    input.begin(&abandoned_input(), 1.0);
+    assert!(!input.down && input.pointer.is_none(), "the release must not click what was under the pointer");
+    assert_eq!(input.modifiers, Modifiers::default());
+}
+
 /// Shortest time between frames that the GPU surface does not pace.
 const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
 
@@ -293,6 +335,8 @@ struct Host<A: App> {
     ctx: Context,
     options: Options,
     live: Option<Live>,
+    /// Set instead of `live` while the window is hidden on Wayland.
+    parked: Option<Parked>,
     proxy: EventLoopProxy<HostEvent>,
     events: Vec<Event>,
     start: Instant,
@@ -324,6 +368,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         ctx: Context::new(),
         options,
         live: None,
+        parked: None,
         proxy: el.create_proxy(),
         events: Vec::new(),
         start,
@@ -339,7 +384,9 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         trace: Trace::open(),
         window_dark: None,
     };
-    el.run_app(&mut host).map_err(|e| e.to_string())?;
+    let ran = el.run_app(&mut host).map_err(|e| e.to_string());
+    host.app.closed();
+    ran?;
     match host.error {
         Some(e) => Err(e),
         None => Ok(()),
@@ -347,7 +394,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
 }
 
 impl<A: App> Host<A> {
-    fn create(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
+    fn open_window(&mut self, el: &ActiveEventLoop) -> Result<(Arc<Window>, accesskit_winit::Adapter), String> {
         let o = &self.options;
         let attrs = Window::default_attributes()
             .with_decorations(self.app.decorations())
@@ -356,6 +403,8 @@ impl<A: App> Host<A> {
             .with_min_inner_size(LogicalSize::new(o.min_size.0, o.min_size.1))
             // Shown after the first frame, so there is no flash.
             .with_visible(false);
+        #[cfg(target_os = "linux")]
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, &o.app_id, &o.app_id);
         let attrs = match &o.icon {
             Some(i) => match winit::window::Icon::from_rgba(i.rgba.clone(), i.width, i.height) {
                 Ok(icon) => attrs.with_window_icon(Some(icon)),
@@ -367,13 +416,19 @@ impl<A: App> Host<A> {
             None => attrs,
         };
         let window = Arc::new(el.create_window(attrs).map_err(|e| e.to_string())?);
+        // Must exist before the window is shown.
+        let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
+        fit_on_screen(&window);
+        Ok((window, access))
+    }
+
+    fn create(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
+        let (window, access) = self.open_window(el)?;
+        let o = &self.options;
         let proxy = self.proxy.clone();
         self.ctx.set_waker(Waker(Arc::new(move || {
             let _ = proxy.send_event(HostEvent::Wake);
         })));
-        // Must exist before the window is shown.
-        let access = accesskit_winit::Adapter::with_event_loop_proxy(el, &window, self.proxy.clone());
-        fit_on_screen(&window);
         let open = |instance: wgpu::Instance, software: bool| {
             let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
             let gpu = if software {
@@ -442,6 +497,51 @@ impl<A: App> Host<A> {
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
         Ok(Live { window, gpu, surface, config, renderer, raster, cursor: Cursor::Default, access, ime: None })
+    }
+
+    fn hide(&mut self, el: &ActiveEventLoop) {
+        if !hides_by_closing(el) {
+            if let Some(l) = &self.live {
+                l.window.set_visible(false);
+            }
+            return;
+        }
+        let Some(Live { window, gpu, config, renderer, .. }) = self.live.take() else { return };
+        if window.fullscreen().is_none() {
+            let size = window.inner_size().to_logical(window.scale_factor());
+            self.options.size = (size.width, size.height);
+        }
+        self.app.window_dropped();
+        self.parked = Some(Parked { gpu, config, renderer });
+        self.events = abandoned_input();
+        self.ctx.set_accessibility(false);
+        self.window_dark = None;
+        self.was_animating = false;
+    }
+
+    /// Opens the window again after [`Self::hide`] destroyed it.
+    fn reopen(&mut self, el: &ActiveEventLoop) {
+        let Some(mut p) = self.parked.take() else { return };
+        let opened = self.open_window(el).and_then(|(window, access)| {
+            let surface = p.gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+            if !surface.get_capabilities(&p.gpu.adapter).formats.contains(&p.config.format) {
+                return Err("the surface has another format than the one before".into());
+            }
+            Ok((window, access, surface))
+        });
+        match opened {
+            Ok((window, access, surface)) => {
+                // Makes the first frame configure the surface.
+                p.config.width = 0;
+                self.app.host_window(window.clone());
+                let Parked { gpu, config, renderer } = p;
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, cursor: Cursor::Default, access, ime: None });
+            }
+            Err(e) => {
+                log::error!("the window stays hidden: {e}");
+                self.parked = Some(p);
+            }
+        }
     }
 
     fn frame(&mut self) {
@@ -629,13 +729,13 @@ impl<A: App> Host<A> {
                     }
                 }
                 HostCommand::OpenUrl(u) => open_url(&u),
-                HostCommand::Close => if self.app.close_requested(&mut self.ctx) { el.exit() },
-                HostCommand::Hide => {
-                    if let Some(l) = &self.live {
-                        l.window.set_visible(false);
-                    }
-                }
+                HostCommand::Close => if self.app.close_requested(&mut self.ctx) {
+                    self.hide(el);
+                    el.exit();
+                },
+                HostCommand::Hide => self.hide(el),
                 HostCommand::Show => {
+                    self.reopen(el);
                     if let Some(l) = &self.live {
                         l.window.set_visible(true);
                         l.window.set_minimized(false);
@@ -723,12 +823,14 @@ fn shortcut_letters_follow_non_latin_key_positions() {
 }
 
 impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
-    fn user_event(&mut self, _: &ActiveEventLoop, ev: HostEvent) {
+    fn user_event(&mut self, el: &ActiveEventLoop, ev: HostEvent) {
         use accesskit_winit::WindowEvent as W;
         let ev = match ev {
             HostEvent::Access(ev) => ev,
             HostEvent::Wake => {
                 self.redraw = true;
+                self.app.woken(&mut self.ctx);
+                self.run_commands(el);
                 return;
             }
         };
@@ -745,7 +847,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.live.is_some() {
+        if self.live.is_some() || self.parked.is_some() {
             return;
         }
         match self.create(el) {
@@ -769,7 +871,11 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, ev: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        // The app has shut down, or this is the rest of a window that was destroyed to hide it.
+        if el.exiting() || self.live.as_ref().is_none_or(|l| l.window.id() != id) {
+            return;
+        }
         if let Some(l) = &mut self.live {
             l.access.process_event(&l.window, &ev);
         }
@@ -789,6 +895,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         match ev {
             WindowEvent::CloseRequested => {
                 if self.app.close_requested(&mut self.ctx) {
+                    self.hide(el);
                     el.exit();
                     return;
                 }
@@ -892,11 +999,16 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.run_commands(el);
-        let Some(live) = &mut self.live else { return };
+        if el.exiting() {
+            return;
+        }
         let now = Instant::now();
+        let hidden = match &self.live {
+            Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
+            None => self.parked.is_some(),
+        };
         if let Some(dt) = self.app.minimized_interval()
-            && (live.window.is_minimized() == Some(true)
-                || live.window.is_visible() == Some(false))
+            && hidden
         {
             if now.duration_since(self.last) >= dt {
                 self.last = now;
@@ -907,6 +1019,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             el.set_control_flow(ControlFlow::WaitUntil(self.last + dt));
             return;
         }
+        let Some(live) = &mut self.live else { return el.set_control_flow(ControlFlow::Wait) };
         if self.wake_at.is_some_and(|at| at <= now) {
             self.wake_at = None;
             self.redraw = true;
