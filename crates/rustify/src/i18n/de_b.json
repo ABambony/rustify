@@ -517,5 +517,11 @@
  "Load local lyrics": "Lokalen Songtext laden",
  "Set custom cover": "Eigenes Cover w?hlen",
  "Remove custom cover": "Eigenes Cover entfernen",
- "Couldn't use this image": "Dieses Bild konnte nicht verwendet werden"
+ "Couldn't use this image": "Dieses Bild konnte nicht verwendet werden",
+ "Startup and window behavior": "Start und Fensterverhalten",
+ "Launch Rustify on Windows startup": "Rustify beim Windows-Start öffnen",
+ "No": "Nein",
+ "Yes": "Ja",
+ "Minimized": "Minimiert",
+ "Couldn’t change Windows startup settings.": "Windows-Autostart konnte nicht geändert werden."
 }

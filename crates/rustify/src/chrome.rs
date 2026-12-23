@@ -23,6 +23,20 @@ extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
+pub fn show_minimized(w: &Window) {
+    if let Ok(handle) = w.window_handle() {
+        if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+            unsafe {
+                let _ = ShowWindow(HWND(raw.hwnd.get() as _), SW_SHOWMINNOACTIVE);
+            }
+            return;
+        }
+    }
+    w.set_visible(true);
+    w.set_minimized(true);
+}
+
 /// Zoom of the interface in percent. The title strip grows with it, and the hit test below
 /// learns it from here.
 #[cfg(windows)]

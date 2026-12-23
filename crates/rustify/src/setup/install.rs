@@ -55,7 +55,7 @@ pub fn registered() -> Option<PathBuf> {
 
 // Shell links expand DOS short names. The target itself may already have
 // been moved aside during uninstall, so resolve only the directory.
-fn same_target(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_target(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -298,6 +298,10 @@ fn remove_installed() -> Result<()> {
     let helper = folder(&FOLDERID_System)?.join(r"WindowsPowerShell\v1.0\powershell.exe");
     let retired = exe.with_file_name(format!("{}.uninstall", uuid::Uuid::new_v4()));
     fs::rename(&exe, &retired)?;
+    if let Err(e) = crate::autostart::clear_for(&exe) {
+        fs::rename(&retired, &exe)?;
+        return Err(e.into());
+    }
     // The running image stays locked until this window exits. Pass paths as
     // data, and remove only our renamed image and its now-empty directory.
     let cleanup = Command::new(helper)
