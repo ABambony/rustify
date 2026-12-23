@@ -13,3 +13,7 @@ rustify-audio = { path = "../rustify-audio" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# Its silent output, so tests of the whole player are not heard.
+rustify-audio = { path = "../rustify-audio", features = ["lab"] }

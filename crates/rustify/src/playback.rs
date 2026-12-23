@@ -380,7 +380,7 @@ impl Desk {
         self.cover_squashed(ui, b, &old.unwrap_or(t).art, false, Icon::Music, 1., angle.sin() * 0.4)
     }
     /// Title over artists for the current track. Without one it offers Liked Songs.
-    fn track_line(&mut self, ui: &mut Ui, mut a: Rect, size: f32) {
+    pub fn track_line(&mut self, ui: &mut Ui, mut a: Rect, size: f32) {
         if a.width() < 24. {
             return;
         }
@@ -442,7 +442,7 @@ impl Desk {
         }
         self.v.right_targets.push((a, Menu::track(t.clone(), None)));
         let (r, h) = hit(ui, "title", top, name(&t));
-        text(ui, top, name(&t), size, Weight::Semibold, WHITE.lerp(ACCENT, h));
+        text(ui, top, name(&t), size, Weight::Semibold, WHITE.lerp(accent_color(), h));
         if r.clicked() {
             self.expand_player()
         }
@@ -466,7 +466,7 @@ impl Desk {
     /// Shuffle, previous, play, next, repeat around `mid`. `k` scales the buttons.
     pub fn transport(&mut self, ui: &mut Ui, mid: Vec2, k: f32) {
         let a = self.audio.clone();
-        if play(ui, "play", Rect::from_center_size(mid, Vec2::splat(44. * k)), a.is_playing(), a.audio_loading || self.v.pending_play.is_some()) {
+        if play_in(ui, "play", Rect::from_center_size(mid, Vec2::splat(44. * k)), a.is_playing(), a.audio_loading || self.v.pending_play.is_some(), true) {
             self.toggle()
         }
         // The DJ decides the order of its set, and its speech can be skipped.
@@ -478,13 +478,19 @@ impl Desk {
             RepeatMode::Context => (Icon::Repeat, tr("Repeating all")),
             RepeatMode::Track => (Icon::RepeatOne, tr("Repeating this song")),
         };
+        let flat = css::spotify();
         for (dx, i, label, on, shown) in [
             (-104f32, Icon::Shuffle, tr("Shuffle"), a.shuffle, !dj),
             (-54., Icon::Backward, tr("Previous"), false, true),
             (54., Icon::Forward, tr("Next"), false, true),
             (104., repeat, repeats, !dj && a.repeat != RepeatMode::Off, !dj || speaks),
         ] {
-            if shown && icon(ui, dx as i32, Rect::from_center_size(mid + vec2(dx * k, 0.), Vec2::splat(38. * k)), i, label, on) {
+            let drawn = match i {
+                Icon::Backward if flat => Icon::SkipBack,
+                Icon::Forward if flat => Icon::SkipForward,
+                i => i,
+            };
+            if shown && icon(ui, dx as i32, Rect::from_center_size(mid + vec2(dx * k, 0.), Vec2::splat(38. * k)), drawn, label, on) {
                 match i {
                     Icon::Shuffle => self.toggle_shuffle_active(),
                     Icon::Backward => self.skip(-1),
@@ -863,7 +869,7 @@ impl Desk {
         }
     }
     /// What comes next. The current track stays out, the player already shows it.
-    fn queue(&mut self, ui: &mut Ui) {
+    pub fn queue(&mut self, ui: &mut Ui) {
         let audio = self.audio.clone();
         if audio.upcoming.is_empty() {
             state(ui, Icon::Queue, tr("Nothing up next"), tr("Right-click a song to queue it"), None);

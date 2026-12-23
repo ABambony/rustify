@@ -211,6 +211,9 @@ impl Desk {
             extra.language = Some(crate::i18n::Language::detect());
         }
         crate::i18n::set(extra.language.unwrap_or_default());
+        if std::mem::take(&mut extra.no_sweep) {
+            extra.lyric_mode = LyricMode::Line;
+        }
         let discord_migrated = extra.migrate_discord_default();
         let search_history_migrated = !extra.search_history_v2;
         if search_history_migrated {
@@ -220,6 +223,7 @@ impl Desk {
         extra.validate_eq();
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
+        let skin = extra.skin.unwrap_or_default();
         let account = s.username().unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         let jobs = Jobs {
@@ -295,13 +299,14 @@ impl Desk {
             pending: None,
             art: Art::default(),
             movie: Default::default(),
+            mixer: Default::default(),
             updater: Default::default(),
             news: updater::News::startup(),
             v: View::default(),
             #[cfg(not(feature = "lab"))]
-            look: Look::default(),
+            look: Look::of(skin),
             #[cfg(feature = "lab")]
-            look: lab::look(),
+            look: if skin == Skin::Glass { lab::look() } else { Look::of(skin) },
             #[cfg(feature = "lab")]
             lab: Default::default(),
         };
@@ -538,7 +543,14 @@ impl Desk {
             self.v.forward.clear();
             self.switch(r)
         } else {
-            self.v.expanded = false
+            self.v.expanded = false;
+            self.uncover()
+        }
+    }
+    /// Closes the lyrics where they lie over the page.
+    fn uncover(&mut self) {
+        if css::spotify() && self.v.pane == Pane::Lyrics {
+            self.v.pane = Pane::None
         }
     }
     pub fn switch(&mut self, r: Route) {
@@ -546,6 +558,7 @@ impl Desk {
         self.v.search_history_open = false;
         self.v.editing = false;
         self.v.expanded = false;
+        self.uncover();
         // The field may be gone from the next page, and only it could clear this.
         self.v.searching = false;
         self.v.search_at = None;
@@ -1336,10 +1349,8 @@ impl Desk {
         if tracks.is_empty() {
             return;
         }
-        let start = ts
-            .get(idx)
-            .and_then(|t| tracks.iter().position(|x| x.uri == t.uri))
-            .unwrap_or(0);
+        // By place, not by song: a list may have the same one twice.
+        let start = ts.iter().take(idx).filter(|t| !self.track_blocked(t)).count().min(tracks.len() - 1);
         self.player
             .play_context(label.into(), uri.into(), tracks, start)
     }
@@ -1553,6 +1564,7 @@ impl Desk {
         self.sync_connect(ctx);
         let local = self.player.snapshot();
         self.local = local.clone();
+        self.mix_tick();
         let remote_id = self.active_remote_id(local.as_ref());
         if remote_id.is_some() && self.v.connect_remote.is_empty() && local.ab_repeat != rustify_player::AbRepeat::Off {
             self.player.send(PlayerCommand::SetAbRepeat {

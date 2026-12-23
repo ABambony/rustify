@@ -4,18 +4,18 @@ use super::*;
 use rust_glass::geometry::lerp;
 
 /// Width of the library when it is folded to covers.
-const RAIL: f32 = 70.;
+pub const RAIL: f32 = 70.;
 /// The narrowest library with names. How wide it gets is up to the page.
 const SHELF_MIN: f32 = 280.;
 /// The page next to the library keeps this, however far the edge between them is dragged.
-const PAGE_MIN: f32 = 420.;
+pub const PAGE_MIN: f32 = 420.;
 /// Between a panel and the page next to it, on top of the margin.
 const GUTTER: f32 = 12.;
 /// Narrower windows fold the library by themselves, and with the inspector open already these.
 const NARROW: f32 = 940.;
 const NARROW_WITH_PANE: f32 = 1100.;
 const PLAYER: f32 = 980.;
-const SLIDE: Tuning = Tuning::new(0.28, 1.);
+pub const SLIDE: Tuning = Tuning::new(0.28, 1.);
 const ZOOM_NEEDS_ROOM: &str = "Make the window larger to zoom in further.";
 
 /// Width of the library when its edge is dragged to `w`, with `room` for it. `None` folds it: there
@@ -97,7 +97,7 @@ impl Desk {
                 ctx.toast(Some(Icon::Info), tr(ZOOM_NEEDS_ROOM))
             }
         }
-        if ctx.input.take_key(Key::Escape) {
+        if !self.editing_mix() && ctx.input.take_key(Key::Escape) {
             self.escape(ctx);
             return;
         }
@@ -105,6 +105,7 @@ impl Desk {
             || self.dj.editing
             || self.v.artist_modal.is_some()
             || self.v.credits.is_some()
+            || self.editing_mix()
         {
             return;
         }
@@ -287,10 +288,17 @@ impl Desk {
         #[cfg(feature = "lab")]
         self.lab_keys(ctx);
         let show_news = self.begin(ctx);
+        css::set_skin(self.extra.skin.unwrap_or_default());
         self.look.apply(ctx);
         css::apply_to_context(ctx, ACCENT);
-        self.backdrop(ctx, g);
-        self.layout(ctx);
+        if css::spotify() {
+            let all = ctx.screen;
+            ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
+            self.spotify_layout(ctx)
+        } else {
+            self.backdrop(ctx, g);
+            self.layout(ctx)
+        }
         self.overlays(ctx, show_news);
         #[cfg(feature = "lab")]
         self.tuner(ctx);
@@ -306,15 +314,7 @@ impl Desk {
             self.v.last_pane = self.v.pane;
         }
         let most = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN;
-        let room = most - if side_open { t.side + gap } else { 0. };
-        // Zoom leaves the smallest window a hair short of its size.
-        let fits = room > SHELF_MIN - 0.5;
-        self.v.library_stuck = most <= SHELF_MIN - 0.5;
-        // What is opened by hand in a narrow window folds again with the next wide one.
-        self.v.library_narrow = s.width() < if side_open { NARROW_WITH_PANE } else { NARROW };
-        self.v.library_open &= self.v.library_narrow;
-        let edge = (fits && !self.v.fullscreen).then(|| self.pull_library(ctx, room));
-        self.v.rail = !fits || if self.v.library_narrow { !self.v.library_open } else { self.extra.compact };
+        let (edge, room) = self.fit_library(ctx, most, side_open);
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
         let pane = slide(ctx, "inspector", side_open);
@@ -395,8 +395,22 @@ impl Desk {
         self.library_menu(ctx);
         self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar_w })
     }
+    /// Folds the library where the window has no room for it. `most` is what it may take while no
+    /// side panel is open. Returns its edge, unless that is stuck, and the room there is for it.
+    pub fn fit_library(&mut self, ctx: &mut Context, most: f32, side_open: bool) -> (Option<Response>, f32) {
+        let room = most - if side_open { self.look.side + self.look.gap } else { 0. };
+        // Zoom leaves the smallest window a hair short of its size.
+        let fits = room > SHELF_MIN - 0.5;
+        self.v.library_stuck = most <= SHELF_MIN - 0.5;
+        // What is opened by hand in a narrow window folds again with the next wide one.
+        self.v.library_narrow = ctx.screen.width() < if side_open { NARROW_WITH_PANE } else { NARROW };
+        self.v.library_open &= self.v.library_narrow;
+        let edge = (fits && !self.v.fullscreen).then(|| self.pull_library(ctx, room));
+        self.v.rail = !fits || if self.v.library_narrow { !self.v.library_open } else { self.extra.compact };
+        (edge, room)
+    }
     /// Width of the library when it is open.
-    fn library_width(&self, room: f32) -> f32 {
+    pub fn library_width(&self, room: f32) -> f32 {
         let w = if self.extra.library_width > 0. { self.extra.library_width } else { self.look.side };
         w.clamp(SHELF_MIN, room.max(SHELF_MIN))
     }
@@ -445,7 +459,7 @@ impl Desk {
         r
     }
     /// The gap between the library and the page. It shows a line while it can be dragged.
-    fn library_edge(&mut self, ctx: &mut Context, shelf: Rect, r: Option<Response>, room: f32) {
+    pub fn library_edge(&mut self, ctx: &mut Context, shelf: Rect, r: Option<Response>, room: f32) {
         let gap = self.look.gap;
         let a = rect(shelf.right() - 4., shelf.top(), gap + 4., shelf.height());
         self.v.library_edge = if r.is_some() { a } else { Rect::default() };
@@ -470,6 +484,7 @@ impl Desk {
         self.menu(ctx);
         self.credits_modal(ctx);
         self.artist_modal(ctx);
+        self.mix_editor(ctx);
         if show_news {
             if self.news.as_mut().is_some_and(|news| news.show(ctx)) {
                 self.news = None;
@@ -482,7 +497,7 @@ impl Desk {
     }
     /// The page of the current route with its transitions. `insets` keep room for bars that
     /// float over `body`, `fade` dissolves the edges.
-    fn content(
+    pub fn content(
         &mut self,
         ctx: &mut Context,
         body: Rect,
@@ -607,7 +622,7 @@ impl Desk {
         // Between the library and the page a cover flies over the glass, not under it.
         let over = self.v.cover_morph.as_ref().is_some_and(|m| [m.from, m.to].iter().any(|r| r.width() > 1. && r.left() < body.left() - GUTTER));
         region(ctx, "content", body, |ui| {
-            let clip = body.expand(42.);
+            let clip = if css::spotify() { body.expand2(vec2(spotify::SIDE, 0.)) } else { body.expand(42.) };
             ui.clip = clip;
             if let Some((_, _, inn, _)) = slide {
                 if old_a > 0.001 {
@@ -646,6 +661,7 @@ impl Desk {
                 insets,
                 fade,
             );
+            self.v.page_scroll = page_scroll;
             ui.opacity = 1.;
             if !over {
                 self.draw_cover_morph(ui, Some(body), hero, p.is_some(), page_scroll)
@@ -732,7 +748,7 @@ impl Desk {
         }
     }
     /// What was opened from the search before, below its field while that is empty.
-    fn recent_searches(&mut self, ctx: &mut Context) {
+    pub fn recent_searches(&mut self, ctx: &mut Context) {
         const LINE: f32 = 52.;
         let t = ctx.animate_bool(Id::new("recent-searches"), self.v.search_history_open, Tuning::SNAP);
         if t <= 0.001 && !self.v.search_history_open {
@@ -841,7 +857,7 @@ impl Desk {
         };
         self.cover(ui, a, &art, true, Icon::User);
         let on = self.route == Route::Settings;
-        ui.painter().stroke(a.expand(2.), Corner::Capsule, 1.5, Color::white(h * 0.8).lerp(ACCENT, on as u8 as f32));
+        ui.painter().stroke(a.expand(2.), Corner::Capsule, 1.5, Color::white(h * 0.8).lerp(accent_color(), on as u8 as f32));
         if r.hovered && self.v.rail {
             beside(ui, r.id, a, tr("Profile and settings"))
         } else if r.hovered {

@@ -1,7 +1,8 @@
+use crate::model::Skin;
 use rust_glass::{prelude::*, winit::window::Window};
 use rustify_core::user_data;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
@@ -55,10 +56,50 @@ impl CustomTheme {
     pub fn has_custom_bg(&self) -> bool {
         self.bg_top.is_some() || self.bg_bottom.is_some()
     }
+    /// Colors of the Spotify desktop app.
+    fn spotify() -> Self {
+        let gray = |hex| Some(Color::hex(hex));
+        let (green, clear) = (Some(Color::hex(0x1ed760)), Some(Color::TRANSPARENT));
+        Self {
+            bg_top: gray(0),
+            bg_bottom: gray(0),
+            bg_glow: clear,
+            accent: green,
+            text: gray(0xffffff),
+            muted: gray(0xb3b3b3),
+            faint: gray(0x7c7c7c),
+            ink: gray(0),
+            button_bg: gray(0x2a2a2a),
+            button_hover_bg: gray(0x3a3a3a),
+            button_border: clear,
+            button_active_bg: gray(0xffffff),
+            button_active_color: gray(0),
+            play_bg: green,
+            play_color: gray(0),
+            icon_hover_bg: clear,
+            surface_bg: gray(0x1f1f1f),
+            surface_border: clear,
+            ..Default::default()
+        }
+    }
+    /// These colors, and those of `base` where there are none.
+    fn over(self, base: Self) -> Self {
+        macro_rules! merge {
+            ($($field:ident)*) => { Self { $($field: self.$field.or(base.$field)),* } };
+        }
+        merge!(bg_top bg_bottom bg_glow wallpaper_opacity bg_overlay_opacity accent text muted faint ink
+            button_bg button_bg_bottom button_hover_bg button_color button_border button_opacity
+            button_active_bg button_active_bg_bottom button_active_color play_bg play_bg_bottom play_color
+            icon_color icon_hover_bg surface_bg surface_bg_bottom surface_border surface_opacity
+            glass_tint glass_opacity blur)
+    }
 }
 
 thread_local! {
     static ACTIVE_THEME: RefCell<CustomTheme> = RefCell::new(CustomTheme::default());
+    /// What the listener's own file says, without the colors of the version below it.
+    static OWN: Cell<CustomTheme> = Cell::new(CustomTheme::default());
+    static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
 }
 
 pub fn active() -> CustomTheme {
@@ -66,7 +107,20 @@ pub fn active() -> CustomTheme {
 }
 
 pub fn set_active(theme: CustomTheme) {
+    OWN.set(theme);
+    let theme = if spotify() { theme.over(CustomTheme::spotify()) } else { theme };
     ACTIVE_THEME.with(|cell| *cell.borrow_mut() = theme);
+}
+
+/// Whether the Spotify version of the interface is drawn.
+pub fn spotify() -> bool {
+    SKIN.get() == Skin::Spotify
+}
+
+pub fn set_skin(skin: Skin) {
+    if SKIN.replace(skin) != skin {
+        set_active(OWN.get())
+    }
 }
 
 pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
