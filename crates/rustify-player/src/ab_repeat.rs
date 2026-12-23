@@ -132,7 +132,7 @@ fn ab_repeat_synthetic_wav_output() {
     let fixture = Fixture(path);
     std::fs::write(&fixture.0, bytes).unwrap();
     let decoder = StreamDecoder::file(&fixture.0).unwrap();
-    let output = Player::play_decoder(decoder, 3000, None, Arc::new(EqShared::new()), 0.0).unwrap();
+    let output = Player::play_decoder(decoder, 3000, None, Arc::new(EqShared::new()), 0.0, "").unwrap();
     output.pause();
     let mut state = AbRepeat::Off;
     assert!(state.apply(AbRepeatAction::SetStart, 200, 3000));

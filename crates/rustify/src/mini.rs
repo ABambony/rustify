@@ -1040,7 +1040,11 @@ mod tests {
         wav.extend(2u16.to_le_bytes()); wav.extend(16u16.to_le_bytes());
         wav.extend(b"data"); wav.extend(32000u32.to_le_bytes()); wav.extend(vec![0u8;32000]);
         let fixture=[b"ID3\x03\0\0".as_slice(),&size,&tag,&wav].concat();
-        let path=std::env::temp_dir().join(format!("rustify-mini-png-{}-{}.wav",std::process::id(),
+        #[cfg(unix)]
+        let tmp = std::env::temp_dir().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let tmp = std::env::temp_dir();
+        let path=tmp.join(format!("rustify-mini-png-{}-{}.wav",std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::write(&path,&fixture).unwrap();
         let result=decode_local_cover(&path);
@@ -1196,7 +1200,11 @@ mod tests {
 
     #[test]
     fn explicit_local_lyrics_request_and_track_switch_discard_stale_content(){
-        let dir=std::env::temp_dir().join(format!("mini-lyrics-{}-{}",std::process::id(),
+        #[cfg(unix)]
+        let tmp = std::env::temp_dir().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        let tmp = std::env::temp_dir();
+        let dir=tmp.join(format!("mini-lyrics-{}-{}",std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
         let first=dir.join("first.wav");let second=dir.join("second.wav");
