@@ -952,10 +952,11 @@ struct ImageEntry {
     /// Loaded for another artwork quality, and not asked for since.
     old: bool,
 }
-// Base RGBA surfaces, before GPU mipmaps, which add a third. Holds about 80 covers of 640 px: at a
-// scale of 2 that is a page of cards next to the library as a grid, and some to scroll back to.
-const ART_BUDGET: usize = 128 * 1024 * 1024;
-const MAX_PENDING_ART: usize = 24;
+// Base RGBA surfaces, before GPU mipmaps, which add a third. Keep the memory
+// cache small; older covers reload quickly from the on-disk cover cache.
+const ART_BUDGET: usize = 64 * 1024 * 1024;
+const MAX_ART_IMAGES: usize = 96;
+const MAX_PENDING_ART: usize = 16;
 
 #[derive(Default)]
 pub struct Art {
@@ -1049,7 +1050,7 @@ impl Art {
     }
     pub fn trim(&mut self, ctx: &mut Context) {
         loop {
-            let full = self.bytes > ART_BUDGET || self.images.len() > 160;
+            let full = self.bytes > ART_BUDGET || self.images.len() > MAX_ART_IMAGES;
             let Some(key) = self
                 .images
                 .iter()

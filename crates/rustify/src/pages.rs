@@ -441,12 +441,22 @@ impl Desk {
         if let Some(r) = &album {
             self.ensure(r)
         }
-        match album.and_then(|r| self.pages.get(&r).cloned()).as_deref() {
+        match album.as_ref().and_then(|r| self.pages.get(r).cloned()).as_deref() {
             Some(Page::Album(a)) if a.tracks.len() > 1 => {
                 section_title(ui, &tf("From {title}", &[("title", &a.title)]));
                 self.rows(ui, Rows { name: &a.title, uri: &a.uri, tracks: &a.tracks, order: None, own: None, limit: usize::MAX, art: false })
             }
-            _ => self.rows(ui, alone),
+            _ => {
+                // Wait for the album page instead of briefly flashing the
+                // single-track fallback (with cover) before the album rows.
+                if album
+                    .as_ref()
+                    .is_some_and(|r| !self.pages.contains_key(r) && !self.errors.contains_key(r))
+                {
+                    return;
+                }
+                self.rows(ui, alone)
+            }
         }
     }
     /// Where the cover of a page head is while the page is not scrolled.

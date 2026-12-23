@@ -4,6 +4,7 @@ mod artist_modal;
 mod autostart;
 mod chrome;
 mod connect;
+mod cover_cache;
 mod credits;
 mod css;
 mod debug_info;
