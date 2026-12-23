@@ -41,6 +41,9 @@ pub(crate) struct Editor {
     pub(crate) previewing: bool,
     /// When the automatic preview ends, in context seconds.
     pub(crate) preview_until: Option<f64>,
+    /// Draft changed while previewing; replay after a short debounce.
+    pub(crate) preview_at: Option<f64>,
+    pub(crate) preview_dirty: bool,
 }
 pub struct Mixer {
     pub(crate) tempos: HashMap<String, Tempo>,
@@ -72,30 +75,40 @@ impl Drop for Mixer {
 }
 /// Loudness of the song that leaves (0) or comes (1) when `u` of the transition is over.
 fn gain(which: usize, volume: VolumeBlend, u: f32) -> f32 {
-    let u = if which == 0 { 1. - u } else { u }.clamp(0., 1.);
+    let p = u.clamp(0., 1.);
+    let u = if which == 0 { 1. - p } else { p };
+    let smooth = |x: f32| x * x * (3. - 2. * x);
     match volume {
         VolumeBlend::Smooth => (u * std::f32::consts::FRAC_PI_2).sin(),
         VolumeBlend::Linear => u,
         VolumeBlend::Overlap => (u * 3.).min(1.),
         VolumeBlend::Cut => (u >= 0.5) as u8 as f32,
+        VolumeBlend::FadeInFadeOut => smooth(u),
+        VolumeBlend::CutInFadeOut => {
+            if which == 0 { 1. - smooth(p) } else { (3. * p).min(1.) }
+        }
+        VolumeBlend::FadeInCutOut => {
+            if which == 0 { 1. - ((p - 0.66) / 0.34).clamp(0., 1.) } else { smooth(p) }
+        }
+        VolumeBlend::FadeInFastOut => {
+            if which == 0 { u.powf(1.5) } else { p * p }
+        }
+        VolumeBlend::SlowInFastOut => {
+            if which == 0 { u.sqrt() } else { p * p }
+        }
+        VolumeBlend::Switcheroo => u.powi(4),
     }
 }
+
 /// Name Spotify shows for a transition, `Auto` when nothing is stored for the pair.
 pub fn transition_name(t: Option<&Transition>) -> &'static str {
-    let Some(t) = t else { return "Auto" };
-    if let Some(preset) = t.preset {
-        return preset.label();
+    match t {
+        None => "Auto",
+        Some(t) => match t.preset {
+            Some(preset) => preset.label(),
+            None => "Custom",
+        },
     }
-    if t.shift != [0; 2] {
-        return "Custom";
-    }
-    PRESETS
-        .iter()
-        .find(|p| {
-            let s = p.transition();
-            (s.volume, s.eq, s.filter) == (t.volume, t.eq, t.filter)
-        })
-        .map_or("Custom", |p| p.label())
 }
 /// The key of a song on the Camelot wheel, in the color of its place there.
 pub fn key_chip(ui: &mut Ui, a: Rect, t: &Tempo) {
@@ -115,7 +128,14 @@ impl Desk {
         self.extra.mixes.get(list).is_some_and(|m| m.on)
     }
     pub fn toggle_mix(&mut self, list: &str) {
-        self.extra.mixes.entry(list.into()).or_default().on ^= true;
+        let m = self.extra.mixes.entry(list.into()).or_default();
+        m.on ^= true;
+        let on = m.on;
+        if on {
+            // Mixed playlists play in their own order, as Spotify does when Mix is turned on.
+            self.player.set_shuffle(false);
+            self.extra.playlist_sort.insert(list.into(), PlaylistSortSetting::new(PlaylistSort::Custom));
+        }
         self.save()
     }
     pub fn tempo(&self, uri: &str) -> Option<&Tempo> {
@@ -149,6 +169,8 @@ impl Desk {
         e.undo.push(e.draft);
         e.redo.clear();
         e.draft = next;
+        e.preview_dirty = true;
+        e.preview_at = None;
     }
     pub(crate) fn undo_draft(e: &mut Editor) {
         if let Some(prev) = e.undo.pop() {
@@ -311,29 +333,26 @@ impl Desk {
         }
         let stored = self.chosen(list, &from.uri, &to.uri);
         let label = tr(transition_name(stored.as_ref()));
-        let w = ui.ctx.measure(label, 13., Weight::Semibold).x + 42.;
-        let b = sub(a, 0., 3., w, 30.);
-        let mixing = self.local.mixing && self.local.context_uri == list && [from, to].iter().any(|t| self.current(&t.uri));
+        let w = ui.ctx.measure(label, 13.5, Weight::Medium).x + 42.;
+        let b = sub(a, 0., 4., w, 28.);
         let editing = self.editing_pair(list, &from.uri, &to.uri);
-        let active = mixing || editing;
-        let line = |y: f32| sub(a, 19., y, 1., 3.);
-        ui.painter().fill(line(0.), 0., Color::white(0.2));
-        ui.painter().fill(line(33.), 0., Color::white(0.2));
+        let line = |y: f32| sub(a, 19., y, 1., 3.5);
+        ui.painter().fill(line(0.), 0., Color::white(0.1));
+        ui.painter().fill(line(32.5), 0., Color::white(0.1));
         let (r, h) = hit(ui, id, b, &tf("Transition: {name}", &[("name", label)]));
-        let bg = if active { Color::WHITE.lerp(Color::WHITE, h * 0.2) } else { Color::white(0.1 + 0.08 * h) };
+        let bg = if editing { Color::WHITE } else { Color::white(0.1 + 0.07 * h) };
         ui.painter().fill(b, 8., bg);
-        let c = if active { Color::hex(0x121212) } else { text_color() };
-        ui.painter().icon(vec2(b.left() + 18., b.center().y), 15., Icon::Transition, c);
-        let l = ui.layout_text(label, &TextStyle::new(13.).weight(Weight::Semibold));
+        let c = if editing { Color::hex(0x121212) } else { text_color() };
+        ui.painter().icon(vec2(b.left() + 18., b.center().y), 15., if editing { Icon::Pencil } else { Icon::Transition }, c);
+        let l = ui.layout_text(label, &TextStyle::new(13.5).weight(Weight::Medium));
         ui.painter().text(vec2(b.left() + 32., (b.center().y - l.size.y * 0.5).round()), &l, c);
-        let d = press(ui, &r);
-        let _ = d;
         if r.clicked() {
             let songs = [from.clone(), to.clone()];
             // So that it is there when the listener wants to hear it.
             self.player.prefetch(&to.uri);
             let stored = self.extra.mixes.get(list).and_then(|m| m.pairs.get(&pair(&from.uri, &to.uri))).copied();
             self.v.pane = Pane::None;
+            let pair_songs = songs.clone();
             self.mixer.editor = Some(Editor {
                 list: list.into(),
                 songs,
@@ -346,7 +365,16 @@ impl Desk {
                 redo: Vec::new(),
                 previewing: false,
                 preview_until: None,
+                preview_at: None,
+                preview_dirty: false,
             });
+            if let Some(blend) = self.planned([&pair_songs[0], &pair_songs[1]], stored.as_ref()) {
+                self.listen_pair(list, &pair_songs, &blend);
+                if let Some(e) = self.mixer.editor.as_mut() {
+                    e.previewing = true;
+                    e.preview_until = Some(ui.ctx.time + 3. + blend.length_ms as f64 / 1000. + 1.5);
+                }
+            }
         }
     }
 
@@ -406,6 +434,7 @@ impl Desk {
             if beats != 0 {
                 let mut moved = e.draft.unwrap_or_else(|| self.automatic(&blend));
                 moved.shift[n] += beats;
+                moved.preset = None;
                 // At the end of the song there is nowhere further to go.
                 if self.planned([a, b], Some(&moved)).is_some_and(|p| (p.leave_ms, p.enter_ms) != (blend.leave_ms, blend.enter_ms)) {
                     e.draft = Some(moved)
@@ -419,10 +448,10 @@ impl Desk {
         for chunk in choices.chunks(6) {
             let line = row(ui, 34.);
             let mut x = 0.;
-            for (n, (name, preset)) in chunk.iter().enumerate() {
+            for (name, preset) in chunk.iter() {
                 let label = tr(name);
                 let w = ui.ctx.measure(label, 13., Weight::Semibold).x + 28.;
-                if chip(ui, ("glass-preset", chunk.as_ptr() as usize, n), sub(line, x, 0., w, 32.), label, 13., shown == *name) {
+                if chip(ui, ("glass-preset", *name), sub(line, x, 0., w, 32.), label, 13., shown == *name) {
                     e.draft = preset.map(|p| p.transition());
                 }
                 x += w + 6.;
@@ -437,18 +466,18 @@ impl Desk {
         let mut n = bars.iter().position(|n| *n == t.bars).unwrap_or(2);
         setting(ui, tr("Length in bars"), &lengths.each_ref().map(String::as_str), &mut n);
         t.bars = bars[n];
-        let volume_labels = ["Smooth crossfade", "Crossfade", "Overlap", "Center cut"];
+        let volume_labels = ["Smooth crossfade", "Overlap", "Fade in fade out", "Cut in fade out", "Fade in cut out", "Center cut", "Crossfade", "Fade in fast out", "Slow in fast out", "Switcheroo"];
         let mut n = VolumeBlend::ALL.iter().position(|v| *v == t.volume).unwrap_or(0);
         setting(ui, tr("Volume"), &volume_labels.map(tr), &mut n);
         t.volume = VolumeBlend::ALL[n];
-        let eq_labels = ["None", "Center bass swap", "Rise", "3-band fade"];
-        let mut n = EqBlend::ALL.iter().position(|v| *v == t.eq).unwrap_or(0);
+        let eq_labels = ["Center bass swap", "End bass swap", "Start bass swap", "3-band fade", "Quick bass cut", "Long bass cut", "Start fade out", "Bass fade out", "None"];
+        let mut n = EqBlend::MENU.iter().position(|v| *v == t.eq).unwrap_or(8);
         setting(ui, tr("EQ"), &eq_labels.map(tr), &mut n);
-        t.eq = EqBlend::ALL[n];
-        let filter_labels = ["None", "Low-pass filter out", "High-pass filter out", "Low-pass filter in", "High-pass filter in"];
-        let mut n = FilterBlend::ALL.iter().position(|v| *v == t.filter).unwrap_or(0);
+        t.eq = EqBlend::MENU[n];
+        let filter_labels = ["Low-pass filter out", "Low-pass filter in", "Low-pass filter in low-pass filter out", "Low-pass filter in high-pass filter out", "High-pass filter out", "High-pass filter in", "High-pass filter in high-pass filter out", "High-pass filter in low-pass filter out", "High-pass filter half out", "Noise out end", "None"];
+        let mut n = FilterBlend::MENU.iter().position(|v| *v == t.filter).unwrap_or(10);
         setting(ui, tr("Filter"), &filter_labels.map(tr), &mut n);
-        t.filter = FilterBlend::ALL[n];
+        t.filter = FilterBlend::MENU[n];
         let beatmatch_labels = ["Auto", "On", "Off"];
         let mut n = match t.beatmatch { Beatmatch::Auto => 0, Beatmatch::On => 1, Beatmatch::Off => 2 };
         setting(ui, tr("Beatmatching"), &beatmatch_labels.map(tr), &mut n);
@@ -588,7 +617,9 @@ fn setting(ui: &mut Ui, label: &str, choices: &[&str], on: &mut usize) {
     let a = row(ui, 40.);
     text(ui, sub(a, 0., 0., 168., 40.), label, 14., Weight::Medium, WHITE);
     let w = a.width() - 168.;
-    ui.in_rect(label, sub(a, 168., 3., w, 34.), |ui| ui.add(Segmented::new(on, choices).width(w)));
+    ui.in_rect(label, sub(a, 168., 3., w, 34.), |ui| {
+        ComboBox::new(on, choices).width(w).max_height(260.).show(ui);
+    });
 }
 
 #[test]
@@ -598,7 +629,7 @@ fn a_transition_is_named_by_what_it_does() {
     assert_eq!(transition_name(Some(&t)), "Fade");
     let mut t = t;
     t.preset = None;
-    assert_eq!(transition_name(Some(&t)), "Fade");
+    assert_eq!(transition_name(Some(&t)), "Custom");
     t.shift = [0, 4];
     assert_eq!(transition_name(Some(&t)), "Custom");
 }
@@ -606,6 +637,9 @@ fn a_transition_is_named_by_what_it_does() {
 fn songs_cross_in_the_middle() {
     for volume in VolumeBlend::ALL {
         assert_eq!((gain(0, volume, 0.), gain(1, volume, 1.)), (1., 1.), "{volume:?}");
+        assert!((gain(0, volume, 0.) - gain(1, volume, 1.)).abs() < 0.001, "{volume:?}");
+    }
+    for volume in [VolumeBlend::Smooth, VolumeBlend::Linear, VolumeBlend::Cut] {
         assert!((gain(0, volume, 0.4999) - gain(1, volume, 0.5001)).abs() < 0.01, "{volume:?} is the same for both");
     }
 }

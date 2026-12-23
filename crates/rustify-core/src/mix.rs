@@ -177,6 +177,12 @@ impl FxStyle {
         Self::EchoHalfCutEnd, Self::EchoHalfOutEnd, Self::Echo3QCutEnd, Self::Echo3QOutEnd,
         Self::Echo1CutEnd, Self::Echo1OutEnd, Self::DelayHalfCutEnd, Self::Delay3QCutEnd,
     ];
+    /// The options shown in the Spotify control menu, in order.
+    pub const MENU: [Self; 12] = [
+        Self::ReverbOutCentre, Self::ReverbCutEnd, Self::ReverbOutEnd, Self::DelayHalfCutEnd,
+        Self::Delay3QCutEnd, Self::EchoHalfCutEnd, Self::EchoHalfOutEnd, Self::Echo3QCutEnd,
+        Self::Echo3QOutEnd, Self::Echo1CutEnd, Self::Echo1OutEnd, Self::None,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Self::None => "None",
@@ -210,6 +216,11 @@ impl LoopStyle {
     pub const ALL: [Self; 7] = [
         Self::None, Self::OneBeat, Self::TwoBeat, Self::FourBeat,
         Self::EightBeat, Self::SixteenBeat, Self::HalvingEnd,
+    ];
+    /// The options shown in the Spotify control menu, in order.
+    pub const MENU: [Self; 7] = [
+        Self::OneBeat, Self::TwoBeat, Self::FourBeat, Self::EightBeat,
+        Self::SixteenBeat, Self::HalvingEnd, Self::None,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -337,7 +348,24 @@ pub fn plan(a: &Song, b: &Song, chosen: Option<&Transition>) -> Option<Blend> {
     let bars: Vec<usize> = beats.iter().enumerate().filter(|b| b.1 .1).map(|b| b.0).take(2).collect();
     let per_bar = if let [from, to] = bars[..] { to - from } else { 4 };
     let length = (t.bars as f32 * per_bar as f32 * a.beat_ms()) as u64;
-    let length_ms = length.min(a.duration_ms / 3).min(b.duration_ms / 3);
+    let length_ms = length.min(a.duration_ms / 5).min(b.duration_ms / 5).min(35_000);
+    let beat_ms = 60_000. / if a.bpm > 0. { a.bpm } else { 120. };
+    let (echo_ms, echo_cut) = match t.effect {
+        FxStyle::EchoHalfCutEnd | FxStyle::DelayHalfCutEnd => ((beat_ms * 0.5) as u32, true),
+        FxStyle::EchoHalfOutEnd => ((beat_ms * 0.5) as u32, false),
+        FxStyle::Echo3QCutEnd | FxStyle::Delay3QCutEnd => ((beat_ms * 0.75) as u32, true),
+        FxStyle::Echo3QOutEnd => ((beat_ms * 0.75) as u32, false),
+        FxStyle::Echo1CutEnd => (beat_ms as u32, true),
+        FxStyle::Echo1OutEnd => (beat_ms as u32, false),
+        _ => (0, false),
+    };
+    let (reverb_amount, reverb_cut, reverb_centre) = match t.effect {
+        FxStyle::ReverbOutCentre => (0.34, false, true),
+        FxStyle::ReverbCutEnd => (0.34, true, false),
+        FxStyle::ReverbOutEnd => (0.34, false, false),
+        _ => (0., false, false),
+    };
+    let echo_amount = if echo_ms > 0 { 0.42 } else { 0. };
     (length_ms >= 250).then(|| Blend {
         leave_ms: a.leaves(length_ms, t.shift[0]),
         enter_ms: b.enters(t.shift[1]),
@@ -346,6 +374,12 @@ pub fn plan(a: &Song, b: &Song, chosen: Option<&Transition>) -> Option<Blend> {
         volume: t.volume,
         eq: t.eq,
         filter: t.filter,
+        echo_ms,
+        echo_amount,
+        echo_cut,
+        reverb_amount,
+        reverb_cut,
+        reverb_centre,
     })
 }
 

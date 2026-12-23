@@ -11,7 +11,7 @@ const FLAT_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 /// How a song goes over into the next. `leave_ms` and `enter_ms` are positions in the songs,
 /// `length_ms` is time that passes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Blend {
     pub leave_ms: u64,
     pub enter_ms: u64,
@@ -21,6 +21,18 @@ pub struct Blend {
     pub volume: VolumeBlend,
     pub eq: EqBlend,
     pub filter: FilterBlend,
+    /// Delay in ms for an echo effect, 0 when off.
+    pub echo_ms: u32,
+    /// Wet level of the echo, 0..1.
+    pub echo_amount: f32,
+    /// Whether the echo is cut at the end instead of ringing out.
+    pub echo_cut: bool,
+    /// Wet level of the reverb, 0..1.
+    pub reverb_amount: f32,
+    /// Whether the reverb is cut at the end.
+    pub reverb_cut: bool,
+    /// Reverb peaks at the middle instead of building to the end.
+    pub reverb_centre: bool,
 }
 
 impl Blend {
@@ -38,7 +50,7 @@ impl Blend {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VolumeBlend {
-    /// Equal power.
+    /// Equal power smooth crossfade.
     #[default]
     Smooth,
     Linear,
@@ -46,13 +58,29 @@ pub enum VolumeBlend {
     Overlap,
     /// A hard change in the middle.
     Cut,
+    /// Symmetric smooth fade in and out.
+    FadeInFadeOut,
+    /// The incoming song comes in quickly, the outgoing fades away.
+    CutInFadeOut,
+    /// The incoming song fades in, the outgoing cuts near the end.
+    FadeInCutOut,
+    /// Slow incoming and quick outgoing.
+    FadeInFastOut,
+    /// Slow incoming and fast outgoing.
+    SlowInFastOut,
+    /// Both duck in the middle.
+    Switcheroo,
 }
 
 impl VolumeBlend {
-    pub const ALL: [Self; 4] = [Self::Smooth, Self::Linear, Self::Overlap, Self::Cut];
+    pub const ALL: [Self; 10] = [
+        Self::Smooth, Self::Overlap, Self::FadeInFadeOut, Self::CutInFadeOut, Self::FadeInCutOut,
+        Self::Cut, Self::Linear, Self::FadeInFastOut, Self::SlowInFastOut, Self::Switcheroo,
+    ];
 
     /// Gain of the outgoing and the incoming song. A cut takes `cut` on each side of the middle.
     fn gains(self, progress: f32, cut: f32) -> (f32, f32) {
+        let smooth = |x: f32| x * x * (3. - 2. * x);
         match self {
             Self::Smooth => {
                 let (enters, leaves) = (progress * std::f32::consts::FRAC_PI_2).sin_cos();
@@ -64,6 +92,12 @@ impl VolumeBlend {
                 let enters = ramp(progress, 0.5 - cut, 0.5 + cut);
                 (1. - enters, enters)
             }
+            Self::FadeInFadeOut => (1. - smooth(progress), smooth(progress)),
+            Self::CutInFadeOut => (1. - smooth(progress), (3. * progress).min(1.)),
+            Self::FadeInCutOut => (1. - ramp(progress, 0.66, 1.0), smooth(progress)),
+            Self::FadeInFastOut => ((1. - progress).powf(1.5), progress * progress),
+            Self::SlowInFastOut => ((1. - progress).sqrt(), progress * progress),
+            Self::Switcheroo => ((1. - progress).powi(4), progress.powi(4)),
         }
     }
 }
@@ -78,10 +112,30 @@ pub enum EqBlend {
     Rise,
     /// The three bands cross over separately, like Spotify's Blend preset.
     EqSwap,
+    /// Bass swap near the end of the transition.
+    BassSwapAtEnd,
+    /// Bass swap near the start of the transition.
+    BassSwapAtStart,
+    /// A quick bass cut around the middle.
+    BassCuts,
+    /// A long bass cut.
+    NoBass,
+    /// Fade out of the outgoing bass near the start.
+    StartFadeOut,
+    /// The outgoing bass fades away gradually.
+    BassFadeOut,
 }
 
 impl EqBlend {
-    pub const ALL: [Self; 4] = [Self::None, Self::BassSwap, Self::Rise, Self::EqSwap];
+    pub const ALL: [Self; 10] = [
+        Self::BassSwap, Self::BassSwapAtEnd, Self::BassSwapAtStart, Self::EqSwap, Self::BassCuts,
+        Self::NoBass, Self::StartFadeOut, Self::BassFadeOut, Self::None, Self::Rise,
+    ];
+    /// The options shown in the Spotify control menu, in order.
+    pub const MENU: [Self; 9] = [
+        Self::BassSwap, Self::BassSwapAtEnd, Self::BassSwapAtStart, Self::EqSwap, Self::BassCuts,
+        Self::NoBass, Self::StartFadeOut, Self::BassFadeOut, Self::None,
+    ];
 }
 
 /// A filter sweep on the outgoing or incoming song.
@@ -93,22 +147,46 @@ pub enum FilterBlend {
     HighPass,
     LowPassIn,
     HighPassIn,
+    LowPassInLowPass,
+    LowPassInHighPass,
+    HighPassInHighPass,
+    HighPassInLowPass,
+    HighPassHalf,
+    NoiseOutEnd,
 }
 
 impl FilterBlend {
-    pub const ALL: [Self; 5] = [Self::None, Self::LowPass, Self::HighPass, Self::LowPassIn, Self::HighPassIn];
+    pub const ALL: [Self; 11] = [
+        Self::None, Self::LowPass, Self::HighPass, Self::LowPassIn, Self::HighPassIn,
+        Self::LowPassInLowPass, Self::LowPassInHighPass, Self::HighPassInHighPass,
+        Self::HighPassInLowPass, Self::HighPassHalf, Self::NoiseOutEnd,
+    ];
+    /// The options shown in the Spotify control menu, in order.
+    pub const MENU: [Self; 11] = [
+        Self::LowPass, Self::LowPassIn, Self::LowPassInLowPass, Self::LowPassInHighPass,
+        Self::HighPass, Self::HighPassIn, Self::HighPassInHighPass, Self::HighPassInLowPass,
+        Self::HighPassHalf, Self::NoiseOutEnd, Self::None,
+    ];
 
     fn out_at(self, progress: f32, rate: f32) -> Option<Biquad> {
         match self {
-            Self::LowPass => Some(Biquad::lowpass(rate, 18_000. * (200f32 / 18_000.).powf(progress), FLAT_Q)),
-            Self::HighPass => Some(Biquad::highpass(rate, 20. * (8_000f32 / 20.).powf(progress), FLAT_Q)),
+            Self::LowPass | Self::LowPassInLowPass | Self::LowPassInHighPass => {
+                Some(Biquad::lowpass(rate, 18_000. * (200f32 / 18_000.).powf(progress), FLAT_Q))
+            }
+            Self::HighPass | Self::HighPassInHighPass | Self::HighPassInLowPass | Self::HighPassHalf => {
+                Some(Biquad::highpass(rate, 20. * (8_000f32 / 20.).powf(progress), FLAT_Q))
+            }
             _ => None,
         }
     }
     fn in_at(self, progress: f32, rate: f32) -> Option<Biquad> {
         match self {
-            Self::LowPassIn => Some(Biquad::lowpass(rate, 250. * (18_000f32 / 250.).powf(progress), FLAT_Q)),
-            Self::HighPassIn => Some(Biquad::highpass(rate, 8_000. * (20f32 / 8_000.).powf(progress), FLAT_Q)),
+            Self::LowPassIn | Self::LowPassInLowPass | Self::LowPassInHighPass => {
+                Some(Biquad::lowpass(rate, 250. * (18_000f32 / 250.).powf(progress), FLAT_Q))
+            }
+            Self::HighPassIn | Self::HighPassInHighPass | Self::HighPassInLowPass => {
+                Some(Biquad::highpass(rate, 8_000. * (20f32 / 8_000.).powf(progress), FLAT_Q))
+            }
             _ => None,
         }
     }
@@ -131,6 +209,10 @@ pub(crate) struct Blender {
     sweep_in: Option<Biquad>,
     states: Vec<[State; 5]>,
     decay: f32,
+    echo: Vec<Vec<f32>>,
+    echo_at: Vec<usize>,
+    rev: Vec<[Vec<f32>; 3]>,
+    rev_at: Vec<[usize; 3]>,
 }
 
 impl Blender {
@@ -146,6 +228,10 @@ impl Blender {
             sweep_in: None,
             states: vec![[State::default(); 5]; channels],
             decay: (-1. / (0.004 * rate)).exp(),
+            echo: vec![vec![0.; (rate * 1.1) as usize + 4]; channels],
+            echo_at: vec![0; channels],
+            rev: (0..channels).map(|_| [vec![0.; (rate * 0.0297) as usize + 4], vec![0.; (rate * 0.0371) as usize + 4], vec![0.; (rate * 0.0411) as usize + 4]]).collect(),
+            rev_at: vec![[0; 3]; channels],
         }
     }
 
@@ -153,6 +239,12 @@ impl Blender {
         self.from.fill(0.);
         self.to.fill(0.);
         self.states.fill([State::default(); 5]);
+        for b in &mut self.echo { b.fill(0.); }
+        self.echo_at.fill(0);
+        for c in &mut self.rev {
+            for b in c { b.fill(0.); }
+        }
+        self.rev_at.fill([0; 3]);
     }
 
     /// The song ended before the blend did, and a jump to silence would click.
@@ -171,7 +263,14 @@ impl Blender {
         }
         // Every filter is faded in or out against the plain song, as switching it would click.
         let sweep = ramp(progress, 0., 0.1) as f64;
-        let swap = ramp(progress, 0.5, 0.6) as f64;
+        let swap = match blend.eq {
+            EqBlend::BassSwapAtEnd => ramp(progress, 0.7, 0.8),
+            EqBlend::BassSwapAtStart | EqBlend::StartFadeOut => ramp(progress, 0.05, 0.25),
+            EqBlend::BassCuts => ramp(progress, 0.47, 0.53),
+            EqBlend::NoBass => ramp(progress, 0.33, 0.66),
+            EqBlend::BassFadeOut => ramp(progress, 0.2, 0.9),
+            _ => ramp(progress, 0.5, 0.6),
+        } as f64;
         let mids = ramp(progress, 0.33, 0.43) as f64;
         let lows = ramp(progress, 0.66, 0.76) as f64;
         let (out_filter, in_filter) = (self.sweep, self.sweep_in);
@@ -186,18 +285,52 @@ impl Blender {
             }
             match blend.eq {
                 EqBlend::None => {}
-                EqBlend::BassSwap => {
-                    from += (from_lows.run(self.no_lows, from) - from) * swap;
-                    to += (to_lows.run(self.no_lows, to) - to) * (1. - swap);
-                }
                 EqBlend::Rise | EqBlend::EqSwap => {
                     let highs = to_highs.run(self.highs, to);
                     let no_lows = to_lows.run(self.no_lows, to);
                     let risen = highs + (no_lows - highs) * mids;
                     to += (risen - to) * (1. - lows);
                 }
+                _ => {
+                    from += (from_lows.run(self.no_lows, from) - from) * swap;
+                    to += (to_lows.run(self.no_lows, to) - to) * (1. - swap);
+                }
             }
-            *out = from as f32 * leaves + to as f32 * enters;
+            let mut heard = from as f32 * leaves + to as f32 * enters;
+            let secs = self.rate.max(1.) as f32;
+            let fade_end = (1. - ramp(progress, 0.86, 1.)) as f32;
+            let fade_start = ramp(progress, 0., 0.08) as f32;
+            if blend.echo_amount > 0. && blend.echo_ms > 0 {
+                let buf = &mut self.echo[c];
+                let len = buf.len();
+                let delay = ((blend.echo_ms as f32 * 0.001 * secs) as usize).clamp(1, len - 1);
+                let pos = self.echo_at[c];
+                let read = (pos + len - delay) % len;
+                let wet = buf[read];
+                buf[pos] = heard + wet * 0.38;
+                self.echo_at[c] = (pos + 1) % len;
+                let env = if blend.echo_cut { fade_start * fade_end } else { fade_start };
+                heard += wet * blend.echo_amount * env;
+            }
+            if blend.reverb_amount > 0. {
+                let delays = [0.0297, 0.0371, 0.0411];
+                let mut wet = 0.;
+                for (i, sec) in delays.into_iter().enumerate() {
+                    let buf = &mut self.rev[c][i];
+                    let len = buf.len();
+                    let delay = ((sec * secs) as usize).clamp(1, len - 1);
+                    let pos = self.rev_at[c][i];
+                    let read = (pos + len - delay) % len;
+                    let v = buf[read];
+                    buf[pos] = heard + v * 0.68;
+                    self.rev_at[c][i] = (pos + 1) % len;
+                    wet += v;
+                }
+                let tri = if blend.reverb_centre { (1. - (2. * progress - 1.).abs()).max(0.) } else { progress };
+                let env = (tri * (1. - ramp(progress, 0.9, 1.)) * ramp(progress, 0., 0.08)) as f32;
+                heard += wet * 0.33 * blend.reverb_amount * env;
+            }
+            *out = heard;
         }
     }
 }
@@ -251,7 +384,7 @@ mod tests {
     const LENGTH: u64 = 2 * RATE as u64;
 
     fn blend(volume: VolumeBlend, eq: EqBlend, filter: FilterBlend) -> Blend {
-        Blend { leave_ms: 0, enter_ms: 0, length_ms: 2000, speed: 1., volume, eq, filter }
+        Blend { leave_ms: 0, enter_ms: 0, length_ms: 2000, speed: 1., volume, eq, filter, ..Default::default() }
     }
     /// A whole blend from a tone of one frequency into a tone of another. 0 Hz is silence.
     fn render(blend: Blend, from: f32, to: f32) -> Vec<f32> {

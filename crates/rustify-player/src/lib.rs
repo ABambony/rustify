@@ -2769,6 +2769,7 @@ mod blends {
         Blend {
             leave_ms, enter_ms: 500, length_ms: 800, speed: 1.,
             volume: VolumeBlend::Smooth, eq: EqBlend::None, filter: FilterBlend::None,
+            ..Default::default()
         }
     }
     fn pairs(tracks: &[Track]) -> HashMap<(String, String), Blend> {

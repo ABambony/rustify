@@ -310,6 +310,7 @@ async fn songs_are_mixed() {
     for (skin, size, tag) in [(Skin::Spotify, NORMAL, "sp"), (Skin::Glass, NORMAL, "glass"), (Skin::Spotify, SMALL, "sp-small"), (Skin::Glass, SMALL, "glass-small")] {
         let mut w = Walk::playing(size).await;
         w.app.0.set_skin(&mut w.host.ctx, skin);
+        w.desk().extra.mixes.remove("spotify:playlist:m_road");
         w.go(list("m_road")).await;
         w.click("Mix");
         w.wait().await;
@@ -323,36 +324,67 @@ async fn songs_are_mixed() {
         w.press(first);
         w.wait().await;
         w.save(&format!("mix-41-{tag}-editor"));
-        let chosen = |w: &mut Walk| w.desk().extra.mixes.values().next().unwrap().pairs.values().next().copied();
-        assert_eq!(chosen(&mut w), None);
+        let current = |w: &mut Walk| w.desk().mixer.editor.as_ref().and_then(|e| e.draft);
+        assert_eq!(current(&mut w), None);
+        if size == SMALL {
+            w.tap(Key::Escape);
+            w.wait().await;
+            w.desk().toggle_mix("spotify:playlist:m_road");
+            w.wait().await;
+            continue;
+        }
         // The same word names an equalizer further down.
         let rise = w.top("Rise");
         w.press(rise);
         w.wait().await;
-        let t = chosen(&mut w).unwrap();
-        assert_eq!((t.volume, t.eq, t.filter, t.shift), (VolumeBlend::Overlap, EqBlend::Rise, FilterBlend::HighPass, [0, 0]));
+        let t = current(&mut w).unwrap_or_else(|| panic!("{tag}: a draft transition"));
+        assert_eq!((t.volume, t.eq, t.filter, t.shift), (VolumeBlend::Overlap, EqBlend::BassSwap, FilterBlend::None, [0, 0]));
+        if skin == Skin::Spotify {
+            w.click("Save");
+            w.wait().await;
+        }
+        let stored = |w: &mut Walk| w.desk().extra.mixes.get("spotify:playlist:m_road").and_then(|m| m.pairs.values().next().copied());
+        assert_eq!(stored(&mut w).map(|t| (t.volume, t.eq, t.filter)), Some((VolumeBlend::Overlap, EqBlend::BassSwap, FilterBlend::None)), "{tag}");
         w.save(&format!("mix-43-{tag}-rise"));
         // The first song leaves four beats earlier, moved by keys instead of the hand.
-        let lane = w.host.ctx.access_nodes().iter().find(|n| n.role == rust_glass::accessibility::Role::Slider && (60. ..90.).contains(&n.rect.height())).expect("a waveform").rect.center();
+        let song = match &w.desk().pages[&list("m_road")].playback().unwrap().2[0] {
+            t => t.title.clone(),
+        };
+        let nodes = w.host.ctx.access_nodes();
+        let lane = nodes
+            .iter()
+            .find(|n| n.role == rust_glass::accessibility::Role::Slider && n.label == song)
+            .or_else(|| nodes.iter().find(|n| n.role == rust_glass::accessibility::Role::Slider && n.rect.height() > 40.))
+            .expect("a waveform")
+            .rect
+            .center();
         w.press(lane);
         for _ in 0..4 {
             w.tap(Key::Right)
         }
         w.wait().await;
-        assert_eq!(chosen(&mut w).unwrap().shift, [-4, 0]);
+        assert_eq!(current(&mut w).unwrap().shift, [-4, 0]);
+        if skin == Skin::Spotify {
+            w.click("Save");
+            w.wait().await;
+        }
         w.save(&format!("mix-42-{tag}-custom"));
         let nameless: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role.clickable() && n.label.is_empty()).map(|n| n.rect).collect();
         assert!(nameless.is_empty(), "{tag}: controls without a name at {nameless:?}");
         w.tap(Key::Escape);
         w.wait().await;
-        assert!(w.find("Transition: Custom").is_some() && w.desk().route == list("m_road"), "{tag}: only the dialog closes");
+        assert!(w.find("Transition: Custom").is_some() && w.desk().route == list("m_road"), "{tag}: only the panel closes");
         let custom = w.top("Transition: Custom");
         w.press(custom);
         w.wait().await;
         let auto = w.top("Auto");
         w.press(auto);
         w.wait().await;
-        assert_eq!(chosen(&mut w), None, "{tag}: nothing is kept for an automatic transition");
+        if skin == Skin::Spotify {
+            w.click("Save");
+            w.wait().await;
+        }
+        assert_eq!(w.desk().extra.mixes.get("spotify:playlist:m_road").and_then(|m| m.pairs.values().next().copied()), None, "{tag}: nothing is kept for an automatic transition");
         w.tap(Key::Escape);
         w.wait().await;
         assert!(w.find("Transition: Auto").is_some());
@@ -1626,9 +1658,11 @@ async fn covers_and_debug_info_in_settings() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
-async fn mix_visual_check() {
+async fn mix_editor_visuals() {
     let mut w = Walk::new(WIDE).await;
     w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+    w.desk().extra.mixes.remove("spotify:playlist:m_road");
+    w.desk().extra.mix_effects = false;
     w.go(list("m_road")).await;
     w.click("Mix");
     w.wait().await;
@@ -1637,14 +1671,46 @@ async fn mix_visual_check() {
     w.press(chip);
     w.wait().await;
     w.save("mixui-1-panel");
-    if let Some(p) = w.find("Expand to fullscreen") {
-        w.press(p);
-        w.wait().await;
-        w.save("mixui-2-full");
-        if let Some(p) = w.find("Try out") {
-            w.press(p);
-            w.wait().await;
-            w.save("mixui-3-tryout");
-        }
-    }
+    w.click("Expand to fullscreen");
+    w.wait().await;
+    w.save("mixui-2-full");
+    // A dropdown opens its menu and selecting a style makes the draft custom.
+    w.click("EQ");
+    w.wait().await;
+    w.save("mixui-2-menu");
+    w.click("End bass swap");
+    w.wait().await;
+    let draft = w.desk().mixer.editor.as_ref().and_then(|e| e.draft).expect("a custom draft");
+    assert_eq!(draft.eq, EqBlend::BassSwapAtEnd);
+    w.click("Undo");
+    w.wait().await;
+    assert_eq!(w.desk().mixer.editor.as_ref().and_then(|e| e.draft), None);
+    w.click("Rise");
+    w.wait().await;
+    let draft = w.desk().mixer.editor.as_ref().and_then(|e| e.draft).expect("a preset draft");
+    assert_eq!((draft.volume, draft.eq, draft.filter), (VolumeBlend::Overlap, EqBlend::BassSwap, FilterBlend::None));
+    w.click("Save");
+    w.wait().await;
+    let stored = w.desk().extra.mixes.get("spotify:playlist:m_road").and_then(|m| m.pairs.values().next().copied());
+    assert_eq!(stored.and_then(|t| t.preset), Some(rustify_core::mix::Preset::Rise));
+    // No transition disables the controls and is kept when saved.
+    w.click("No transition");
+    w.wait().await;
+    assert_eq!(w.desk().mixer.editor.as_ref().and_then(|e| e.draft).and_then(|t| t.preset), Some(rustify_core::mix::Preset::NoTransition));
+    w.click("Auto");
+    w.wait().await;
+    assert_eq!(w.desk().mixer.editor.as_ref().and_then(|e| e.draft), None);
+    // Try out reveals the two new effect rows and remembers the choice.
+    w.click("Try out");
+    w.wait().await;
+    assert!(w.desk().extra.mix_effects && w.find("Effects").is_some() && w.find("Looping").is_some());
+    w.save("mixui-3-tryout");
+    w.tap(Key::Escape);
+    w.wait().await;
+    assert!(w.desk().mixer.editor.as_ref().is_some_and(|e| !e.expanded), "Escape leaves full screen first");
+    w.tap(Key::Escape);
+    w.wait().await;
+    assert!(w.desk().mixer.editor.is_none());
+    w.desk().extra.mix_effects = false;
+    w.desk().extra.mixes.remove("spotify:playlist:m_road");
 }

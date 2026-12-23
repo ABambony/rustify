@@ -1306,7 +1306,7 @@ mod blends {
     const RATE: u32 = 44_100;
 
     fn blend(volume: VolumeBlend) -> Blend {
-        Blend { leave_ms: 1000, enter_ms: 500, length_ms: 600, speed: 1., volume, eq: EqBlend::None, filter: FilterBlend::None }
+        Blend { leave_ms: 1000, enter_ms: 500, length_ms: 600, speed: 1., volume, eq: EqBlend::None, filter: FilterBlend::None, ..Default::default() }
     }
     fn wait(what: &str, done: impl Fn() -> bool) {
         let start = Instant::now();
