@@ -43,7 +43,8 @@ export SPOTIFY_ACCESS_TOKEN=fixture DBUS_SESSION_BUS_ADDRESS=disabled:
 case ${1:-} in
 walk)
     export LAB_OUT=${LAB_OUT:-$lab/shots}
-    cargo test "${flags[@]}" -- --ignored --nocapture --test-threads=1 "lab::walk::${2:-}"
+    # Without the network, or the news of a release would cover what is being tested.
+    unshare --user --map-current-user --net cargo test "${flags[@]}" -- --ignored --nocapture --test-threads=1 "lab::walk::${2:-}"
     ;;
 run)
     cargo build "${flags[@]}"
