@@ -24,7 +24,8 @@ The UI toolkit is a vendored, patched copy of rust-glass in `vendor/rust-glass`;
 Read [STYLEGUIDE.md](STYLEGUIDE.md) before changing how anything looks or behaves. `Desk` (`model.rs`) is the signed-in app, and `Desk::shell` (`shell.rs`) draws every frame from scratch. In `crates/rustify/src`:
 
 - `shell.rs`: window layout and breakpoints, page transitions, shortcuts, the order in which Esc closes things, search field and recent searches.
-- `library.rs`: library column and its rail, library page, `rows` (the one track table), local files, Settings.
+- `library.rs`: library column with its orders, views and search, its rail, library page, `rows` (the one track table), local files, Settings.
+- `debug_info.rs`: the build line and the text of "Copy debug info". It ends up in public issues, so every field is listed by hand and names nobody.
 - `pages.rs`: all other pages, cards, and the cover that flies from a card to its page.
 - `playback.rs`: floating player, its "More controls" menu, the side panel with the queue. `stage.rs`: big player, song details, devices.
 - `ui_kit.rs`: `Look` (sizes and glass), colors, shared widgets, loading and caching of covers.
@@ -38,6 +39,7 @@ A new page needs a `Route` and a `Page` variant (`model.rs`), a load in `worker.
 - `scripts/ui-lab.sh walk` drives the app without a window on made-up data and saves a PNG of every step to `target/ui-lab/shots`. All walks take about 9 minutes, `scripts/ui-lab.sh walk every_page` about 1. Several at once are not faster. Look at the PNGs: the asserts cover behavior, not looks.
 - `scripts/ui-lab.sh run` opens a window on the same data. Paste `spotify:album:offline`, `spotify:album:endless`, `spotify:playlist:empty`, `spotify:album:broken` or `spotify:playlist:huge` into the search to see a failing, endless, empty, malformed or very long page.
 - Ctrl+Shift+T opens the tuner in both. "Copy values" gives JSON that `RUSTIFY_TUNE` takes back; final numbers belong in `Look::default`.
+- The lab has no network, and with `RUSTIFY_FIXTURE` set a silent output that keeps time (`Output::Silent`), so a walk is never heard.
 - Walks find widgets by accessible name, so renaming a control can break one. Extend a walk when you add a control that has more than one state.
 - Everything else, including `cargo run`, signs in as the owner of this machine: likes, queue and playlist edits are real. Ask before you start it, and never run the ignored tests in `smoke.rs` without asking.
 - Only one instance can run, and a closed window stays in the tray. A second start brings the old build to the front, so quit it from the tray first.
@@ -45,6 +47,9 @@ A new page needs a `Route` and a `Page` variant (`model.rs`), a load in `worker.
 ### Easy to trip over
 
 - Offline builds need `--locked` next to `--offline`.
+- Do not share a target dir between worktrees: cargo gives the workspace crates of both the same hash, and one silently runs the code of the other.
+- Wayland cannot hide a window. `Host::hide` (`vendor/rust-glass/src/app.rs`) destroys it and `reopen` builds a new one on the same GPU device, so let go of every `Arc<Window>` in `window_dropped`.
+- Tray commands run in `App::woken`, not in `update`: a window on another workspace gets no frames. What is slow on quit belongs in `App::closed`, after the window is gone.
 - Spotify sends a playlist owner as `name` and `username`. The username of newer accounts is a generated id: show `owner`, link with `owner_id`.
 - Artists in the library come with the subtitle `Artist`, so a line built from kind and subtitle says it twice. `item_line` handles that.
 - Frame times from the walks say little: there `queue.submit` takes 10 to 30 ms on an RX 580, inside the driver's `AMDGPU_CS` ioctl (cause unknown). In a real window on the real library a moving frame takes 3.7 ms and holds 100 fps, playback alone redraws 15 times a second and an idle window about twice. Measure there, with `RUST_GLASS_TRACE=<file>`.
