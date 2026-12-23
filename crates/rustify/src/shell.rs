@@ -344,7 +344,7 @@ impl Desk {
                 ui.clip = ui.clip.intersect(shelf);
                 let opacity = ui.opacity;
                 ui.opacity = opacity * lang_alpha;
-                if fold > 0.5 { self.rail(ui) } else { self.shelf(ui) }
+                if fold > 0.5 { self.rail(ui, edge.is_none()) } else { self.shelf(ui) }
                 ui.opacity = opacity;
             });
         } else {
