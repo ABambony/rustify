@@ -420,8 +420,8 @@ async fn a_mix_plays_through() {
         assert!(!a.audio_loading || !mixed, "the next song has to be there already");
         if a.now_playing.as_ref().is_some_and(|t| t.uri == tracks[1].uri) {
             assert!(mixed, "the songs were never heard together");
-            let half = blend.enter_ms + (blend.length_ms as f32 * blend.speed * 0.5) as u64;
-            assert!(a.position_ms.abs_diff(half) < 400, "at {} instead of {half}", a.position_ms);
+            // The incoming song becomes current as soon as it starts over the outgoing tail.
+            assert!(a.position_ms.abs_diff(blend.enter_ms) < 400, "at {} instead of {}", a.position_ms, blend.enter_ms);
             break;
         }
         assert!(start.elapsed().as_secs() < 15, "still at {} of the first song, blend {blend:?}", a.position_ms);

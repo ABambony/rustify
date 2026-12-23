@@ -1434,6 +1434,7 @@ impl Engine {
         self.state.repeat = self.queue.repeat;
         self.state.auto_advance = self.queue.auto_advance;
         self.state.upcoming = Arc::new(self.queue.upcoming(64));
+        self.refresh_duration();
     }
 
     fn fade_player(&mut self) {
@@ -1446,6 +1447,37 @@ impl Engine {
             player.fade_out(Duration::from_millis(190));
         }
         self.end_blend();
+    }
+
+    /// How long the player bar shows for a song: cut at the point where a mix takes over, so
+    /// the outgoing song's scale ends when the incoming one starts, while its tail blends under.
+    fn display_duration(&self, track: &Track, full: u64) -> u64 {
+        if full == 0 || self.state.ab_repeat != AbRepeat::Off
+            || !self.queue.current_track().is_some_and(|c| c.uri == track.uri) {
+            return full;
+        }
+        self.queue.next_blend(track).map_or(full, |(_, blend)| blend.leave_ms.clamp(1, full))
+    }
+
+    /// The length the bar should show now, when it differs from the one it has.
+    fn shown_duration(&self) -> Option<u64> {
+        let track = self.state.now_playing.as_ref()?;
+        let full = if track.duration_ms == 0 {
+            self.player.as_ref().map_or(0, |p| p.total_ms())
+        } else {
+            track.duration_ms
+        };
+        let shown = self.display_duration(track, full);
+        (shown > 0 && shown != self.state.duration_ms).then_some(shown)
+    }
+
+    /// Keeps the shown length equal to the transition the queue would take from here.
+    fn refresh_duration(&mut self) -> bool {
+        if let Some(shown) = self.shown_duration() {
+            self.state.duration_ms = shown;
+            return true;
+        }
+        false
     }
 
     /// Forgets the coming song once the output that was to play it is gone.
@@ -1540,8 +1572,9 @@ impl Engine {
             self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
             self.state.finished_serial = self.state.finished_serial.wrapping_add(1);
             self.state.position_ms = player.position_ms();
-            self.state.duration_ms = if track.duration_ms == 0 { player.total_ms() } else { track.duration_ms };
-            self.state.now_playing = Some(track);
+            self.state.now_playing = Some(track.clone());
+            let full = if track.duration_ms == 0 { player.total_ms() } else { track.duration_ms };
+            self.state.duration_ms = self.display_duration(&track, full);
             self.state.ab_repeat.clear();
             self.state.ab_repeat_available = self.state.ab_output_available(self.state.duration_ms);
             self.state.format_label = format_label;
@@ -1723,12 +1756,19 @@ impl Engine {
             }
         };
         let duration_ms = if duration_ms == 0 { player.total_ms() } else { duration_ms };
+        let shown_ms = self
+            .state
+            .now_playing
+            .as_ref()
+            .map(|track| self.display_duration(track, duration_ms))
+            .filter(|ms| *ms > 0)
+            .unwrap_or(duration_ms);
         self.auto_skips = 0;
         self.state.audio_loading = false;
         self.state.playing = true;
         self.state.paused = false;
         self.state.position_ms = 0;
-        self.state.duration_ms = duration_ms;
+        self.state.duration_ms = shown_ms;
         // Actual playable outputs share the existing seek API, regardless of source.
         // Spoken DJ transitions are not tracks, and unknown/short durations cannot form A/B.
         self.state.ab_repeat_available = self.state.ab_output_available(duration_ms);
@@ -1767,7 +1807,7 @@ impl Engine {
         self.state.playing = false;
         self.state.paused = false;
         self.state.position_ms = self.pending_seek.unwrap_or_default().min(track.duration_ms);
-        self.state.duration_ms = track.duration_ms;
+        self.state.duration_ms = self.display_duration(&track, track.duration_ms);
         self.state.error = None;
         self.state.format_label.clear();
         self.stop_requested = false;
@@ -1963,10 +2003,14 @@ impl Engine {
                 blends.values_mut().filter(|b| b.speed.is_nan()).for_each(|b| b.speed = 1.);
                 self.queue.mix_context = context_uri;
                 self.queue.blends = blends;
+                if self.refresh_duration() {
+                    self.publish();
+                }
             }
             PlayerCommand::SetAutoAdvance(on) => {
                 self.queue.auto_advance = on;
                 self.state.auto_advance = on;
+                self.refresh_duration();
                 self.publish();
             }
             PlayerCommand::AddToQueue(t) => {
@@ -2101,9 +2145,13 @@ impl Engine {
                 self.state.volume = volume.clamp(0.0, 1.5);
                 self.state.position_ms = position_ms;
                 self.state.now_playing = self.queue.current_track();
-                self.state.duration_ms = self.state.now_playing.as_ref().map_or(0, |t| t.duration_ms);
+                self.state.duration_ms = self.state.now_playing.as_ref().map_or(0, |t| {
+                    let full = if t.duration_ms == 0 { self.player.as_ref().map_or(0, |p| p.total_ms()) } else { t.duration_ms };
+                    self.display_duration(t, full)
+                });
                 self.state.ab_repeat_available = false;
                 self.state.ab_repeat.clear();
+                self.refresh_duration();
                 self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
                 self.pending_seek = (position_ms > 0).then_some(position_ms);
                 self.sync_queue_state();
@@ -2135,7 +2183,11 @@ impl Engine {
                     }
                 };
                 if self.follow_blend() {
-                    duration_ms = self.state.duration_ms;
+                    duration_ms = self
+                        .state
+                        .now_playing
+                        .as_ref()
+                        .map_or(duration_ms, |t| if t.duration_ms > 0 { t.duration_ms } else { self.player.as_ref().map_or(duration_ms, |p| p.total_ms()) });
                     warmed = false;
                 }
                 match cmd {
@@ -2179,6 +2231,7 @@ impl Engine {
                                             self.state.ab_repeat.clear();
                                         }
                                     }
+                                    self.refresh_duration();
                                     self.publish();
                                 }
                             }
@@ -2189,6 +2242,7 @@ impl Engine {
                         if let Some(player) = self.player.as_ref() {
                             if player.seek_ms(target).is_err() && self.state.ab_repeat != AbRepeat::Off {
                                 self.state.ab_repeat.clear();
+                                self.refresh_duration();
                                 self.publish();
                                 continue;
                             }
@@ -2272,7 +2326,11 @@ impl Engine {
             };
             let mut pos = player.position_ms();
             if self.follow_blend() {
-                duration_ms = self.state.duration_ms;
+                duration_ms = self
+                    .state
+                    .now_playing
+                    .as_ref()
+                    .map_or(duration_ms, |t| if t.duration_ms > 0 { t.duration_ms } else { self.player.as_ref().map_or(duration_ms, |p| p.total_ms()) });
                 warmed = false;
                 pos = self.state.position_ms;
             }
@@ -2289,6 +2347,9 @@ impl Engine {
             if self.state.ab_repeat != AbRepeat::Off && player.stream_error().is_some() {
                 self.state.ab_repeat.clear();
                 self.state.ab_repeat_available = false;
+                if let Some(shown) = self.shown_duration() {
+                    self.state.duration_ms = shown;
+                }
                 self.publish();
             }
             if let Some(target) = self.state.ab_repeat.loop_target(pos, duration_ms, self.state.is_playing(), finished) {
@@ -2301,6 +2362,9 @@ impl Engine {
                 }
                 // Failed loop seeks must not trap the player in a retry cycle.
                 self.state.ab_repeat.clear();
+                if let Some(shown) = self.shown_duration() {
+                    self.state.duration_ms = shown;
+                }
                 self.publish();
             }
             if finished {
@@ -2375,7 +2439,6 @@ impl Engine {
             if !self.dj_levels.is_empty() {
                 self.state.dj_level = self.dj_levels.get((pos / 25) as usize).copied().unwrap_or_default();
             }
-            self.state.duration_ms = duration_ms;
             // Wait out rapid skips, then warm the next track early enough to
             // cover slower links (especially Linux/WSL) before this one ends.
             if !warmed && self.state.playing && self.queue.auto_advance
@@ -2910,19 +2973,23 @@ mod blends {
     }
 
     #[test]
-    fn a_blend_ends_in_the_state_of_a_normal_advance() {
+    fn a_blend_cuts_the_outgoing_scale_and_hands_over_at_its_start() {
         let (player, tracks) = play(0);
         player.send(mix(&tracks[..2]));
-        let before = until(&player, "the blend", |s| {
+        let before = until(&player, "the shortened first song", |s| {
             assert!(!s.audio_loading && title(s) == "a");
-            s.mixing
+            s.duration_ms == 1500
         });
-        assert!((1500..1700).contains(&before.position_ms), "{}", before.position_ms);
-        let after = until(&player, "the middle", |s| {
-            assert!(!s.audio_loading && s.playing && s.mixing);
-            title(s) == "b"
+        assert!(before.position_ms < 1500, "{}", before.position_ms);
+        let after = until(&player, "the blend", |s| {
+            assert!(!s.audio_loading && s.playing);
+            if title(s) != "b" {
+                return false;
+            }
+            assert!(s.mixing, "handed over without a blend");
+            true
         });
-        assert!((900..1100).contains(&after.position_ms), "{}", after.position_ms);
+        assert!((500..700).contains(&after.position_ms), "{}", after.position_ms);
         assert_eq!(after.playback_generation, before.playback_generation + 1);
         assert_eq!(after.finished_serial, before.finished_serial + 1);
         assert_eq!((after.context_index, after.upcoming.len(), after.duration_ms), (1, 2, 3000));
@@ -2942,20 +3009,18 @@ mod blends {
     }
 
     #[test]
-    fn a_seek_another_output_or_next_ends_a_blend() {
+    fn a_seek_another_output_or_next_leaves_a_blend_cleanly() {
         let (player, tracks) = play(0);
         player.send(mix(&tracks));
         until(&player, "the blend", |s| s.mixing);
         player.seek_ms(200);
         let state = until(&player, "the seek", |s| !s.mixing);
-        assert!(title(&state) == "a" && state.position_ms < 500);
+        assert!(title(&state) == "b" && state.position_ms < 500, "{} at {}", title(&state), state.position_ms);
         until(&player, "the blend again", |s| s.mixing);
-        until(&player, "the middle", |s| title(s) == "b" && s.mixing);
+        until(&player, "the handover", |s| title(s) == "c" && s.mixing);
         player.send(PlayerCommand::SetOutput(Some("Speakers".into())));
         let state = until(&player, "the other output", |s| !s.mixing && s.playing && !s.audio_loading);
-        assert!(title(&state) == "b" && state.position_ms > 850, "{}", state.position_ms);
-        until(&player, "the next blend", |s| s.mixing);
-        until(&player, "the middle", |s| title(s) == "c");
+        assert!(title(&state) == "c" && (500..700).contains(&state.position_ms), "{} at {}", title(&state), state.position_ms);
         player.next();
         let state = until(&player, "next", |s| title(s) == "d" && s.playing);
         assert!(!state.mixing && state.position_ms < 500);

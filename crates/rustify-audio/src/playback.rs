@@ -274,7 +274,7 @@ struct Mix {
     channels: usize,
     song: Arc<Song>,
     next: Option<Next>,
-    /// Counts the times the middle of a blend was reached.
+    /// Counts the times a blend handed over to the incoming song.
     handovers: u64,
     /// Counts the seeks.
     cuts: u64,
@@ -286,10 +286,11 @@ impl Mix {
     fn is_mixing(&self) -> bool {
         self.next.as_ref().is_some_and(|next| next.at > 0)
     }
-    /// The song a listener would name: the incoming one from the middle of a blend on.
+    /// The song a listener would name: the incoming one as soon as it starts playing over the
+    /// outgoing one, while the tail of the outgoing one still sounds underneath.
     fn shown(&self) -> &Arc<Song> {
         match &self.next {
-            Some(next) if next.at >= next.length / 2 => &next.song,
+            Some(next) if next.at > 0 => &next.song,
             _ => &self.song,
         }
     }
@@ -330,8 +331,7 @@ impl Mix {
                         blender.mix(&next.blend, next.at, next.length, frame);
                         next.at += 1;
                     }
-                    let middle = next.length / 2;
-                    self.handovers += (before < middle && next.at >= middle) as u64;
+                    self.handovers += (before == 0 && next.at > 0) as u64;
                     done += (next.at - before) as usize * channels;
                     if next.at == before {
                         break;
@@ -361,11 +361,7 @@ impl Mix {
     fn seek(&mut self, target: u64) -> Result<(), String> {
         self.cuts += 1;
         if let Some(next) = self.next.take_if(|next| next.at > 0) {
-            if next.at >= next.length / 2 {
-                std::mem::replace(&mut self.song, next.song).stop();
-            } else {
-                next.song.stop();
-            }
+            std::mem::replace(&mut self.song, next.song).stop();
         }
         let mut q = self.song.queue.lock().map_err(|_| "audio queue unavailable")?;
         q.samples.clear();
@@ -1379,8 +1375,8 @@ mod blends {
                 }
                 Then::SeekEarly => {
                     player.seek_ms(2010).unwrap();
-                    assert!(!player.is_mixing() && !player.take_handover());
-                    assert_eq!((player.total_ms(), player.position_ms()), (4000, 2010));
+                    assert!(!player.is_mixing());
+                    assert_eq!((player.total_ms(), player.position_ms()), (3000, 2010));
                 }
                 Then::SeekLate => {
                     wait("the middle", || player.take_handover());
@@ -1474,7 +1470,7 @@ mod blends {
     fn a_seek_drops_one_song_and_a_place_that_was_missed_starts_none() {
         let silence = || wav(RATE, 1, (0..RATE * 4).map(|_| 0.));
         let mut blender = Blender::new(RATE, 1);
-        for (played, stays) in [(44_200, 0), (44_100 + 11_100, 1)] {
+        for (played, stays) in [(44_200, 1), (44_100 + 11_100, 1)] {
             let songs = [start(silence(), None), start(silence(), Some(Tempo::normal(0)))];
             let weak = songs.each_ref().map(Arc::downgrade);
             let [first, second] = songs;
