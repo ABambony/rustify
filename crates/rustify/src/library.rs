@@ -249,9 +249,17 @@ impl Desk {
         let a = ui.available();
         let w = a.width() - 32.;
         self.history_buttons(ui, sub(a, 8., 12., 68., 36.));
+        let dj = self.dj_access == Some(true);
         self.dj_button(sub(a, a.width() - 90., 13., 34., 34.));
         if self.can_mini_player()
-            && icon(ui, "mini", sub(a, a.width() - 124., 13., 34., 34.), Icon::ArrowsIn, tr("Mini player"), false)
+            && icon(
+                ui,
+                "mini",
+                sub(a, a.width() - if dj { 124. } else { 90. }, 13., 34., 34.),
+                Icon::ArrowsIn,
+                tr("Mini player"),
+                false,
+            )
         {
             self.v.mini_requested = true;
         }
@@ -570,15 +578,19 @@ impl Desk {
         }
     }
     /// The library folded to covers. A press on its edge opens it again.
-    pub fn rail(&mut self, ui: &mut Ui) {
+    pub fn rail(&mut self, ui: &mut Ui, history: bool) {
         let a = ui.available();
         let find = (Icon::Search, "Search", Route::Search(String::new()), matches!(self.route, Route::Search(_)));
         let all = (Icon::Library, "Library", Route::library(), matches!(self.route, Route::Library(_)));
         let places = std::iter::once(find).chain(self.places()).chain([all]);
-        let mut y = 8.;
+        let mut y = 16.;
         self.me(ui, sub(a, a.width() * 0.5 - 15., y, 30., 30.));
-        self.history_buttons(ui, sub(a, a.width() * 0.5 - 28., y + 34., 56., 30.));
-        y += 70.;
+        if history {
+            self.history_buttons(ui, sub(a, a.width() * 0.5 - 28., y + 34., 56., 30.));
+            y += 70.;
+        } else {
+            y += 42.;
+        }
         for (n, (i, label, route, on)) in places.enumerate() {
             let b = sub(a, a.width() * 0.5 - 22., y + n as f32 * 36., 44., 34.);
             let (r, h) = hit(ui, label, b, tr(label));
