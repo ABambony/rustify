@@ -8,60 +8,91 @@ fn disc(c: Vec2, diameter: f32) -> Rect {
     Rect::from_center_size(c, Vec2::splat(diameter))
 }
 
-// Keep the outside perfectly circular. The ripples travel through the interior
-// with a delay between layers; speech increases their displacement.
-fn ripple(angle: f32, layer: f32, time: f32, level: f32) -> f32 {
-    let phase = time * 1.65 - layer * 0.6;
-    let wave = (2. * angle - phase).sin() + 0.32 * (4. * angle + phase * 1.3).sin();
-    let drift = (angle + time * 1.18 + layer * 0.42).cos();
-    0.806 - 0.227 * layer + (0.032 + 0.016 * level) * wave + (0.041 + layer * 0.028) * drift
+// Centerlines traced from Spotify's DJ artwork, in a 568-unit square. Each
+// cubic ends where the next starts. Both paths meet the same circular arc.
+const START: Vec2 = vec2(-112., -228.);
+const END: Vec2 = vec2(202., 167.);
+const ECHO: [[Vec2; 3]; 4] = [
+    [vec2(-72., -249.), vec2(-35., -265.), vec2(0., -265.)],
+    [vec2(97., -265.), vec2(118., -149.), vec2(194., -123.)],
+    [vec2(241., -105.), vec2(259., -55.), vec2(259., -4.)],
+    [vec2(259., 65.), vec2(233., 129.), END],
+];
+
+fn fold(inset: f32) -> [[Vec2; 3]; 4] {
+    let d = vec2(-inset, inset);
+    [
+        [vec2(-5., -281.), vec2(37., -260.) + d, vec2(95., -165.) + d],
+        [
+            vec2(122., -121.) + d,
+            vec2(141., -93.) + d,
+            vec2(178., -75.) + d,
+        ],
+        [vec2(226., -51.) + d, vec2(244., -14.), vec2(244., 40.)],
+        [vec2(244., 85.), vec2(225., 138.), END],
+    ]
+}
+
+fn cubic(a: Vec2, [b, c, d]: [Vec2; 3], t: f32) -> Vec2 {
+    let u = 1. - t;
+    a * (u * u * u) + b * (3. * u * u * t) + c * (3. * u * t * t) + d * (t * t * t)
 }
 
 pub(super) fn logo(ui: &mut Ui, c: Vec2, size: f32, time: f32, level: f32) {
-    let level = level.clamp(0., 1.);
+    let px = size * ui.ctx.pixels_per_point;
+    let pulse = if ui.ctx.theme.reduce_motion {
+        0.
+    } else {
+        0.012 * (time * 1.65).sin() + 0.035 * level.clamp(0., 1.)
+    };
+    let scale = size * (1. + pulse) / 670.;
+    // At button sizes, leave a little more blue between the two strokes.
+    let small = 1. - smoothstep(24., 92., px);
+    let width = (36. + 10. * small) * scale;
     let mut p = ui.painter();
     let body = disc(c, size);
     p.shadow(
         body,
         Corner::Capsule,
-        size * 0.18,
-        SKY.fade(0.18 + 0.18 * level),
+        size * 0.16,
+        SKY.fade(0.16 + 3. * pulse),
     );
-    p.gradient(
-        body,
-        Corner::Capsule,
-        Color::hex(0x1bafff),
-        Color::hex(0x0b24b6),
-        vec2(0.45, 1.),
+    p.fill(body, Corner::Capsule, Color::hex(0x0b59b4));
+
+    let blue = Color::hex(0x1477c7);
+    p.arc(
+        c - vec2(8., 0.) * scale,
+        284. * scale,
+        32. * scale,
+        -1.52,
+        1.52,
+        blue,
+        blue,
     );
-    p.gradient(
-        disc(c, size * 0.76),
-        Corner::Capsule,
-        Color::hex(0x1440da),
-        Color::hex(0x039cff),
-        vec2(-0.3, 1.),
+    // Painter::arc takes the outer radius.
+    p.arc(
+        c + vec2(-1., 6.) * scale,
+        259. * scale + width * 0.5,
+        width,
+        0.67,
+        3.60,
+        MINT,
+        MINT,
     );
-    let segments = if size > 80. { 96 } else { 36 };
-    for (i, color) in [SKY, AQUA, SEAFOAM].into_iter().enumerate() {
-        let k = i as f32;
-        let point = |angle: f32| {
-            let r = size * 0.5 * ripple(angle, k, time, level);
-            c + vec2(angle.cos(), angle.sin()) * r
-        };
-        let mut last = point(0.);
-        for n in 1..=segments {
-            let a = n as f32 * TAU / segments as f32;
-            let next = point(a);
-            let light = 0.5 + 0.5 * (a - time * 1.8 + k * 1.6).cos();
-            let width = size * (0.034 + 0.046 * light);
-            let tone = Color::hex(0x1183ff).lerp(color, 0.36 + 0.64 * light);
-            p.line(
-                last,
-                next,
-                width.max(0.9),
-                tone.lerp(WHITE, light.powi(6) * 0.56),
-            );
-            last = next;
+    let steps = px.sqrt().ceil().clamp(4., 32.) as usize;
+    for (path, ink, stroke) in [
+        (ECHO, Color::hex(0x1abebb), 35. * scale),
+        (fold(18. * small), MINT, width),
+    ] {
+        let mut start = START;
+        let mut last = c + start * scale;
+        for curve in path {
+            for i in 1..=steps {
+                let next = c + cubic(start, curve, i as f32 / steps as f32) * scale;
+                p.line(last, next, stroke, ink);
+                last = next;
+            }
+            start = curve[2];
         }
     }
 }
@@ -135,36 +166,56 @@ mod tests {
                 let layer = ctx.layer(id, Order::Popover);
                 let mut ui = Ui::new(ctx, layer, id, area);
                 ui.painter().fill(area, 0., Color::hex(0x171728));
-                ui.painter()
-                    .fill(sub(area, 0., 44., area.width(), 44.), 0., BLUE);
-                for i in 0..8 {
-                    let x = 22. + 44. * i as f32;
+                logo(&mut ui, vec2(96., 96.), 172., 0., 0.);
+                ui.painter().fill(sub(area, 192., 48., 240., 96.), 0., BLUE);
+                for (i, size) in [23., 28., 31., 32., 34.].into_iter().enumerate() {
+                    let x = 216. + 48. * i as f32;
                     let time = i as f32 * 0.4;
-                    logo(&mut ui, vec2(x, 22.), 28., time, 0.);
-                    orbit(&mut ui, vec2(x, 66.), 24., time);
+                    logo(&mut ui, vec2(x, 24.), size, 0., 0.);
+                    logo(&mut ui, vec2(x, 72.), size, time, 0.);
+                    logo(&mut ui, vec2(x, 120.), size, time, 1.);
+                    orbit(&mut ui, vec2(x, 168.), 24., time);
                 }
             }
         }
         let out = PathBuf::from(std::env::var_os("LAB_OUT").unwrap());
         std::fs::create_dir_all(&out).unwrap();
-        let mut host = rust_glass::headless::Headless::new(1408, 352, 4.).unwrap();
-        host.step(&mut Phases, 1. / 60., &[]);
-        image::RgbaImage::from_raw(1408, 352, host.pixels())
-            .unwrap()
-            .save(out.join("dj-marks.png"))
-            .unwrap();
+        for scale in [1, 2, 4] {
+            let (w, h) = (432 * scale, 192 * scale);
+            let mut host = rust_glass::headless::Headless::new(w, h, scale as f32).unwrap();
+            host.step(&mut Phases, 1. / 60., &[]);
+            let frame = image::RgbaImage::from_raw(w, h, host.pixels()).unwrap();
+            frame
+                .save(out.join(format!("dj-marks-{scale}x.png")))
+                .unwrap();
+            for x in [96, 216, 264, 312, 360, 408] {
+                let y = if x == 96 { 96 } else { 24 };
+                assert_eq!(frame.get_pixel(x * scale, y * scale).0, [11, 89, 180, 255]);
+            }
+        }
     }
 
     #[test]
-    fn waves_stay_nested_inside_the_disc() {
-        for t in 0..240 {
-            for a in 0..72 {
-                let radii =
-                    [0., 1., 2.].map(|i| ripple(a as f32 * TAU / 72., i, t as f32 / 12., 1.));
-                assert!(radii[0] + 0.08 < 1.);
-                assert!(radii[2] > 0.18);
-                assert!(radii.windows(2).all(|pair| pair[0] - pair[1] > 0.12));
+    fn fold_splits_at_the_upper_right_and_rejoins_the_loop() {
+        let diagonal = |path: [[Vec2; 3]; 4]| {
+            let mut start = START;
+            let mut radius = None;
+            for curve in path {
+                for i in 1..=100 {
+                    let point = cubic(start, curve, i as f32 / 100.);
+                    assert!((140.0..=270.0).contains(&point.length()));
+                    if point.x + point.y >= 0. && radius.is_none() {
+                        radius = Some(point.length());
+                    }
+                }
+                start = cubic(start, curve, 1.);
             }
-        }
+            assert_eq!(start, END);
+            radius.unwrap()
+        };
+        let echo = diagonal(ECHO);
+        assert!((209.0..=216.0).contains(&echo));
+        assert!((170.0..=176.0).contains(&diagonal(fold(0.))));
+        assert!(echo - diagonal(fold(18.)) > 60.);
     }
 }
