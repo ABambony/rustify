@@ -13,9 +13,12 @@ const RAIL_ITEM: f32 = 54.;
 /// Widths that covers in the column come close to, with a name below them and without.
 const COVER: f32 = 124.;
 const SMALL_COVER: f32 = 80.;
-const SHORTCUTS: [(&str, &str); 11] = [
+const SHORTCUTS: [(&str, &str); 14] = [
     ("Space", "Play or pause"),
     ("Ctrl ← →", "Previous or next"),
+    ("Shift ← →", "5 seconds back or ahead"),
+    ("Ctrl S", "Shuffle"),
+    ("Ctrl R", "Repeat"),
     ("Ctrl ↑ ↓", "Volume"),
     ("M", "Mute"),
     ("Ctrl K", "Search"),
@@ -888,9 +891,24 @@ impl Desk {
             );
         }
         group(ui, "Appearance");
+        self.zoom_level(ui);
         if self.setting_switch(ui, "Blurred artwork", !self.extra.plain) {
             self.extra.plain ^= true
         }
+        let b = self.setting(ui, "Artwork quality");
+        let mut quality = self.extra.artwork as usize;
+        let labels = ArtworkQuality::ALL.map(|q| q.label());
+        if ui.in_rect("artwork-quality", b, |ui| ui.add(Segmented::new(&mut quality, &labels).width(b.width()))).changed() {
+            self.set_artwork(ui.ctx, ArtworkQuality::ALL[quality])
+        }
+        para(
+            ui,
+            match self.extra.artwork {
+                ArtworkQuality::Low => "Loads the smallest covers. Saves traffic and memory, but looks soft.",
+                ArtworkQuality::Default => "Loads covers as large as they are shown.",
+                ArtworkQuality::Highest => "Loads the original of large covers, up to 700 KB each.",
+            },
+        );
         let b = self.setting(ui, "Frame rate limit");
         let mut limit = match self.extra.fps_limit {
             FpsLimit::Fps60 => 0,
@@ -914,25 +932,29 @@ impl Desk {
             self.save();
         }
         para(ui, "Adaptive follows the display refresh rate.");
-        if self.setting_switch(ui, "Energy saver · 30 fps", self.extra.eco) {
+        if self.setting_switch(ui, "Energy saver, 30 fps", self.extra.eco) {
             self.extra.eco ^= true
         }
-        let close_to_tray = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
-        if self.setting_switch(ui, "Close to tray", close_to_tray) {
-            self.extra.close_behavior = if close_to_tray {
-                CloseBehavior::Quit
-            } else {
-                CloseBehavior::MinimizeToTray
-            };
-            self.save();
-        }
-        para(ui, "Keep Rustify in the tray when the window is closed. Turn off to quit immediately.");
         if self.setting_switch(ui, "Reduce motion", self.extra.reduce) {
             self.extra.reduce ^= true
         }
         if self.setting_switch(ui, "Library as covers only", self.extra.compact) {
             self.extra.compact ^= true
         }
+        group(ui, "Window");
+        let minimize = self.extra.close_behavior == CloseBehavior::MinimizeToTray;
+        if self.setting_switch(ui, "Close button should minimize the Rustify window", minimize) {
+            self.extra.close_behavior = if minimize { CloseBehavior::Quit } else { CloseBehavior::MinimizeToTray };
+            self.save();
+        }
+        para(
+            ui,
+            match (tray::enabled(), minimize) {
+                (false, _) => "This desktop has no tray, so closing the window quits Rustify.",
+                (true, true) => "Rustify keeps playing and waits in the tray.",
+                (true, false) => "Closing the window quits Rustify.",
+            },
+        );
         group(ui, "Lyrics");
         let b = self.setting(ui, "Text size");
         ui.in_rect("text-size", b, |ui| {
@@ -1035,8 +1057,9 @@ impl Desk {
             }
         });
         group(ui, "Keyboard");
-        let half = ui.available_width() * 0.5;
-        for pair in SHORTCUTS.chunks(2) {
+        let columns = if ui.available_width() < 560. { 1 } else { 2 };
+        let half = ui.available_width() / columns as f32;
+        for pair in SHORTCUTS.chunks(columns) {
             let a = row(ui, 26.);
             for (n, (key, what)) in pair.iter().enumerate() {
                 let x = n as f32 * half;
@@ -1050,6 +1073,12 @@ impl Desk {
             updater::CURRENT_VERSION
         );
         para(ui, &about);
+        let u = row(ui, 42.);
+        text(ui, sub(u, 2., 0., u.width() - 200., 42.), &debug_info::build(), 14., Weight::Medium, MUTED);
+        if pill(ui, "copy-debug-info", sub(u, u.width() - 176., 2., 176., 38.), "Copy debug info", Some(Icon::Copy), false) {
+            self.v.copy_debug_info = true
+        }
+        para(ui, "For bug reports: this build, your system and how playback does. No account, file or song names.");
         let u = row(ui, 42.);
         text(
             ui,
@@ -1076,28 +1105,113 @@ impl Desk {
             "https://creativecommons.org/licenses/by-nc-sa/4.0/",
         );
     }
-    fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
-        let a = row(ui, 48.);
-        let w = a.width();
-        let size = (w * 0.47).min(266.);
+    /// The interface size: a line of stops, and above three of them how much fits a page then.
+    fn zoom_level(&mut self, ui: &mut Ui) {
+        let now = self.extra.zoom.clamp(-ZOOM_STEPS, ZOOM_STEPS);
+        let w = ui.available_width();
+        let hint = ui.layout_text("Ctrl + and Ctrl − change it anywhere, Ctrl 0 goes back to 100%.", &TextStyle::new(13.).wrap(w - 122.));
+        let a = row(ui, hint.size.y + 224.);
         ui.painter().fill(a, 13., Color::white(0.044));
-        text(
-            ui,
-            sub(a, 15., 0., w - size - 35., 48.),
-            label,
-            15.,
-            Weight::Medium,
-            WHITE,
-        );
-        sub(a, w - size - 14., 7., size, 34.)
+        text(ui, sub(a, 15., 12., w - 122., 22.), "Zoom level", 15., Weight::Medium, WHITE);
+        ui.painter().text(vec2(a.left() + 15., a.top() + 36.), &hint, MUTED);
+        let mut to = None;
+        if ui.add_enabled(now != 0, |ui| pill(ui, "zoom-reset", sub(a, w - 92., 12., 78., 34.), "Reset", None, false)) {
+            to = Some(0)
+        }
+        ui.ctx.access_label(ui.make_id("zoom-reset"), "Reset zoom level");
+        // Next to a side panel in the smallest window the pictures shrink, so the outer ones stay inside.
+        let k = if w < 380. { 0.75 } else { 1. };
+        let step = ((w - 30.) / 7.).min((w - 30. - 84. * k) / 6.);
+        let x = |n: i8| a.center().x + n as f32 * step;
+        let color = |h: f32, t: f32| MUTED.lerp(WHITE, h).lerp(ACCENT, t);
+        let top = a.top() + hint.size.y + 56.;
+        for (n, name, (cols, lines, tall), covers) in [(-3, "Dense", (3, 3, 4.), 6), (0, "Default", (2, 2, 7.), 4), (3, "Spacious", (2, 2, 13.), 3)] {
+            let b = rect(x(n) - 42. * k, top + 66. * (1. - k), 84. * k, 66. * k).snap(ui.ctx.pixels_per_point);
+            let (r, h, t) = choice(ui, name, sub(b, 0., 0., b.width(), b.height() + 26.), name, n == now);
+            let c = color(h, t);
+            let mut p = ui.painter();
+            p.fill(b, 9., Color::black(0.2));
+            p.stroke(b, 9., 1., c.fade(0.45 + 0.55 * t));
+            let c = c.fade(0.5 + 0.5 * t);
+            let mut tile = |x: f32, y: f32, w: f32, h: f32| p.fill(sub(b, x * k, y * k, w * k, h * k), 2. * k, c);
+            let wide = 72. / cols as f32;
+            for i in 0..cols * lines {
+                tile(7. + (i % cols) as f32 * wide, 7. + (i / cols) as f32 * (tall + 2.), wide - 2., tall)
+            }
+            let (z, y) = (72. / covers as f32, 7. + lines as f32 * (tall + 2.));
+            for i in 0..covers * ((61. - y) / z).round() as i32 {
+                tile(7. + (i % covers) as f32 * z, y + (i / covers) as f32 * z, z - 2., z - 2.)
+            }
+            center(ui, rect(x(n) - 42., b.bottom() + 4., 84., 22.), name, 13., Weight::Medium, WHITE.lerp(ACCENT, t));
+            if r.clicked() {
+                to = Some(n)
+            }
+        }
+        for n in -ZOOM_STEPS..=ZOOM_STEPS {
+            let name = format!("{:.0}%", zoom(n) * 100.);
+            let b = rect(x(n) - step * 0.5, top + 104., step, 50.);
+            let (r, h, t) = choice(ui, ("zoom", n), b, &name, n == now);
+            // Only its place goes to whole pixels: rounding the size too would make it oval.
+            let dot = Rect::from_min_size(rect(x(n) - 8., b.top() + 7., 16., 16.).snap(ui.ctx.pixels_per_point).min, vec2(16., 16.));
+            let mut p = ui.painter();
+            if n < ZOOM_STEPS {
+                p.fill(rect(dot.right() + 4., dot.center().y - 1., step - 24., 2.), 1., Color::white(0.14))
+            }
+            p.stroke(dot, Corner::Capsule, 1.5, color(h, t));
+            p.fill(dot.shrink(8. - 4. * t), Corner::Capsule, ACCENT.fade(t));
+            ui.focus_ring(r.id, dot, Corner::Capsule);
+            center(ui, sub(b, 0., 28., step, 20.), &name, 12.5, Weight::Medium, color(h, t));
+            // One Tab stop for all of them: the chosen one.
+            if n == now {
+                ui.ctx.focusable(r.id)
+            } else if r.focused {
+                ui.ctx.set_focus(Some(ui.make_id(("zoom", now))))
+            }
+            if r.clicked() {
+                to = Some(n)
+            } else if r.focused {
+                let by = ui.ctx.input.take_key(Key::Right) as i8 - ui.ctx.input.take_key(Key::Left) as i8;
+                to = to.or((by != 0).then_some((n + by).clamp(-ZOOM_STEPS, ZOOM_STEPS)))
+            }
+        }
+        if let Some(n) = to.filter(|n| *n != now) {
+            self.rescale(ui.ctx, if n == 0 { 0 } else { n - now })
+        }
+    }
+    fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
+        let size = (ui.available_width() * 0.47).min(266.);
+        self.setting_with(ui, label, size)
+    }
+    /// A line with a control of width `size` at its end. A label without enough room wraps.
+    fn setting_with(&self, ui: &mut Ui, label: &str, size: f32) -> Rect {
+        let w = ui.available_width();
+        let l = ui.layout_text(label, &TextStyle::new(15.).weight(Weight::Medium).wrap(w - size - 35.));
+        let a = row(ui, (l.size.y + 24.).max(48.).round());
+        let mut p = ui.painter();
+        p.fill(a, 13., Color::white(0.044));
+        p.text(vec2(a.left() + 15., (a.center().y - l.size.y * 0.5).round()), &l, WHITE);
+        sub(a, w - size - 14., (a.height() * 0.5 - 17.).round(), size, 34.)
     }
     fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
-        let a = self.setting(ui, label);
-        ui.in_rect(label, sub(a, a.width() - 56., 1., 56., 32.), |ui| {
-            ui.add(Toggle::new(&mut value).scale(0.86))
-        })
-        .changed()
+        let a = self.setting_with(ui, label, 52.);
+        let r = ui.in_rect(label, sub(a, 0., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut value).scale(0.86).tint(ACCENT)));
+        ui.ctx.access_label(r.id, label);
+        r.changed()
     }
+}
+/// One of several choices. Returns how far it is pointed at, and how far it is chosen.
+fn choice(ui: &mut Ui, key: impl std::hash::Hash, a: Rect, label: &str, on: bool) -> (Response, f32, f32) {
+    let id = ui.make_id(key);
+    let r = ui.interact(id, a, Sense::Click);
+    if let Some(n) = ui.access(id, rust_glass::accessibility::Role::RadioButton, a) {
+        n.label(label).toggled(on);
+    }
+    if r.hovered {
+        ui.ctx.cursor = rust_glass::context::Cursor::Pointer
+    }
+    let h = ui.ctx.animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
+    let t = ui.ctx.animate_bool(id.with("on"), on, Tuning::SNAP);
+    (r, h, t.clamp(0., 1.))
 }
 
 fn group(ui: &mut Ui, s: &str) {

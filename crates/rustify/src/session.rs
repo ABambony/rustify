@@ -103,6 +103,21 @@ fn remote_track_fallback(rt: &connect::RemoteTrackView, duration_ms: u64) -> Tra
     }
 }
 
+/// Presses that seek, one soon after the other.
+#[derive(Clone, Default)]
+struct SeekRun {
+    song: String,
+    to: u64,
+    /// Time of the last press, and of the last request.
+    at: f64,
+    sent: f64,
+    /// The target still has to be sent.
+    waits: bool,
+}
+/// Stops a second before the end, so a key that is held down does not run into the next song.
+fn seek_target(from: u64, by: i64, duration: u64) -> u64 {
+    from.saturating_add_signed(by).min(duration.saturating_sub(1000))
+}
 fn connect_toast(message: &str) -> String {
     match message {
         "Connect access denied" => "Spotify Connect access denied. Check your account.".into(),
@@ -715,6 +730,41 @@ impl Desk {
             self.connect.seek(&id, ms);
         } else {
             self.player.seek_ms(ms);
+        }
+    }
+    /// Seeks `by` milliseconds from here, or from the last target while presses follow each other:
+    /// the player reports its position late, and another device much later. Runs every frame, with
+    /// 0 when nothing was pressed.
+    pub fn seek_by(&mut self, ctx: &mut Context, by: i64) {
+        let duration = self.audio.duration_ms;
+        let Some(song) = self.audio.now_playing.as_ref().map(|t| &t.uri).filter(|_| duration > 0) else { return };
+        let id = Id::new("seek-run");
+        let mut run: SeekRun = ctx.take(id);
+        if run.song != *song || ctx.time - run.at > 2. {
+            if by == 0 {
+                return;
+            }
+            run = SeekRun { song: song.clone(), to: self.audio.position_ms, at: ctx.time, sent: f64::NEG_INFINITY, waits: false }
+        }
+        if by != 0 {
+            let played = if self.audio.is_playing() { ((ctx.time - run.at) * 1000.) as u64 } else { 0 };
+            run.to = seek_target(run.to + played, by, duration);
+            run.at = ctx.time;
+            run.waits = true
+        }
+        // Whatever else was pressed may move the song too.
+        let over = by == 0 && (ctx.input.pressed || !ctx.input.keys.is_empty());
+        // Another device takes one request after the other, and Spotify limits how many.
+        if run.waits && (over || self.remote_target().is_none() || ctx.time - run.sent >= 0.2) {
+            self.seek_active(run.to);
+            run.sent = ctx.time;
+            run.waits = false
+        }
+        if run.waits {
+            ctx.request_repaint_after(Duration::from_millis(200))
+        }
+        if !over {
+            ctx.set(id, run)
         }
     }
     pub fn set_volume_active(&mut self, volume: f32) {
@@ -1598,7 +1648,15 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_search_history, restore_for_account, RecentItem};
+    use super::{merge_search_history, restore_for_account, seek_target, RecentItem};
+
+    #[test]
+    fn seeking_stays_inside_the_song() {
+        assert_eq!(seek_target(74_000, 5000, 197_000), 79_000);
+        assert_eq!(seek_target(3000, -5000, 197_000), 0);
+        assert_eq!(seek_target(194_000, 5000, 197_000), 196_000);
+        assert_eq!(seek_target(0, 5000, 400), 0);
+    }
 
     fn recent(uri: &str) -> RecentItem {
         RecentItem {

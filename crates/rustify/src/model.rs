@@ -255,11 +255,13 @@ pub enum LibrarySort {
 impl LibrarySort {
     pub const ALL: [(Self, &'static str); 4] = [(Self::Recents, "Recents"), (Self::Added, "Recently added"), (Self::Name, "Alphabetical"), (Self::Creator, "Creator")];
 }
-/// Sizes of the interface, the same steps as in Discord. The usual one is in the middle.
-const ZOOM: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2.];
+/// Sizes of the interface, the same steps as in Spotify. The usual one is in the middle.
+const ZOOM: [f32; 7] = [0.7, 0.8, 0.9, 1., 1.1, 1.2, 1.3];
+/// Steps there are in either direction.
+pub const ZOOM_STEPS: i8 = 3;
 /// The factor `steps` away from the usual size.
 pub fn zoom(steps: i8) -> f32 {
-    ZOOM[(5 + steps.clamp(-5, 5)) as usize]
+    ZOOM[(ZOOM_STEPS + steps.clamp(-ZOOM_STEPS, ZOOM_STEPS)) as usize]
 }
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

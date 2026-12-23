@@ -160,8 +160,10 @@ impl Desk {
                 _ => (),
             },
         };
-        let text = *route == Route::Settings || matches!(p, Some(Page::Episode(_)));
-        let most = if covers { f32::MAX } else if text { TEXT } else { PAGE };
+        if *route == Route::Settings {
+            return ui.with_max_width(TEXT, draw);
+        }
+        let most = if covers { f32::MAX } else if matches!(p, Some(Page::Episode(_))) { TEXT } else { PAGE };
         // Narrower pages keep the left edge of the others, so titles do not jump.
         let w = ui.available_width().min(most);
         ui.vertical(w, draw)

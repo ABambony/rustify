@@ -2,7 +2,7 @@
 //!
 //! The text ends up in public issues, so every field is listed here by hand: no account, paths,
 //! host, device or song names, and no raw error texts.
-use crate::{model::*, updater::CURRENT_VERSION};
+use crate::{model::*, updater::CURRENT_VERSION, Desk};
 use rust_glass::{prelude::*, winit::{raw_window_handle::{HasWindowHandle, RawWindowHandle}, window::Window}};
 use rustify_player::PlayerState;
 
@@ -67,6 +67,17 @@ pub fn text(ctx: &Context, window: Option<&Window>, frame: &FrameInfo, extra: &E
     line("Uptime", format!("{} h {} min", minutes / 60, minutes % 60));
     line("Playback errors", format!("{} since the start, now {}", audio.error_serial, audio.error.as_deref().map_or("none", friendly)));
     out
+}
+
+impl Desk {
+    /// Copies the text when Settings asked for it, with the facts of this moment.
+    pub fn copy_debug_info(&mut self, ctx: &mut Context, window: Option<&Window>, frame: &FrameInfo) {
+        if std::mem::take(&mut self.v.copy_debug_info) {
+            let text = text(ctx, window, frame, &self.extra, &self.local);
+            ctx.copy_text(text);
+            ctx.toast(Some(Icon::Copy), "Debug info copied")
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

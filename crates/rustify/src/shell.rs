@@ -16,6 +16,7 @@ const NARROW: f32 = 940.;
 const NARROW_WITH_PANE: f32 = 1100.;
 const PLAYER: f32 = 980.;
 const SLIDE: Tuning = Tuning::new(0.28, 1.);
+const ZOOM_NEEDS_ROOM: &str = "Make the window larger to zoom in further.";
 
 /// Width of the library when its edge is dragged to `w`, with `room` for it. `None` folds it: there
 /// is nothing between covers and names, so it goes to the closest.
@@ -80,6 +81,14 @@ impl Desk {
             keys.retain(|(key, m)| !(*key == k && m.command));
             keys.len() != count
         };
+        // A window that became too small shows less than the chosen zoom, so a step can change nothing.
+        let (at, before): (f64, f32) = ctx.get(Id::new("zoomed"));
+        if ctx.time > at && before > 0. {
+            ctx.set(Id::new("zoomed"), (0f64, 0f32));
+            if before == ctx.pixels_per_point {
+                ctx.toast(Some(Icon::Info), ZOOM_NEEDS_ROOM)
+            }
+        }
         // Plus takes Shift on most keyboards, so its key counts without it too.
         for (key, by) in [('+', 1), ('=', 1), ('-', -1), ('_', -1), ('0', 0)] {
             if command(ctx, Key::Char(key)) {
@@ -118,8 +127,25 @@ impl Desk {
         if self.v.editing {
             return;
         }
+        let shift = |ctx: &mut Context, k: Key| {
+            let keys = &mut ctx.input.keys;
+            let count = keys.len();
+            keys.retain(|(key, m)| !(*key == k && m.shift && !m.command));
+            keys.len() != count
+        };
+        let seconds = 5 * (shift(ctx, Key::Right) as i64 - shift(ctx, Key::Left) as i64);
+        self.seek_by(ctx, seconds * 1000);
         if ctx.input.take_key(Key::Space) {
             self.toggle()
+        }
+        // The DJ decides the order of its set.
+        if self.audio.context_uri != rustify_core::dj::URI {
+            if command(ctx, Key::Char('s')) {
+                self.toggle_shuffle_active()
+            }
+            if command(ctx, Key::Char('r')) {
+                self.cycle_repeat_active()
+            }
         }
         if ctx.input.take_key(Key::Char('l')) {
             if self.v.expanded {
@@ -148,12 +174,15 @@ impl Desk {
         }
     }
     /// Makes the interface a step larger or smaller, or with 0 as large as usual.
-    fn rescale(&mut self, ctx: &mut Context, by: i8) {
-        let next = if by == 0 { 0 } else { (self.extra.zoom + by).clamp(-5, 5) };
-        let room = ctx.screen.size() * (zoom(self.extra.zoom) / zoom(next));
-        if by > 0 && (room.x < MIN_SIZE.0 || room.y < MIN_SIZE.1) {
-            ctx.toast(Some(Icon::Info), "Make the window larger to zoom in further.");
-        } else if next != self.extra.zoom {
+    pub fn rescale(&mut self, ctx: &mut Context, by: i8) {
+        let now = self.extra.zoom.clamp(-ZOOM_STEPS, ZOOM_STEPS);
+        let next = if by == 0 { 0 } else { (now + by).clamp(-ZOOM_STEPS, ZOOM_STEPS) };
+        let room = ctx.screen.size() * (zoom(now) / zoom(next));
+        // A tiled window can be smaller than the smallest one. The usual size and less still fit it.
+        if by > 0 && next > 0 && (room.x < MIN_SIZE.0 || room.y < MIN_SIZE.1) {
+            ctx.toast(Some(Icon::Info), ZOOM_NEEDS_ROOM);
+        } else if next != now {
+            ctx.set(Id::new("zoomed"), (ctx.time, if next > 0 { ctx.pixels_per_point } else { 0. }));
             self.extra.zoom = next;
             self.save();
             ctx.request_repaint()

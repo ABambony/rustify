@@ -10,22 +10,22 @@ const NORMAL: (u32, u32) = (1340, 844);
 const SMALL: (u32, u32) = (760, 540);
 const WIDE: (u32, u32) = (1904, 1026);
 
-struct Demo(Desk, ImageId);
+/// The app, its glow, and the most zoom its window has room for.
+struct Demo(Desk, ImageId, f32);
 impl App for Demo {
     fn zoom(&self) -> f32 {
-        zoom(self.0.extra.zoom)
+        zoom(self.0.extra.zoom).min(self.2)
     }
-    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+    fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         self.0.tick(ctx);
         self.0.shell(ctx, self.1);
+        self.0.copy_debug_info(ctx, None, info);
     }
 }
 struct Walk {
     host: Headless,
     app: Demo,
     size: (u32, u32),
-    /// Pixels per point.
-    ppp: f32,
     out: PathBuf,
 }
 fn list(id: &str) -> Route {
@@ -54,7 +54,7 @@ impl Walk {
         let glow = glow(&mut host.ctx);
         let out = PathBuf::from(std::env::var("LAB_OUT").unwrap_or("target/ui-lab/shots".into()));
         std::fs::create_dir_all(&out).expect("output folder");
-        let mut walk = Self { host, app: Demo(desk, glow), size, ppp, out };
+        let mut walk = Self { host, app: Demo(desk, glow, f32::MAX), size, out };
         walk.events(&[E::Focus(true)]);
         walk.wait().await;
         walk
@@ -113,8 +113,7 @@ impl Walk {
         }
     }
     fn node(&self, label: &str) -> Option<&Node> {
-        let on = Rect::from_min_size(Vec2::ZERO, vec2(self.size.0 as f32, self.size.1 as f32) / self.ppp);
-        self.host.ctx.access_nodes().iter().rev().find(|n| n.label == label && on.contains(n.rect.center()))
+        self.host.ctx.access_nodes().iter().rev().find(|n| n.label == label && self.host.ctx.screen.contains(n.rect.center()))
     }
     /// Center of the topmost widget with this accessible name. The player is drawn after the page.
     fn find(&self, label: &str) -> Option<Vec2> {
@@ -163,6 +162,18 @@ impl Walk {
         out.sort();
         out.dedup();
         out.into_iter().map(|n| n.2).collect()
+    }
+    /// Scrolls the page until the control is `y` below the top of the window.
+    async fn scroll_to(&mut self, label: &str, y: f32) {
+        let nodes = self.host.ctx.access_nodes();
+        let top = nodes.iter().rev().find(|n| n.label == label).unwrap_or_else(|| panic!("no widget named {label:?}")).rect.top();
+        // At the edge of the page, where no slider takes the wheel.
+        let at = self.app.0.v.floating[0].left() + 2.;
+        self.at(vec2(at, 200.));
+        self.events(&[E::Scroll(vec2(0., y - top))]);
+        self.wait().await;
+        self.at(Vec2::ZERO);
+        self.wait().await;
     }
     fn text(&mut self, s: &str) {
         self.events(&[E::Text(s.into())]);
@@ -630,31 +641,41 @@ async fn the_library_sorts_and_searches() {
 async fn zoom_by_keys() {
     let mut w = Walk::playing(NORMAL).await;
     w.go(list("m_rain")).await;
-    for (key, scale) in [('+', 1.1), ('=', 1.25), ('+', 1.5)] {
+    for (key, scale) in [('+', 1.1), ('=', 1.2), ('+', 1.3), ('+', 1.3)] {
         w.key(Key::Char(key), true, key == '+');
         w.frames(2);
         assert_eq!(w.host.ctx.pixels_per_point, scale);
     }
     w.wait().await;
     w.save("76-zoom-in");
-    // Another step would leave less than the smallest window.
-    w.key(Key::Char('+'), true, true);
-    w.frames(2);
-    assert_eq!(w.host.ctx.pixels_per_point, 1.5);
-    assert!(w.host.ctx.screen.width() >= MIN_SIZE.0 && w.host.ctx.screen.height() >= MIN_SIZE.1);
     // It works while something is typed, and types nothing.
     w.key(Key::Char('0'), true, false);
     w.wait().await;
     assert_eq!(w.host.ctx.pixels_per_point, 1.);
     w.click("Search");
-    for _ in 0..7 {
+    for _ in 0..4 {
         w.key(Key::Char('-'), true, false);
     }
     w.frames(2);
-    assert_eq!((w.host.ctx.pixels_per_point, w.desk().v.query.as_str()), (0.5, ""), "and stops at half the size");
+    assert_eq!((w.host.ctx.pixels_per_point, w.desk().v.query.as_str()), (0.7, ""), "and stops at the smallest size");
     w.tap(Key::Escape);
     w.wait().await;
     w.save("77-zoom-out");
+    // What an older version saved is as small as it gets, and one press leads away from it.
+    w.desk().extra.zoom = -5;
+    w.frames(2);
+    assert_eq!(w.host.ctx.pixels_per_point, 0.7);
+    w.key(Key::Char('+'), true, true);
+    w.frames(2);
+    assert_eq!(w.host.ctx.pixels_per_point, 0.8);
+    // Another step would leave less than the smallest window.
+    let mut w = Walk::playing((900, 640)).await;
+    for scale in [1.1, 1.1] {
+        w.key(Key::Char('+'), true, true);
+        w.frames(2);
+        assert_eq!(w.host.ctx.pixels_per_point, scale);
+    }
+    assert!(w.host.ctx.screen.width() >= MIN_SIZE.0 && w.host.ctx.screen.height() >= MIN_SIZE.1);
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -1013,4 +1034,195 @@ async fn equalizer_in_small_windows() {
         w.click("Play on Rustify to see the spectrum");
         assert!(w.desk().v.pane == Pane::Connect);
     }
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn zoom_in_settings() {
+    let scale = |w: &Walk| w.host.ctx.pixels_per_point;
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(Route::Settings).await;
+    w.scroll_to("100%", 420.).await;
+    for (label, expected) in [("120%", 1.2), ("70%", 0.7), ("Spacious", 1.3), ("Dense", 0.7), ("Default", 1.), ("90%", 0.9)] {
+        w.scroll_to("100%", 300.).await;
+        w.click(label);
+        w.wait().await;
+        assert_eq!(scale(&w), expected, "{label}");
+    }
+    w.click("Reset zoom level");
+    w.wait().await;
+    assert_eq!((scale(&w), w.desk().extra.zoom), (1., 0));
+    // One Tab stop, and the arrows move on from there. The focus follows the choice.
+    let stop = |w: &Walk, label: &str| w.host.ctx.access_nodes().iter().find(|n| n.label == label).expect("a stop").id;
+    let id = stop(&w, "100%");
+    w.host.ctx.set_focus(Some(id));
+    for (key, expected) in [(Key::Right, 1.1), (Key::Right, 1.2), (Key::Left, 1.1), (Key::Left, 1.), (Key::Left, 0.9)] {
+        w.tap(key);
+        w.frames(3);
+        assert_eq!(scale(&w), expected, "{key:?}");
+    }
+    w.tap(Key::Tab);
+    w.key(Key::Tab, false, true);
+    w.wait().await;
+    let id = stop(&w, "90%");
+    assert!(w.host.ctx.shows_focus(id), "Tab returns to the chosen stop");
+    w.save("78-zoom-focus");
+    // A step the window has no room for changes nothing and says why.
+    let mut w = Walk::playing(SMALL).await;
+    w.go(Route::Settings).await;
+    w.scroll_to("100%", 300.).await;
+    w.click("130%");
+    w.frames(20);
+    assert_eq!((scale(&w), w.desk().extra.zoom), (1., 0));
+    w.save("79-zoom-no-room");
+    // The same when the window became too small after the choice.
+    let mut w = Walk::playing(SMALL).await;
+    w.app.2 = 1.;
+    w.desk().extra.zoom = 3;
+    w.go(Route::Settings).await;
+    w.scroll_to("100%", 300.).await;
+    w.click("120%");
+    w.frames(20);
+    assert_eq!((scale(&w), w.desk().extra.zoom), (1., 2));
+    w.save("79-zoom-shrunk-window");
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn settings_at_every_size() {
+    const CLOSE: &str = "Close button should minimize the Rustify window";
+    for (size, tag) in [(SMALL, "small"), (NORMAL, "normal"), (WIDE, "wide"), ((2560, 1400), "huge")] {
+        let mut w = Walk::playing(size).await;
+        w.go(Route::Settings).await;
+        w.save(&format!("90-{tag}-settings"));
+        for (pane, zoom, also) in [(Pane::None, 0, ""), (Pane::Queue, 0, "-queue"), (Pane::None, 3, "-130")] {
+            // The smallest window has no room to zoom in.
+            if size == SMALL && zoom > 0 {
+                continue;
+            }
+            w.desk().v.pane = pane;
+            w.desk().extra.zoom = zoom;
+            w.wait().await;
+            w.scroll_to("100%", 260.).await;
+            let (a, bar) = (w.node("100%").expect("the usual size").rect, w.desk().v.floating[0]);
+            assert!((a.center().x - bar.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
+            assert!(a.width() >= 30. && a.height() >= 30.);
+            let first = w.node("Dense").expect("a picture").rect;
+            assert!(first.left() >= bar.left(), "{tag}{also}: the pictures leave the page");
+            w.save(&format!("91-{tag}{also}-zoom"));
+            w.scroll_to(CLOSE, 200.).await;
+            w.save(&format!("92-{tag}{also}-window"));
+        }
+    }
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(Route::Settings).await;
+    w.scroll_to(CLOSE, 300.).await;
+    let before = w.desk().extra.close_behavior;
+    w.click(CLOSE);
+    w.wait().await;
+    assert_ne!(w.desk().extra.close_behavior, before);
+    w.save("93-window-switched");
+    w.scroll_to("Check for updates", 500.).await;
+    w.save("94-shortcuts");
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn playback_shortcuts() {
+    let mut w = Walk::playing(NORMAL).await;
+    let near = |w: &mut Walk, ms: u64| {
+        let at = w.desk().audio.position_ms;
+        assert!(at.abs_diff(ms) < 200, "{at} instead of {ms}")
+    };
+    let start = w.desk().audio.position_ms;
+    // Faster than the player reports where it is.
+    for _ in 0..3 {
+        w.key(Key::Right, false, true);
+    }
+    w.wait().await;
+    near(&mut w, start + 15_000);
+    w.key(Key::Left, false, true);
+    w.wait().await;
+    near(&mut w, start + 10_000);
+    // A seek by other means in between counts.
+    w.key(Key::Right, false, true);
+    let line = w.node("Seek").expect("the seek line").rect;
+    w.press(vec2(line.center().x, line.center().y));
+    w.frames(4);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    w.frames(2);
+    let middle = w.desk().audio.position_ms;
+    w.key(Key::Right, false, true);
+    w.wait().await;
+    near(&mut w, middle + 5000);
+    // In the big player and in full screen, and never out of the song.
+    w.desk().expand_player();
+    w.wait().await;
+    let song = w.desk().audio.now_playing.clone().map(|t| t.uri);
+    for _ in 0..60 {
+        w.key(Key::Right, false, true);
+    }
+    w.wait().await;
+    let end = w.desk().audio.duration_ms;
+    near(&mut w, end - 1000);
+    w.tap(Key::F11);
+    w.wait().await;
+    for _ in 0..60 {
+        w.key(Key::Left, false, true);
+    }
+    w.wait().await;
+    near(&mut w, 0);
+    assert_eq!(w.desk().audio.now_playing.clone().map(|t| t.uri), song);
+    w.key(Key::Char('s'), true, false);
+    w.wait().await;
+    assert!(w.desk().audio.shuffle, "Ctrl S in full screen");
+    w.tap(Key::Escape);
+    w.tap(Key::Escape);
+    w.wait().await;
+    for mode in [RepeatMode::Context, RepeatMode::Track, RepeatMode::Off] {
+        w.key(Key::Char('r'), true, false);
+        w.wait().await;
+        assert_eq!(w.desk().audio.repeat, mode);
+    }
+    // A text field keeps its keys.
+    w.click("Search");
+    w.text("ve");
+    w.frames(3);
+    let at = w.desk().audio.position_ms;
+    w.key(Key::Char('s'), true, false);
+    w.key(Key::Char('r'), true, false);
+    w.key(Key::Left, false, true);
+    w.key(Key::Right, false, true);
+    w.wait().await;
+    let audio = w.desk().audio.clone();
+    assert!(audio.shuffle && audio.repeat == RepeatMode::Off && audio.position_ms == at);
+    assert_eq!(w.desk().v.query, "ve");
+    w.tap(Key::Escape);
+    w.wait().await;
+    // A focused slider keeps its plain arrows.
+    let volume = w.node("Volume").expect("the volume").id;
+    w.host.ctx.set_focus(Some(volume));
+    w.tap(Key::Right);
+    w.wait().await;
+    assert!(w.desk().audio.volume > 0. && w.desk().audio.position_ms == at);
+    w.desk().player.set_volume(0.);
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn covers_and_debug_info_in_settings() {
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(Route::Settings).await;
+    w.scroll_to("Blurred artwork", 200.).await;
+    for quality in [ArtworkQuality::Low, ArtworkQuality::Highest, ArtworkQuality::Default] {
+        w.click(quality.label());
+        w.wait().await;
+        assert_eq!(w.desk().extra.artwork, quality);
+        assert!(w.desk().art.idle(), "covers have arrived again");
+        w.save(&format!("95-covers-{}", quality.label().to_lowercase()));
+    }
+    w.scroll_to("Copy debug info", 420.).await;
+    w.host.ctx.host_commands.clear();
+    w.click("Copy debug info");
+    w.frames(12);
+    w.save("96-debug-info");
+    let copied: Vec<_> = w.host.ctx.host_commands.iter().filter_map(|c| if let rust_glass::context::HostCommand::Copy(s) = c { Some(s.clone()) } else { None }).collect();
+    let [text] = &copied[..] else { panic!("copied {} times", copied.len()) };
+    assert!(text.starts_with(&format!("**Rustify** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
 }

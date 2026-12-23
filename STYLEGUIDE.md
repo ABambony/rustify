@@ -65,6 +65,7 @@ Use what `ui_kit.rs` has before drawing something new: `icon`, `play`, `pill`, `
 - `icon` shows its label as a tooltip. In the rail use `beside`, which puts it to the right and off the neighbor.
 - The spectrum is the mark of the app: five capsules for each band, the third on its frequency. It shows real samples or rests as dots, and never moves on its own.
 - A plot lies straight on its panel, without a fill, a border or a glow.
+- Switches are `ACCENT` when on (`setting_switch`). There is no green.
 - Click targets are at least 30 high, in the player 34 to 36.
 
 ## States
@@ -91,7 +92,8 @@ Text for people: what happened, then what to do. No error codes, no internal ids
 - Everything works without a mouse, with a visible focus ring. Arrows move inside the library list, Tab moves between groups.
 - Esc closes one thing per press, the topmost first. The order is in `Desk::escape`; anything new that opens has to be added there.
 - Shortcuts are in `Desk::keys` and listed in Settings by `SHORTCUTS` (`library.rs`). Change both.
-- Ctrl + and − zoom (`Desk::rescale`). The layout never notices: a zoomed window is one with fewer or more points, and it stops at the smallest window the layout is made for (`MIN_SIZE`).
+- Shift with the arrows seeks 5 seconds (`Desk::seek_by`), also when held. Ctrl S shuffles and Ctrl R repeats, except while the DJ decides the order.
+- Zoom has seven steps, 70 to 130 % (`ZOOM`), the same in Settings and for Ctrl + and − (`Desk::rescale`). The layout never notices: a zoomed window is one with fewer or more points, and it stops at the smallest window the layout is made for (`MIN_SIZE`).
 - Typing filters the library at once and searches Spotify after 0.31 s. A pasted Spotify link opens right away. The magnifier next to the library searches only there, folders included, and leaves the page alone.
 - Scroll bars are hidden on purpose (`theme.scroll_bars`). Edges fade to show that there is more, and shelves have arrows.
 
