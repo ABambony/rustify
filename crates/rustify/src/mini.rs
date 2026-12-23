@@ -604,16 +604,25 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
     let page=snapshot.lyrics.page.as_ref();
     let Some(Page::Lyrics(l))=page.map(Arc::as_ref).filter(|p|matches!(p,Page::Lyrics(x)if !x.lines.is_empty())) else{
         return ui.in_rect("mini-lyrics-empty",b,|ui|{
-            let title=if snapshot.lyrics.loading{tr("Loading local lyrics…")}else{tr("Lyrics unavailable")};
+            let title=if snapshot.lyrics.loading{
+                if snapshot.lyrics.local{tr("Loading local lyrics…")}else{tr("Loading lyrics…")}
+            }else{tr("Lyrics unavailable")};
             let r=row(ui,24.);
             text(ui,r,title,14.,Weight::Semibold,WHITE);
             let explanation=if snapshot.lyrics.local{tr("Add a .lrc or .txt lyrics file beside the audio file.")}
-                else{tr("Lyrics are only shown when already loaded in the main player.")};
-            para(ui,explanation);
+                else if snapshot.lyrics.loading{""}
+                else if snapshot.lyrics.can_load{tr("Couldn't load lyrics. Check your connection and try again.")}
+                else{tr("No lyrics found for this track.")};
+            if !explanation.is_empty(){para(ui,explanation);}
             label_node(ui,"mini-lyrics-empty-label",r,title);
             if snapshot.lyrics.can_load&&!snapshot.lyrics.loading {
                 let row=row(ui,34.);
-                return pill(ui,"mini-load-local-lyrics",row,tr("Load local lyrics"),Some(Icon::Mic),false);
+                let (key,label,icon)=if snapshot.lyrics.local{
+                    ("mini-load-local-lyrics",tr("Load local lyrics"),Icon::Mic)
+                }else{
+                    ("mini-retry-lyrics",tr("Retry"),Icon::Repeat)
+                };
+                return pill(ui,key,row,label,Some(icon),false);
             }
             false
         });
@@ -668,6 +677,10 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
         }
     });
     false
+}
+
+fn remote_lyrics_route(uri: &str) -> Option<Route> {
+    uri.starts_with("spotify:track:").then(|| Route::Lyrics(uri.to_owned()))
 }
 
 /// Shared normal/local/remote adapter renderer. A remote command is emitted
@@ -861,7 +874,17 @@ impl Desk {
                     self.v.mini_lyrics.load_uri(ctx,Some(&t.uri))
                 }else{
                     self.v.mini_lyrics.clear();
-                    LyricsPanel{open:true,page:self.pages.get(&Route::Lyrics(t.uri.clone())).cloned(),..Default::default()}
+                    let key=Route::Lyrics(t.uri.clone());
+                    let mut panel=LyricsPanel{open:true,page:self.pages.get(&key).cloned(),..Default::default()};
+                    if remote_lyrics_route(&t.uri).is_some() {
+                        if self.errors.contains_key(&key) {
+                            panel.can_load=true;
+                        } else {
+                            self.ensure(&key);
+                            panel.loading=self.loading.contains_key(&key);
+                        }
+                    }
+                    panel
                 }
             }else{self.v.mini_lyrics.clear();LyricsPanel{open:true,..Default::default()}};
         let snap=Snapshot {
@@ -888,7 +911,9 @@ impl Desk {
 
     pub fn request_mini_lyrics(&mut self){
         if let Some(t)=self.audio.now_playing.as_ref(){
-            if local_files::is_local_uri(&t.uri){self.v.mini_lyrics.request_uri(Some(&t.uri));}
+            let uri=t.uri.clone();
+            if local_files::is_local_uri(&uri){self.v.mini_lyrics.request_uri(Some(&uri));}
+            else if let Some(route)=remote_lyrics_route(&uri){self.reload(route);}
         }
     }
     pub fn mini_action(&mut self,action:MiniAction,now:f64){
@@ -1056,6 +1081,14 @@ mod tests {
         assert_eq!(&pixels[..4],&[26,27,50,255]);
         let p=(256*512+256)*4;
         assert_eq!(&pixels[p..p+4],&[200,30,10,255]);
+    }
+
+    #[test]
+    fn remote_lyrics_use_the_same_track_route_as_the_main_player() {
+        let uri = "spotify:track:4UgQtwlW2Kd6fyv3y6DQ3e";
+        assert!(matches!(remote_lyrics_route(uri), Some(Route::Lyrics(u)) if u == uri));
+        assert!(remote_lyrics_route("spotify:episode:123").is_none());
+        assert!(remote_lyrics_route("spotify:local:a:b:c").is_none());
     }
 
     /// Zero credentials and zero Desk construction. Actual Rust Glass GPU
