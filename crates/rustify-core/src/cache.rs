@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 const DEFAULT_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// Unfinished files that were not written to for this long belong to a download
+/// that was cut off by a crash or a kill.
+const STALE_TMP: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct AudioCache {
@@ -117,17 +120,9 @@ impl AudioCache {
         if data.len() < 64 {
             return Ok(());
         }
-        fs::create_dir_all(&self.dir)?;
-        let data_path = self.data_path(uri);
-        let fmt_path = self.format_path(uri);
-        let tmp = data_path.with_extension("ogg.tmp");
-        fs::write(&tmp, data)?;
-        fs::rename(&tmp, &data_path)?;
-        let fmt_tmp = fmt_path.with_extension("fmt.tmp");
-        fs::write(&fmt_tmp, format.to_string())?;
-        fs::rename(&fmt_tmp, &fmt_path)?;
-        self.prune();
-        Ok(())
+        let entry = self.begin(uri, format)?;
+        std::io::Write::write_all(&mut &entry.file, data)?;
+        entry.commit()
     }
 
     /// Starts an entry that is filled while it is being played. It only shows
@@ -152,6 +147,14 @@ impl AudioCache {
             info: self.format_path(uri),
             format,
         })
+    }
+
+    /// Marks an entry as just used, so pruning drops the ones that were not
+    /// played for the longest time first. Pinned copies are never pruned.
+    pub fn touch(&self, uri: &str) {
+        if let Ok(file) = fs::File::options().append(true).open(self.data_path(uri)) {
+            let _ = file.set_modified(SystemTime::now());
+        }
     }
 
     pub fn remove(&self, uri: &str) {
@@ -236,11 +239,18 @@ impl AudioCache {
         let mut total = 0u64;
         for entry in read.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("ogg") {
+            let kind = path.extension().and_then(|e| e.to_str());
+            if !matches!(kind, Some("ogg" | "tmp")) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            if kind == Some("tmp") {
+                if modified.elapsed().is_ok_and(|age| age > STALE_TMP) {
+                    let _ = fs::remove_file(&path);
+                }
+                continue;
+            }
             total = total.saturating_add(meta.len());
             entries.push((modified, meta.len(), path));
         }
@@ -397,5 +407,55 @@ mod tests {
         assert!(cache.open("spotify:track:abandoned").is_none());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn temp_cache(name: &str, max_bytes: u64) -> AudioCache {
+        let dir = std::env::temp_dir().join(format!("rustify-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        AudioCache::new(&dir, max_bytes)
+    }
+
+    fn age(path: &Path, secs: u64) {
+        let file = fs::File::options().append(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    #[test]
+    fn pruning_drops_the_least_recently_played_entry() {
+        let cache = temp_cache("lru", 1000);
+        for (i, uri) in ["a", "b"].into_iter().enumerate() {
+            cache.put(uri, 1, &[1; 400]).unwrap();
+            age(&cache.data_path(uri), 100 - i as u64 * 10);
+        }
+        // "a" was written first but played last.
+        cache.touch("a");
+        cache.put("c", 1, &[1; 400]).unwrap();
+        assert!(cache.open("a").is_some() && cache.open("c").is_some());
+        assert!(cache.open("b").is_none() && !cache.format_path("b").exists());
+        let _ = fs::remove_dir_all(cache.dir());
+    }
+
+    #[test]
+    fn unfinished_entries_stay_hidden_and_get_cleaned_up() {
+        let cache = temp_cache("begin", 1000);
+        let entry = cache.begin("a", 22).unwrap();
+        assert!(cache.open("a").is_none());
+        let file = entry.file().unwrap();
+        std::io::Write::write_all(&mut &file, &[5; 100]).unwrap();
+        entry.commit().unwrap();
+        assert_eq!(cache.get("a"), Some((22, vec![5; 100])));
+
+        // An abandoned download leaves nothing, a killed one is removed later.
+        drop(cache.begin("b", 1).unwrap());
+        let old = cache.dir().join("killed.auto.1-1.tmp");
+        let new = cache.dir().join("active.auto.1-2.tmp");
+        fs::write(&old, [0; 5]).unwrap();
+        fs::write(&new, [0; 5]).unwrap();
+        age(&old, 2 * 60 * 60);
+        cache.put("c", 1, &[1; 100]).unwrap();
+        assert!(!old.exists() && new.exists());
+        assert_eq!(fs::read_dir(cache.dir()).unwrap().count(), 5);
+        let _ = fs::remove_dir_all(cache.dir());
     }
 }
