@@ -501,5 +501,18 @@
  "FLAC 16-bit": "FLAC 16 бит",
  "FLAC 24-bit": "FLAC 24 бит",
  "Local file": "Локальный файл",
- "Audio": "Аудио"
+ "Audio": "Аудио",
+ "Clear A–B repeat (A: {time})": "Сбросить повтор A–B (A: {time})",
+ "Set loop start A": "Установить начало участка A",
+ "Clear A–B repeat (B: {time})": "Сбросить повтор A–B (B: {time})",
+ "Set loop end B (at least 0.5 s after A)": "Установить конец участка B (не менее 0,5 с после A)",
+ "Mini player": "Мини-плеер",
+ "Restore window": "Восстановить окно",
+ "Playback position": "Позиция воспроизведения",
+ "Lyrics unavailable": "Текст песни недоступен",
+ "Loading local lyrics…": "Загрузка локального текста…",
+ "Local lyrics": "Локальный текст песни",
+ "Add a .lrc or .txt lyrics file beside the audio file.": "Добавьте файл .lrc или .txt рядом с аудиофайлом.",
+ "Lyrics are only shown when already loaded in the main player.": "Текст отображается, только если уже загружен в основном плеере.",
+ "Load local lyrics": "Загрузить локальный текст"
 }

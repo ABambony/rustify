@@ -56,6 +56,8 @@ impl Desk {
             self.leave_search(ctx)
         } else if self.v.editing {
             ctx.set_focus(None)
+        } else if self.ab_available() && self.audio.ab_repeat != rustify_player::AbRepeat::Off {
+            self.ab_action(rustify_player::AbRepeatAction::Clear);
         } else if self.v.fullscreen {
             self.v.fullscreen = false
         } else if self.v.pane != Pane::None {
@@ -147,6 +149,14 @@ impl Desk {
         }
         if self.v.editing {
             return;
+        }
+        if self.can_mini_player() {
+            let before = ctx.input.keys.len();
+            ctx.input.keys.retain(|(key, m)| !(*key == Key::Char('m') && m.command && m.shift));
+            if ctx.input.keys.len() != before {
+                self.v.mini_requested = true;
+                return;
+            }
         }
         let shift = |ctx: &mut Context, k: Key| {
             let keys = &mut ctx.input.keys;

@@ -3194,6 +3194,7 @@ dependencies = [
  "cpal",
  "futures",
  "lewton",
+ "libc",
  "pulseaudio",
  "symphonia",
 ]

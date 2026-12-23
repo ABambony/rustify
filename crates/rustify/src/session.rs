@@ -841,6 +841,27 @@ impl Desk {
     pub fn remote_target(&self) -> Option<&str> {
         (!self.v.connect_remote.is_empty()).then_some(self.v.connect_remote.as_str())
     }
+    pub fn remote_ab_active(&self) -> bool {
+        self.v.remote_ab.markers() != rustify_player::AbRepeat::Off
+    }
+
+    /// The hidden/minimized app has no frame Context. Use a non-consuming
+    /// current Connect snapshot so visible-mode error notifications aren't lost.
+    pub fn poll_remote_ab_minimized(&mut self, local: &PlayerState) {
+        if !self.remote_ab_active() { return; }
+        let state = self.connect.snapshot();
+        let device = if !self.extra.no_connect && !local.is_playing() && !local.audio_loading
+            && self.v.connect_pending.is_none()
+        {
+            state.cluster.as_ref().filter(|c| c.active_is_remote(&self.extra.connect_id))
+                .map(|c| c.active_device_id.as_str())
+        } else { None };
+        if let Some((key, ms)) = self.v.remote_ab.tick(&state, device, now_ms(), Instant::now()) {
+            let receipt = self.connect.seek_ab(key, ms);
+            self.v.remote_ab.requested(receipt, Instant::now(), ms);
+        }
+    }
+
     fn active_remote_id(&self, local: &PlayerState) -> Option<String> {
         if self.extra.no_connect || !self.v.connect.enabled || !self.v.connect.connected {
             return None;
@@ -863,7 +884,15 @@ impl Desk {
     }
     pub fn seek_active(&mut self, ms: u64) {
         if let Some(id) = self.remote_target().map(str::to_owned) {
-            self.connect.seek(&id, ms);
+            if self.v.remote_ab.markers() != rustify_player::AbRepeat::Off {
+                let key = connect::AbKey::current(&self.v.connect, &id);
+                if let Some((key, target)) = self.v.remote_ab.seek(key, ms) {
+                    let receipt = self.connect.seek_ab(key, target);
+                    self.v.remote_ab.requested(receipt, Instant::now(), target);
+                }
+            } else {
+                self.connect.seek(&id, ms);
+            }
         } else {
             self.player.seek_ms(ms);
         }
@@ -960,6 +989,7 @@ impl Desk {
         if from.is_empty() || to.is_empty() || from == to {
             return;
         }
+        self.v.remote_ab.clear();
         self.v.connect_pending = Some((to.into(), ctx.time));
         self.connect.transfer(from, to, paused);
         ctx.request_repaint();
@@ -1066,6 +1096,10 @@ impl Desk {
         state.paused = remote.is_paused;
         state.position_ms = remote.position_at(now);
         state.duration_ms = duration;
+        state.ab_repeat_available = connect::AbKey::current(&self.v.connect, &cluster.active_device_id).is_some();
+        if state.ab_repeat_available {
+            state.ab_repeat = self.v.remote_ab.markers();
+        }
         state.volume = volume.clamp(0., 1.);
         state.error_serial = local.error_serial;
         state.format_label.clear();
@@ -1297,6 +1331,7 @@ impl Desk {
         };
         self.dj.cancel();
         self.v.radio_seq = self.v.radio_seq.wrapping_add(1);
+        self.v.remote_ab.clear();
         self.v.started = true;
         self.v.pending_play = None;
         self.v.restore = None;
@@ -1316,6 +1351,7 @@ impl Desk {
         }
         self.dj.cancel();
         self.v.radio_seq = self.v.radio_seq.wrapping_add(1);
+        self.v.remote_ab.clear();
         self.v.started = true;
         self.v.pending_play = None;
         self.v.restore = None;
@@ -1434,7 +1470,21 @@ impl Desk {
         let local = self.player.snapshot();
         self.local = local.clone();
         let remote_id = self.active_remote_id(local.as_ref());
+        if remote_id.is_some() && self.v.connect_remote.is_empty() && local.ab_repeat != rustify_player::AbRepeat::Off {
+            self.player.send(PlayerCommand::SetAbRepeat {
+                generation: local.playback_generation,
+                action: rustify_player::AbRepeatAction::Clear,
+            });
+        }
         self.v.connect_remote = remote_id.unwrap_or_default();
+        // Poll at most one guarded remote seek; never dispatch during transfer.
+        let ab_device = if self.v.connect_pending.is_none() && !self.v.connect_remote.is_empty() {
+            Some(self.v.connect_remote.as_str())
+        } else { None };
+        if let Some((key, ms)) = self.v.remote_ab.tick(&self.v.connect, ab_device, now_ms(), Instant::now()) {
+            let receipt = self.connect.seek_ab(key, ms);
+            self.v.remote_ab.requested(receipt, Instant::now(), ms);
+        }
         let display = if !self.v.connect_remote.is_empty() {
             if let Some(cluster) = self.v.connect.cluster.as_ref() {
                 Arc::new(self.build_remote_state(cluster, local.as_ref(), now_ms()))

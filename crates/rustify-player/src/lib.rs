@@ -2,6 +2,9 @@
 //! audio fetching/caching/decoding and output. UI layers only send commands and
 //! read immutable snapshots.
 
+mod ab_repeat;
+pub use ab_repeat::{AbRepeat, AbRepeatAction, MIN_AB_GAP_MS};
+
 use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
@@ -91,6 +94,11 @@ pub struct PlayerState {
     pub playing: bool,
     pub paused: bool,
     pub position_ms: u64,
+    /// Changes on every track start, even for two occurrences of the same URI.
+    pub playback_generation: u64,
+    pub ab_repeat: AbRepeat,
+    /// The current output supports the existing seek path.
+    pub ab_repeat_available: bool,
     pub duration_ms: u64,
     pub volume: f32,
     pub finished_serial: u64,
@@ -121,6 +129,9 @@ impl Default for PlayerState {
             playing: false,
             paused: false,
             position_ms: 0,
+            playback_generation: 0,
+            ab_repeat: AbRepeat::Off,
+            ab_repeat_available: false,
             duration_ms: 0,
             volume: 0.8,
             finished_serial: 0,
@@ -138,6 +149,10 @@ impl Default for PlayerState {
 impl PlayerState {
     pub fn is_playing(&self) -> bool {
         self.playing && !self.paused && self.now_playing.is_some()
+    }
+
+    fn ab_output_available(&self, duration_ms: u64) -> bool {
+        duration_ms >= MIN_AB_GAP_MS && self.now_playing.as_ref().is_some_and(|t| t.narration.is_none())
     }
 
     pub fn is_context_active(&self, uri: &str) -> bool {
@@ -168,6 +183,7 @@ pub enum PlayerCommand {
     Next,
     Previous,
     SeekMs(u64),
+    SetAbRepeat { generation: u64, action: AbRepeatAction },
     SetVolume(f32),
     SetEqualizer {
         enabled: bool,
@@ -1313,12 +1329,19 @@ impl Engine {
     }
 
     fn fade_player(&mut self) {
+        if self.state.ab_repeat_available || self.state.ab_repeat != AbRepeat::Off {
+            self.state.ab_repeat_available = false;
+            self.state.ab_repeat.clear();
+            self.publish();
+        }
         if let Some(player) = self.player.take() {
             player.fade_out(Duration::from_millis(190));
         }
     }
 
     fn fail(&mut self, message: String) {
+        self.state.ab_repeat_available = false;
+        self.state.ab_repeat.clear();
         self.state.audio_loading = false;
         self.state.playing = false;
         self.state.paused = false;
@@ -1480,6 +1503,9 @@ impl Engine {
         self.state.paused = false;
         self.state.position_ms = 0;
         self.state.duration_ms = duration_ms;
+        // Actual playable outputs share the existing seek API, regardless of source.
+        // Spoken DJ transitions are not tracks, and unknown/short durations cannot form A/B.
+        self.state.ab_repeat_available = self.state.ab_output_available(duration_ms);
         self.state.format_label = Self::audio_format_label(format, sample_rate);
         self.state.audio_backend = player.backend();
         self.state.error = None;
@@ -1504,6 +1530,9 @@ impl Engine {
     }
 
     fn begin_track(&mut self, track: Track) -> Track {
+        self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
+        self.state.ab_repeat_available = false;
+        self.state.ab_repeat.clear();
         self.dj_levels.clear();
         self.state.dj_level = 0.;
         self.state.now_playing = Some(track.clone());
@@ -1785,6 +1814,8 @@ impl Engine {
                 self.pending_seek = None;
                 self.autoplay = None;
                 self.stop_requested = true;
+                self.state.ab_repeat_available = false;
+                self.state.ab_repeat.clear();
                 self.state.playing = false;
                 self.state.paused = false;
                 self.state.audio_loading = false;
@@ -1799,7 +1830,7 @@ impl Engine {
             PlayerCommand::TogglePause | PlayerCommand::SetPaused(_) => {
                 // Handled by the active/idle loops.
             }
-            PlayerCommand::SeekMs(_) => {}
+            PlayerCommand::SeekMs(_) | PlayerCommand::SetAbRepeat { .. } => {}
             PlayerCommand::Transfer { label, uri, tracks, index, position_ms, paused } => {
                 if tracks.is_empty() {
                     return false;
@@ -1838,6 +1869,9 @@ impl Engine {
                 self.state.position_ms = position_ms;
                 self.state.now_playing = self.queue.current_track();
                 self.state.duration_ms = self.state.now_playing.as_ref().map_or(0, |t| t.duration_ms);
+                self.state.ab_repeat_available = false;
+                self.state.ab_repeat.clear();
+                self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
                 self.pending_seek = (position_ms > 0).then_some(position_ms);
                 self.sync_queue_state();
                 self.publish();
@@ -1894,10 +1928,32 @@ impl Engine {
                         }
                         self.publish();
                     }
+                    PlayerCommand::SetAbRepeat { generation, action } => {
+                        if generation == self.state.playback_generation && self.state.ab_repeat_available {
+                            if let Some(player) = self.player.as_ref() {
+                                let position = player.position_ms();
+                                if self.state.ab_repeat.apply(action, position, duration_ms) {
+                                    // Apply B immediately, even while paused. Don't toggle playback.
+                                    if let Some((start, _)) = self.state.ab_repeat.bounds() {
+                                        if player.seek_ms(start).is_ok() {
+                                            self.state.position_ms = start;
+                                        } else {
+                                            self.state.ab_repeat.clear();
+                                        }
+                                    }
+                                    self.publish();
+                                }
+                            }
+                        }
+                    }
                     PlayerCommand::SeekMs(ms) => {
-                        let target = ms.min(duration_ms);
+                        let target = self.state.ab_repeat.seek_target(ms.min(duration_ms));
                         if let Some(player) = self.player.as_ref() {
-                            let _ = player.seek_ms(target);
+                            if player.seek_ms(target).is_err() && self.state.ab_repeat != AbRepeat::Off {
+                                self.state.ab_repeat.clear();
+                                self.publish();
+                                continue;
+                            }
                         }
                         self.state.position_ms = target;
                         self.publish();
@@ -1910,6 +1966,8 @@ impl Engine {
                         self.state.audio_loading = false;
                         self.state.position_ms = 0;
                         self.state.format_label.clear();
+                        self.state.ab_repeat_available = false;
+                        self.state.ab_repeat.clear();
                         self.publish();
                         self.fade_player();
                         return;
@@ -1928,6 +1986,7 @@ impl Engine {
                         }
                     }
                     PlayerCommand::Previous => {
+                        self.state.ab_repeat.clear();
                         let pos = self
                             .player
                             .as_ref()
@@ -1986,7 +2045,25 @@ impl Engine {
                 }
                 return;
             }
+            let pos = player.position_ms();
             let finished = player.is_finished();
+            if self.state.ab_repeat != AbRepeat::Off && player.stream_error().is_some() {
+                self.state.ab_repeat.clear();
+                self.state.ab_repeat_available = false;
+                self.publish();
+            }
+            if let Some(target) = self.state.ab_repeat.loop_target(pos, duration_ms, self.state.is_playing(), finished) {
+                if player.stream_error().is_none() && player.seek_ms(target).is_ok() {
+                    player.resume();
+                    self.state.position_ms = target;
+                    self.publish();
+                    std::thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                // Failed loop seeks must not trap the player in a retry cycle.
+                self.state.ab_repeat.clear();
+                self.publish();
+            }
             if finished {
                 if let Some(error) = player.stream_error() {
                     self.fail(format!("Decode error: {error}"));
@@ -2011,6 +2088,8 @@ impl Engine {
                 };
                 let want_autoplay =
                     next.is_none() && self.can_autoplay() && self.autoplay_seed().is_some();
+                self.state.ab_repeat_available = false;
+                self.state.ab_repeat.clear();
                 self.state.playing = false;
                 self.state.paused = false;
                 self.state.position_ms = duration_ms;

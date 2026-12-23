@@ -501,5 +501,18 @@
  "FLAC 16-bit": "FLAC 16 Bit",
  "FLAC 24-bit": "FLAC 24 Bit",
  "Local file": "Lokale Datei",
- "Audio": "Audio"
+ "Audio": "Audio",
+ "Clear A–B repeat (A: {time})": "A–B-Wiederholung löschen (A: {time})",
+ "Set loop start A": "Schleifenanfang A setzen",
+ "Clear A–B repeat (B: {time})": "A–B-Wiederholung löschen (B: {time})",
+ "Set loop end B (at least 0.5 s after A)": "Schleifenende B setzen (mindestens 0,5 s nach A)",
+ "Mini player": "Miniplayer",
+ "Restore window": "Fenster wiederherstellen",
+ "Playback position": "Wiedergabeposition",
+ "Lyrics unavailable": "Songtext nicht verfügbar",
+ "Loading local lyrics…": "Lokaler Songtext wird geladen…",
+ "Local lyrics": "Lokaler Songtext",
+ "Add a .lrc or .txt lyrics file beside the audio file.": "Lege eine .lrc- oder .txt-Datei neben die Audiodatei.",
+ "Lyrics are only shown when already loaded in the main player.": "Songtexte werden nur angezeigt, wenn sie im Hauptplayer bereits geladen wurden.",
+ "Load local lyrics": "Lokalen Songtext laden"
 }

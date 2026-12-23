@@ -236,6 +236,53 @@ impl Desk {
         let volume = self.extra.toggle_mute(self.audio.volume);
         self.set_volume_active(volume);
     }
+    pub fn ab_available(&self) -> bool {
+        self.audio.ab_repeat_available && !self.audio.audio_loading
+            && (self.audio.playing || self.audio.paused)
+            && (self.remote_target().is_none() || self.v.connect_pending.is_none())
+    }
+
+    pub fn ab_action(&mut self, action: rustify_player::AbRepeatAction) {
+        if let Some(id) = self.remote_target().map(str::to_owned) {
+            if self.v.connect_pending.is_some() {
+                self.v.remote_ab.clear();
+                return;
+            }
+            if let Some(cluster) = self.v.connect.cluster.as_ref() {
+                let key = connect::AbKey::current(&self.v.connect, &id);
+                if let Some((key, ms)) = self.v.remote_ab.action(key, action, &cluster.player, connect::ab_clock_ms()) {
+                    let receipt = self.connect.seek_ab(key, ms);
+                    self.v.remote_ab.requested(receipt, Instant::now(), ms);
+                }
+            } else {
+                self.v.remote_ab.clear();
+            }
+        } else if self.ab_available() {
+            self.player.send(PlayerCommand::SetAbRepeat {
+                generation: self.audio.playback_generation,
+                action,
+            });
+        }
+    }
+
+    pub(crate) fn change_volume(&mut self, remote: Option<String>, v: f32, now: f64) {
+        if self.remote_volume_locked() {
+            return;
+        }
+        if let Some(target) = remote {
+            if let Some(rv) = self.v.connect_volume.as_mut() {
+                rv.target = target;
+                rv.value = v;
+                rv.changed_at = now;
+            } else {
+                self.v.connect_volume = Some(RemoteVolume {
+                    target, value: v, changed_at: now, sent_at: f64::NEG_INFINITY,
+                });
+            }
+        } else {
+            self.player.set_volume(v)
+        }
+    }
     pub fn volume(&mut self, ui: &mut Ui, a: Rect) {
         let remote = self.remote_target().map(str::to_owned);
         let locked = self.remote_volume_locked();
@@ -292,23 +339,7 @@ impl Desk {
                 changed
             });
         if changed {
-            if let Some(target) = remote {
-                let now = ui.ctx.time;
-                if let Some(rv) = self.v.connect_volume.as_mut() {
-                    rv.target = target.clone();
-                    rv.value = v;
-                    rv.changed_at = now;
-                } else {
-                    self.v.connect_volume = Some(RemoteVolume {
-                        target,
-                        value: v,
-                        changed_at: now,
-                        sent_at: f64::NEG_INFINITY,
-                    });
-                }
-            } else {
-                self.player.set_volume(v)
-            }
+            self.change_volume(remote, v, ui.ctx.time);
         }
     }
     /// Opens the big player, or closes it.
@@ -576,6 +607,12 @@ impl Desk {
             if self.movie.available == Some(true) && ui.add(MenuItem::new(tr("Canvas video")).icon(Icon::Photo).checked(self.extra.canvas)).clicked() {
                 self.extra.canvas ^= true;
                 self.save()
+            }
+            if self.can_mini_player()
+                && ui.add(MenuItem::new(tr("Mini player")).icon(Icon::ArrowsIn).shortcut("Ctrl+Shift+M")).clicked()
+            {
+                self.v.mini_requested = true;
+                close = true
             }
             let label = if self.v.fullscreen { tr("Leave full screen") } else { tr("Full screen") };
             if ui.add(MenuItem::new(label).icon(Icon::ArrowsOut).shortcut("F11")).clicked() {

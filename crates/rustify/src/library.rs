@@ -237,6 +237,11 @@ impl Desk {
         let w = a.width() - 32.;
         self.history_buttons(ui, sub(a, 8., 12., 68., 36.));
         self.dj_button(sub(a, a.width() - 90., 13., 34., 34.));
+        if self.can_mini_player()
+            && icon(ui, "mini", sub(a, a.width() - 124., 13., 34., 34.), Icon::ArrowsIn, tr("Mini player"), false)
+        {
+            self.v.mini_requested = true;
+        }
         self.me(ui, sub(a, a.width() - 46., 15., 30., 30.));
         ui.in_rect("find", sub(a, 16., 60., w, 36.), |ui| {
             let hint = if w < 250. { tr("Search") } else { tr("Search library and Spotify") };

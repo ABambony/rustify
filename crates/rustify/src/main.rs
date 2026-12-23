@@ -12,6 +12,7 @@ mod instance;
 #[cfg(feature = "lab")]
 mod lab;
 mod media;
+mod mini;
 mod model;
 mod stage;
 mod verse;
@@ -84,6 +85,7 @@ struct Rustify {
     /// Saved interface settings used before the account session is ready.
     stored_zoom: i8,
     stored_reduce: bool,
+    mini: mini::MiniWindow,
 }
 /// The smallest window the layout is made for, in points.
 const MIN_SIZE: (f32, f32) = (760., 540.);
@@ -364,12 +366,13 @@ impl App for Rustify {
         !cfg!(windows)
     }
     fn minimized_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(400))
+        Some(Duration::from_millis(if self.desk.as_ref().is_some_and(Desk::remote_ab_active) { 125 } else { 400 }))
     }
     fn minimized_update(&mut self) {
         self.sync_tray_visibility();
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
+            d.poll_remote_ab_minimized(&a);
             if let Some(media) = &mut d.media {
                 d.v.media_error = media.sync(&a).is_err();
             }
@@ -401,6 +404,7 @@ impl App for Rustify {
     fn window_dropped(&mut self) {
         self.window = None;
         self.css.clear_window();
+        self.mini = mini::MiniWindow::default();
         tray::set_visible(false);
     }
     fn woken(&mut self, ctx: &mut Context) {
@@ -457,13 +461,51 @@ impl App for Rustify {
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);
+        if let Some(w) = self.window.as_deref() {
+            self.mini.observe(w);
+        }
         if let Some(d) = self.desk.as_mut() {
             d.tick(ctx);
-            d.shell(ctx, self.glow.unwrap());
+            if self.mini.active() && !d.can_mini_player() {
+                if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+                d.v.mini_artwork.clear(ctx);
+                d.v.mini_lyrics.clear();
+            }
+            if self.mini.active() {
+                if let Some(action) = d.mini_ui(ctx, self.glow.unwrap(), self.mini.lyrics_open()) {
+                    if action == mini::MiniAction::Restore {
+                        if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+                        d.v.mini_artwork.clear(ctx);
+                        d.v.mini_lyrics.clear();
+                        ctx.set_focus(None);
+                        ctx.request_repaint();
+                    } else if action == mini::MiniAction::Lyrics {
+                        if let Some(w) = self.window.as_deref() { self.mini.toggle_lyrics(w); }
+                        ctx.request_repaint();
+                    } else {
+                        d.mini_action(action, ctx.time);
+                    }
+                }
+            } else {
+                d.shell(ctx, self.glow.unwrap());
+                if std::mem::take(&mut d.v.mini_requested) && d.can_mini_player() {
+                    if let Some(w) = self.window.as_deref() {
+                        if self.mini.enter(w) {
+                            d.v.search_history_open = false;
+                            d.v.editing = false;
+                            ctx.set_focus(None);
+                            ctx.request_repaint();
+                        }
+                    }
+                }
+            }
             d.windows(self.window.as_deref());
             d.copy_debug_info(ctx, self.window.as_deref(), info);
             if d.v.logout {
                 if std::fs::write(signed_out(), b"").is_ok() && login::logout().is_ok() {
+                    if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+                    d.v.mini_artwork.clear(ctx);
+                    d.v.mini_lyrics.clear();
                     self.stored_zoom = d.extra.zoom;
                     self.stored_reduce = d.extra.reduce;
                     d.extra.local_recent.clear();
@@ -478,11 +520,14 @@ impl App for Rustify {
                 }
             }
         } else {
+            if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
             background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx)
         }
-        if let Some(w) = &self.window {
-            chrome::controls(ctx, w)
+        if !self.mini.active() {
+            if let Some(w) = &self.window {
+                chrome::controls(ctx, w)
+            }
         }
     }
     fn file_dropped(&mut self, _: &mut Context, p: &std::path::Path) {
@@ -494,6 +539,19 @@ impl App for Rustify {
         }
     }
     fn close_requested(&mut self, ctx: &mut Context) -> bool {
+        if self.mini.active()
+            && !tray::exiting()
+            && self.desk.as_ref().is_none_or(|d| !d.updater.installed && !d.updater.restarting())
+        {
+            if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
+            if let Some(d) = self.desk.as_mut() {
+                d.v.mini_artwork.clear(ctx);
+                d.v.mini_lyrics.clear();
+            }
+            ctx.set_focus(None);
+            ctx.request_repaint();
+            return false;
+        }
         let minimize = self.desk.as_ref().is_none_or(|d| {
             d.extra.close_behavior == CloseBehavior::MinimizeToTray
                 && !d.updater.installed
@@ -542,6 +600,7 @@ fn run_app() -> Result<(), String> {
         display: None,
         stored_zoom: stored.as_ref().map_or(0, |e| e.zoom),
         stored_reduce: stored.as_ref().is_some_and(|e| e.reduce),
+        mini: mini::MiniWindow::default(),
     };
     let result = run(
         Options {
