@@ -139,6 +139,40 @@ fn parse_lrc_timestamp(s: &str) -> Option<u64> {
     (t <= 86_400_000).then_some(t)
 }
 
+/// Splits a line of an enhanced LRC at its word tags, `<00:12.34>`. `None` if it has none.
+fn split_word_tags(line: &str, line_ms: u64) -> Option<(String, Vec<LyricLine>)> {
+    let joined = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut parts = vec![LyricLine { start_ms: line_ms, ..Default::default() }];
+    let (mut text, mut rest) = (String::new(), line);
+    while let Some((before, after)) = rest.split_once('<') {
+        parts.last_mut()?.words.push_str(before);
+        text.push_str(before);
+        let tag = after.split_once('>').and_then(|(tag, next)| Some((parse_lrc_timestamp(tag)?, next)));
+        if let Some((start_ms, next)) = tag {
+            parts.push(LyricLine { start_ms, ..Default::default() });
+            rest = next;
+        } else {
+            // An ordinary `<`, as in "I <3 you".
+            parts.last_mut()?.words.push('<');
+            text.push('<');
+            rest = after;
+        }
+    }
+    if parts.len() == 1 {
+        return None;
+    }
+    parts.last_mut()?.words.push_str(rest);
+    text.push_str(rest);
+    for n in 0..parts.len() {
+        parts[n].words = joined(&parts[n].words);
+        // A tag without a word says when the word before it ends.
+        if n > 0 && parts[n].words.is_empty() {
+            parts[n - 1].end_ms = Some(parts[n].start_ms);
+        }
+    }
+    Some((joined(&text), parts))
+}
+
 /// Lyrics from an LRC file, or from plain text when they are not `timed`.
 pub fn parse_lrc(timed: bool, bytes: &[u8]) -> Option<Lyrics> {
     if bytes.len() > 128 * 1024 {
@@ -146,6 +180,7 @@ pub fn parse_lrc(timed: bool, bytes: &[u8]) -> Option<Lyrics> {
     }
     let text = std::str::from_utf8(bytes).ok()?.trim_start_matches('\u{feff}');
     let (mut lines, mut plain) = (Vec::new(), Vec::new());
+    let mut offset = 0;
     for raw in text.lines().take(2048) {
         let mut rest = raw.trim();
         if rest.is_empty() {
@@ -159,16 +194,32 @@ pub fn parse_lrc(timed: bool, bytes: &[u8]) -> Option<Lyrics> {
             stamps.push(ms);
             rest = next.trim_start();
         }
-        let words: String = rest.chars().take(512).collect();
+        if let Some((_, ms)) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')?.split_once(':')).filter(|(key, _)| timed && key.trim().eq_ignore_ascii_case("offset")) {
+            offset = ms.trim().parse::<i32>().unwrap_or(0);
+        }
+        let tagged = stamps.first().and_then(|&ms| split_word_tags(rest, ms));
+        let words: String = tagged.as_ref().map_or(rest, |(text, _)| text).chars().take(512).collect();
+        // Word times belong to one moment of the song, so a line that repeats goes without them.
+        let syllables = tagged.filter(|_| stamps.len() == 1).and_then(|(_, parts)| cues(&words, &parts)).filter(|c| c.first().is_some_and(|c| c.start_ms >= stamps[0])).unwrap_or_default();
         if !stamps.is_empty() {
             let room = 2048 - lines.len();
-            lines.extend(stamps.into_iter().take(room).map(|start_ms| LyricLine { start_ms, words: words.clone(), ..Default::default() }));
+            lines.extend(stamps.into_iter().take(room).map(|start_ms| LyricLine { start_ms, words: words.clone(), syllables: syllables.clone(), ..Default::default() }));
         } else if (!timed || !raw.trim_start().starts_with('[')) && !words.is_empty() {
             plain.push(LyricLine { words, ..Default::default() });
         }
     }
     let synced = !lines.is_empty();
     if synced {
+        // A positive offset makes the lyrics come sooner.
+        let shift = |ms: &mut u64| *ms = ms.saturating_add_signed(-i64::from(offset));
+        for line in &mut lines {
+            shift(&mut line.start_ms);
+            for cue in &mut line.syllables {
+                shift(&mut cue.start_ms);
+                cue.end_ms.iter_mut().for_each(shift);
+                cue.end_ms = cue.end_ms.filter(|t| *t > cue.start_ms);
+            }
+        }
         lines.sort_by_key(|l| l.start_ms)
     } else {
         lines = plain
@@ -399,6 +450,48 @@ mod tests {
         assert!(parse_lrclib(&json!({"instrumental": true})).unwrap().lines.is_empty());
         assert!(parse_lrclib(&json!({"instrumental": false, "plainLyrics": null})).is_none());
         assert_eq!(precision(&parse_lrclib(&json!({"plainLyrics": "One\nTwo"})).unwrap()), 1);
+    }
+
+    fn starts(line: &LyricLine) -> Vec<(usize, u64, Option<u64>)> {
+        line.syllables.iter().map(|s| (s.start, s.start_ms, s.end_ms)).collect()
+    }
+
+    #[test]
+    fn word_tags_of_an_lrc_become_word_timings() {
+        let l = parse_lrc(true, "[00:01.00] <00:01.00> Тёмная <00:01.40> ночь <00:02.10>\n[00:03.00]Hel<00:03.30>lo <00:03.60>you".as_bytes()).unwrap();
+        assert_eq!((l.lines[0].words.as_str(), l.lines[1].words.as_str()), ("Тёмная ночь", "Hello you"));
+        assert_eq!(starts(&l.lines[0]), [(0, 1000, None), ("Тёмная ".len(), 1400, Some(2100))]);
+        assert_eq!(starts(&l.lines[1]), [(0, 3000, None), (3, 3300, None), (6, 3600, None)]);
+        assert_eq!(precision(&l), 3);
+    }
+
+    #[test]
+    fn unusable_word_tags_still_leave_clean_lines() {
+        // Out of order, before the line, and in a line that repeats.
+        for text in ["[00:05.00]<00:05.00>One <00:04.00>two", "[00:05.00]<00:02.00>One <00:05.50>two", "[00:05.00][00:09.00]<00:05.00>One <00:05.50>two"] {
+            let l = parse_lrc(true, text.as_bytes()).unwrap();
+            assert!(l.lines.iter().all(|l| l.words == "One two" && l.syllables.is_empty()), "{text}");
+        }
+        for text in ["I <3 you", "a < b > c", "<b>bold</b>", "two  spaces"] {
+            assert_eq!(parse_lrc(true, format!("[00:01.00]{text}").as_bytes()).unwrap().lines[0].words, text);
+        }
+        let long = format!("[00:01.00]<00:01.00>{} <00:02.00>end", "я".repeat(600));
+        let l = parse_lrc(true, long.as_bytes()).unwrap();
+        assert_eq!((l.lines[0].words.chars().count(), l.lines[0].syllables.len()), (512, 0));
+    }
+
+    #[test]
+    fn lrc_offset_moves_lines_and_words() {
+        let at = |offset: &str| {
+            let l = parse_lrc(true, format!("[{offset}]\n[00:01.00]<00:01.00>One <00:01.50>two <00:02.00>\n[00:04.00]Three").as_bytes()).unwrap();
+            (l.lines[0].start_ms, starts(&l.lines[0])[1], l.lines[1].start_ms)
+        };
+        assert_eq!(at("offset:+500"), (500, (4, 1000, Some(1500)), 3500));
+        assert_eq!(at("Offset: -250"), (1250, (4, 1750, Some(2250)), 4250));
+        assert_eq!(at("offset:3000"), (0, (4, 0, None), 1000));
+        for ignored in ["offset:soon", "offset:", "offset:99999999999", "ar:500"] {
+            assert_eq!(at(ignored), (1000, (4, 1500, Some(2000)), 4000), "{ignored}");
+        }
     }
 
     #[test]
