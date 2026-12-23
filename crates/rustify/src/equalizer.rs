@@ -709,30 +709,33 @@ impl Desk {
                 ui.ctx.cursor = rust_glass::context::Cursor::Grab;
             }
             let hot = ui.ctx.animate_bool(id.with("hover"), r.hovered || r.held, Tuning::SNAP);
-            let stem = 3. + press(ui, &r);
+            let down = press(ui, &r);
             let value_id = id.with("db");
-            if r.held {
+            if r.held || self.extra.reduce {
                 ui.ctx.set(value_id, rust_glass::animation::Spring::new(v));
             }
-            let y = mid - ui.ctx.animate(value_id, v, Tuning::new(0.26, 0.87)) * scale;
-            let size = if dx < 43. { vec2(18., 8.) } else { vec2(24., 10.) } + vec2(4., 2.) * hot;
-            let thumb = Rect::from_center_size(vec2(x, y), size);
-            let c = WHITE.fade(dim);
+            let gain = ui.ctx.animate(value_id, v, Tuning::new(0.26, 0.95)).clamp(-EQ_MAX_DB, EQ_MAX_DB);
+            let y = mid - gain * scale;
+            let width = (dx * 0.68).min(26. + 4. * hot);
+            let thumb = Rect::from_center_size(vec2(x, y), vec2(width, 7. + 2. * hot - down));
+            let rail = (width * 0.38).min(9.);
+            let floor = mid + EQ_MAX_DB * scale;
+            let tint = ACCENT.lerp(WHITE, 0.32 + hot * 0.25);
             let mut p = ui.painter();
-            p.fill(Rect::from_center_size(vec2(x, mid), vec2(4., 12. * scale)), Corner::Capsule, Color::white(0.14 * hot));
-            // The stem ends at the thumb, or both would show where they overlap at half strength.
-            let (from, to) = if y < mid { (thumb.bottom(), mid) } else { (mid, thumb.top()) };
-            if to > from {
-                p.fill(rect(x - stem * 0.5, from, stem, to - from), 0., c);
+            p.fill(rect(x - rail * 0.5, mid - EQ_MAX_DB * scale, rail, 2. * EQ_MAX_DB * scale),
+                Corner::Capsule, Color::white(0.08 + 0.09 * hot));
+            if floor > y {
+                p.gradient(rect(x - rail * 0.5, y, rail, floor - y), Corner::Capsule,
+                    tint.fade(dim), ACCENT.fade(0.42 * dim), vec2(0., 1.));
             }
-            p.fill(thumb, Corner::Capsule, c);
-            ui.focus_ring(id, thumb, Corner::Capsule);
+            p.shadow(thumb, Corner::Capsule, 4., Color::black(0.36 * dim));
+            p.fill(thumb, Corner::Capsule, WHITE.fade(dim));
             // Too narrow for a number each: one at a time, and every other frequency.
             let tight = dx < 34.;
             if !tight {
                 let gain = if dx < 43. { 11.5 } else { 12.5 };
                 center(ui, rect(x - 24., graph.top() - 24., 48., 20.), &signed(v), gain, Weight::Semibold, if v == 0. || !self.extra.eq_enabled { MUTED } else { WHITE });
-            } else if r.hovered || r.held || ui.ctx.shows_focus(id) {
+            } else if r.hovered || r.held {
                 readout(ui, graph, x, PRO_FREQ[i], v);
             }
             if !tight || k % 2 == 0 {
@@ -742,8 +745,7 @@ impl Desk {
         changed
     }
 
-    /// The mark of the app for every band: five capsules, the third on its frequency. They show
-    /// real samples or rest.
+    /// Five spectrum samples per band share the faders' lower baseline.
     fn live_bars(&mut self, ui: &mut Ui, graph: Rect, indices: &[usize]) {
         // Connect reports remote playback progress but supplies no audio samples.
         if self.extra.eq_no_spectrum || self.remote_target().is_some() || !graph.intersects(&ui.clip) {
@@ -773,13 +775,19 @@ impl Desk {
             ui.ctx.request_repaint_after(Duration::from_secs_f64((period - (t - self.v.eq.sampled)).max(0.001)));
         }
         let pitch = graph.width() / bars as f32;
-        let width = (pitch * 0.64).min(12.);
-        let mut p = ui.painter();
+        let width = (pitch * 0.62).min(10.);
+        let floor = graph.bottom() - 6.;
+        let range = graph.height() - 12.;
         for (i, v) in self.v.eq.levels.iter().enumerate() {
-            let height = (v * awake * graph.height()).max(width);
-            let mid = vec2(graph.left() + (i as f32 + 0.5) * pitch, graph.center().y);
-            let c = Color::white(0.12).lerp(ACCENT.fade(0.38), (height / width - 1.).min(1.));
-            p.fill(Rect::from_center_size(mid, vec2(width, height)), Corner::Capsule, c);
+            let target = if live { *v } else { 0. };
+            let level = if self.extra.reduce { target } else {
+                ui.ctx.animate(ui.make_id(("spectrum", bars, i)), target, Tuning::new(0.14, 1.)) * awake
+            }.clamp(0., 1.);
+            let height = (level * range).max(1.5);
+            let x = graph.left() + (i as f32 + 0.5) * pitch;
+            ui.painter().gradient(rect(x - width * 0.5, floor - height, width, height),
+                Corner::Capsule, ACCENT.lerp(WHITE, 0.36).fade(0.12 + 0.42 * level),
+                ACCENT.fade(0.10), vec2(0., 1.));
         }
     }
 }
@@ -833,7 +841,8 @@ fn grid(ui: &mut Ui, g: Rect, span: f32) -> f32 {
     for i in -2..=2 {
         let v = i as f32 * span / 2.;
         let y = g.center().y - v * scale;
-        ui.painter().fill(rect(g.left(), y.round(), g.width(), 1.), 0., Color::white(if i == 0 { 0.2 } else { 0.06 }));
+        let opacity = match i { -2 => 0.24, 0 => 0.17, _ => 0.065 };
+        ui.painter().fill(rect(g.left(), y.round(), g.width(), 1.), 0., Color::white(opacity));
         if i % 2 == 0 {
             text(ui, rect(g.left() - 32., y - 10., 32., 20.), &signed(v), 12., Weight::Medium, MUTED);
         }
@@ -869,6 +878,7 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32, inspected: &mut
     if let Some(pos) = r.pointer.filter(|_| r.hovered) {
         i = (((pos.x - g.left()) / g.width()).clamp(0., 1.) * 256.).round() as usize;
     }
+    let before = i;
     if r.focused {
         i = (i + 4 * ui.ctx.input.take_key(Key::Right) as usize).min(256);
         i = i.saturating_sub(4 * ui.ctx.input.take_key(Key::Left) as usize);
@@ -881,12 +891,19 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32, inspected: &mut
     if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Slider, g) {
         n.label(tr("Frequency response")).numeric(hz as f64, 20., 20000., None).value(level(hz, values[i]));
     }
-    if r.hovered || ui.ctx.shows_focus(id) {
+    let read_at = id.with("readout");
+    if i != before {
+        ui.ctx.set(read_at, ui.ctx.time);
+    }
+    let adjusting = r.focused && ui.ctx.try_get::<f64>(read_at).is_some_and(|at| ui.ctx.time - at < 1.);
+    if adjusting {
+        ui.ctx.request_repaint_after(Duration::from_millis(100));
+    }
+    if r.hovered || adjusting {
         let v = point(i);
         let dot = Rect::from_center_size(v, Vec2::splat(8.));
         ui.painter().fill(rect(v.x - 0.5, g.top(), 1., g.height()), 0., Color::white(0.36));
         ui.painter().fill(dot, Corner::Capsule, WHITE);
-        ui.focus_ring(id, dot, Corner::Capsule);
         readout(ui, g, v.x, hz, values[i]);
     } else {
         center(

@@ -327,7 +327,6 @@ impl App for Setup {
         ctx.theme.scroll_bars = false;
         ctx.theme.control_height = 40.;
         ctx.theme.accent = Color::hex(0x518fff);
-        ctx.theme.focus_ring = true;
         ctx.quality = Quality::Reduced;
         self.glow = Some(glow(ctx));
         if !self.remove {

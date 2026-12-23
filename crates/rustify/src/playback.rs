@@ -380,9 +380,13 @@ impl Desk {
         self.cover_squashed(ui, b, &old.unwrap_or(t).art, false, Icon::Music, 1., angle.sin() * 0.4)
     }
     /// Title over artists for the current track. Without one it offers Liked Songs.
-    fn track_line(&mut self, ui: &mut Ui, a: Rect, size: f32) {
-        let (top, low) = (sub(a, 0., 0., a.width(), size * 1.5), sub(a, 0., size * 1.5, a.width(), size * 1.35));
+    fn track_line(&mut self, ui: &mut Ui, mut a: Rect, size: f32) {
+        if a.width() < 24. {
+            return;
+        }
+        let rows = |a: Rect| (sub(a, 0., 0., a.width(), size * 1.5), sub(a, 0., size * 1.5, a.width(), size * 1.35));
         let Some(t) = self.audio.now_playing.clone() else {
+            let (top, low) = rows(a);
             text(ui, top, tr("Nothing playing"), size, Weight::Semibold, WHITE);
             text(ui, low, tr("Press play for Liked Songs"), size * 0.87, Weight::Regular, MUTED);
             return;
@@ -394,6 +398,25 @@ impl Desk {
                 item_title(&t.uri, &t.title)
             }
         }
+        let by_size = size * 0.87;
+        const GAP: f32 = 8.;
+        const HEART: f32 = 34.;
+        let show_heart = a.width() >= 72. + GAP + HEART && !local_files::is_local_uri(&t.uri) && t.narration.is_none();
+        if show_heart {
+            // artist_links lays out each name and separator independently.
+            let title = ui.ctx.measure(name(&t), size, Weight::Semibold).x;
+            let artists = if t.artists.is_empty() {
+                ui.ctx.measure(i18n::label(&t.artist_names), by_size, Weight::Regular).x
+            } else {
+                let sep = ui.ctx.measure(", ", by_size, Weight::Regular).x;
+                t.artists.iter().map(|ar| ui.ctx.measure(&ar.name, by_size, Weight::Regular).x).sum::<f32>()
+                    + sep * (t.artists.len() - 1) as f32
+            };
+            let column = title.max(artists + if t.explicit { 24. } else { 0. }).ceil();
+            a.max.x = (a.left() + column).min(a.right() - GAP - HEART);
+        }
+        let heart = rect(a.right() + GAP, a.center().y - HEART * 0.5, HEART, HEART);
+        let (top, low) = rows(a);
         let x = self.track_change(ui);
         if x < 1. {
             let (clip, base, old) = (ui.clip, ui.opacity, self.v.bar_old.clone());
@@ -412,6 +435,9 @@ impl Desk {
                 text(ui, low.translate(by), i18n::label(&s.artist_names), size * 0.87, Weight::Regular, MUTED);
             }
             (ui.clip, ui.opacity) = (clip, base);
+            if show_heart {
+                self.heart(ui, "like", heart, &t, 1.);
+            }
             return;
         }
         self.v.right_targets.push((a, Menu::track(t.clone(), None)));
@@ -426,7 +452,13 @@ impl Desk {
         } else {
             low
         };
-        let menu = self.artist_line(ui, ui.make_id("by"), low, &t, size * 0.87);
+        let clip = ui.clip;
+        ui.clip = clip.intersect(a);
+        let menu = self.artist_line(ui, ui.make_id("by"), low, &t, by_size);
+        ui.clip = clip;
+        if show_heart {
+            self.heart(ui, "like", heart, &t, 1.);
+        }
         if r.secondary_clicked && !menu {
             self.popup(ui.ctx, Menu::track(t, None))
         }
@@ -482,8 +514,10 @@ impl Desk {
         }
         if small {
             let right = w - 44.;
-            self.track_line(ui, sub(a, 74., 14., right - 196., 42.), 14.5);
-            self.steps(ui, vec2(a.left() + right - 62., a.top() + 34.));
+            let mid = right - 62.;
+            let room = mid - 57. - 8. - 74.;
+            self.track_line(ui, sub(a, 74., 14., room, 42.), 14.5);
+            self.steps(ui, vec2(a.left() + mid, a.top() + 34.));
             self.more_button(ui, sub(a, right, 17., 34., 34.), false);
             if !speaking {
                 self.progress(ui, sub(a, 10., 64., w - 20., 32.));
@@ -495,12 +529,8 @@ impl Desk {
         let panes = w >= 620.;
         let (tools, mid_w) = if roomy { (268., 368.) } else if panes { (124., 248.) } else { (52., 248.) };
         let mid = if roomy { w * 0.5 } else { w - tools - 12. - mid_w * 0.5 };
-        let room = mid - mid_w * 0.5 - 12. - 74. - 38.;
+        let room = mid - mid_w * 0.5 - 12. - 74.;
         self.track_line(ui, sub(a, 74., 17., room, 42.), 14.5);
-        if let Some(t) = self.audio.now_playing.clone() {
-            let long = ui.ctx.measure(&t.title, 14.5, Weight::Semibold).x.max(ui.ctx.measure(&t.artist_names, 12.6, Weight::Regular).x);
-            self.heart(ui, "like", sub(a, 74. + long.min(room) + 4., 21., 34., 34.), &t, 1.)
-        }
         self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.82);
         if !speaking {
             self.progress(ui, sub(a, mid - mid_w * 0.5, 43., mid_w, 32.));

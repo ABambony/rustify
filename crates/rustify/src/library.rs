@@ -714,7 +714,7 @@ impl Desk {
             };
             let (r, _) = hit(ui, id, b, name);
             let menu_open = matches!(&self.v.menu, Some(Menu::Song(song, _)) if song.uri == t.uri);
-            let inside = r.hovered || self.over(ui, b) || ui.ctx.shows_focus(id) || menu_open;
+            let inside = r.hovered || self.over(ui, b) || menu_open;
             let hover = ui.ctx.animate_bool(id.with("inside"), inside, Tuning::SNAP);
             let on = self.current(&t.uri);
             ui.painter().fill(b, h * 0.24, Color::white(0.075 * hover).lerp(ACCENT.fade(0.13), if on { 1. } else { 0. }));

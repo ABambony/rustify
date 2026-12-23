@@ -138,6 +138,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn liquid_lip_tracks_the_orb_on_both_sides() {
+        for size in [18., 30., 54.] {
+            for above in [true, false] {
+                for x in [14., 220., 466. - size] {
+                    let home = rect(x, 450., size, size);
+                    let target = rect(14., if above { 116. } else { home.bottom() + 10. }, 452., 324.);
+                    assert_eq!(liquid_panel(home, target, above, 0.).0, home);
+                    assert_eq!(liquid_panel(home, target, above, 1.).0, target);
+                    for step in 1..100 {
+                        let t = step as f32 / 100.;
+                        let (body, radius, fuse) = liquid_panel(home, target, above, t);
+                        assert!(body.width().min(body.height()) >= 2. * radius);
+                        assert!(body.left() >= 14. && body.right() <= 466.);
+                        let gap = if above { home.top() - body.bottom() } else { body.top() - home.bottom() };
+                        if t < 0.78 {
+                            assert!(gap < fuse * 0.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "lab")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+    async fn liquid_frames() {
+        use rust_glass::headless::Headless;
+        assert!(crate::lab::fixture::active());
+        std::env::set_var("SPOTIFY_ACCESS_TOKEN", "fixture");
+        let out = PathBuf::from(std::env::var_os("LAB_OUT").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        struct Demo(Desk, ImageId);
+        impl App for Demo {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                background(ctx, self.1, 0x8056fa);
+                self.0.dj_panel(ctx);
+            }
+        }
+        for (w, h, x, y) in [(540, 540, 34., 30.), (480, 540, 430., 460.), (460, 540, 30., 270.)] {
+            let mut host = Headless::new(w, h, 1.).unwrap();
+            host.ctx.theme.dark = true;
+            let mut app = Demo(Desk::new(AuthSession::from_default().await.unwrap()), glow(&mut host.ctx));
+            app.0.dj_access = Some(true);
+            app.0.dj_button(rect(x, y, 34., 34.));
+            let save = |host: &mut Headless, name: &str| {
+                image::RgbaImage::from_raw(w, h, host.pixels()).unwrap()
+                    .save(out.join(format!("dj-{w}-{name}.png"))).unwrap();
+            };
+            for frame in 0..=96 {
+                match frame {
+                    1 => app.0.open_dj(),
+                    40 => {
+                        app.0.dj.show_prompt(host.ctx.time, "Late night synthwave");
+                        app.0.dj.show_feed(host.ctx.time, Feed::Thinking);
+                    }
+                    75 => app.0.dj_close(),
+                    _ => {}
+                }
+                host.step(&mut app, 1. / 60., &[]);
+                if matches!(frame, 4 | 8 | 12 | 44 | 50 | 57 | 73 | 81 | 87) {
+                    save(&mut host, &frame.to_string());
+                }
+            }
+            host.ctx.theme.reduce_motion = true;
+            app.0.extra.reduce = true;
+            app.0.open_dj();
+            host.step(&mut app, 1. / 60., &[]);
+            assert!(app.0.dj.bounds.width() >= 430.);
+            app.0.dj_close();
+            host.step(&mut app, 1. / 60., &[]);
+            assert_eq!(host.ctx.get::<rust_glass::animation::Spring>(Id::new("dj-chat").with("split")).value, 0.);
+        }
+    }
+
+    #[test]
     fn replacing_an_in_flight_prompt_doesnt_flash_it_in_the_final_slot() {
         let mut panel = PanelState::default();
         panel.show_prompt(1., PICK);
@@ -162,6 +238,24 @@ mod tests {
         assert!(!panel.busy() && panel.feed != Feed::Thinking);
         assert_eq!(panel.draft, "Next request");
     }
+}
+
+/// Keep the near lip inside the orb while the far edge stretches out.
+/// The glass field blends both contours until the last few points of travel.
+fn liquid_panel(home: Rect, target: Rect, above: bool, t: f32) -> (Rect, f32, f32) {
+    let spread = smoothstep(0.10, 0.96, t);
+    let reach = smoothstep(0., 0.94, t);
+    let lift = smoothstep(0.28, 1., t);
+    let release = smoothstep(0.78, 1., t);
+    let mut body = home.lerp(&target, spread);
+    body.min.y = lerp(home.top(), target.top(), if above { reach } else { lift });
+    body.max.y = lerp(home.bottom(), target.bottom(), if above { lift } else { reach });
+    let diameter = home.width().min(home.height());
+    let cap = body.width().min(body.height()) * 0.5;
+    let inset = (home.center().x - body.left()).min(body.right() - home.center().x);
+    let radius = lerp(inset.max(diameter * 0.5).min(42.), 30., release).min(cap);
+    let fuse = diameter.min(36.) * smoothstep(0., 0.42, t) * (1. - release);
+    (body, radius, fuse)
 }
 
 impl Desk {
@@ -480,23 +574,26 @@ impl Desk {
             return;
         }
         let id = Id::new("dj-chat");
+        let split = id.with("split");
         let t = if self.extra.reduce {
-            self.dj.open as u8 as f32
+            let value = self.dj.open as u8 as f32;
+            ctx.set(split, rust_glass::animation::Spring::new(value));
+            value
         } else {
             let tuning = if self.dj.open {
                 Tuning::new(0.60, 0.88)
             } else {
                 Tuning::new(0.48, 0.90)
             };
-            ctx.animate_bool(id.with("split"), self.dj.open, tuning)
+            ctx.animate_bool(split, self.dj.open, tuning)
                 .clamp(0., 1.)
         };
         let home = self.dj.anchor;
         let layer = ctx.layer(id, Order::Popover);
         let screen = ctx.screen;
         let margin = 14.;
-        let gap = 12.;
-        let w = 452f32.min((screen.width() - 2. * margin).max(200.));
+        let gap = (home.height() * 0.36).clamp(5., 12.);
+        let w = 452f32.min((screen.width() - 2. * margin).max(1.));
         let desired = (screen.height() - 171.).clamp(340., 404.);
         let above_room = (home.top() - gap - margin).max(0.);
         let below_room = (screen.bottom() - margin - home.bottom() - gap).max(0.);
@@ -517,58 +614,18 @@ impl Desk {
         }
         .clamp(margin, (screen.bottom() - margin - h).max(margin));
         let target = rect(x, y, w, h);
-        // The small drop leaves the button first, then expands from its lower edge.
-        let spread = smoothstep(0.17, 1., t);
-        let rise = smoothstep(0., 0.76, t);
-        let size = vec2(23., 23.).lerp(vec2(w, h), spread);
-        let bottom = lerp(
-            home.center().y + 11.5,
-            if above { target.bottom().min(home.top()) } else { target.bottom() },
-            rise,
-        );
-        let a = rect(
-            lerp(home.center().x, target.center().x, spread) - size.x / 2.,
-            bottom - size.y,
-            size.x,
-            size.y,
-        );
+        let (a, radius, fuse) = liquid_panel(home, target, above, t);
+        let spread = smoothstep(0.24, 0.94, t);
         if self.dj.open {
             self.dj.bounds = a;
         }
-        let radius = (30. + 26. * (1. - spread)).min(size.y * 0.5);
-        // The button stays quiet next to the avatar until the DJ is open, speaks or is pointed at.
         let speaks = self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some());
         let over = ctx.input.pointer.is_some_and(|p| home.contains(p));
         let lit = ctx.animate_bool(id.with("lit"), self.dj.open || speaks || over, Tuning::SMOOTH).clamp(0., 1.).max(t);
-        let pull = smoothstep(0.82, 1., t);
-        let fuse = 24. * smoothstep(0., 0.32, t) * (1. - pull);
-        let mut shapes = vec![
-            GlassShape::new(home, Corner::Capsule).tint(Some(Color::hex(0x095bb5).fade(0.88 * lit)))
-        ];
+        let tint = Color::hex(0x095bb5).fade(0.88 * lit);
+        let mut shapes = vec![GlassShape::new(home, Corner::Capsule).tint(Some(tint))];
         if t > 0.001 {
-            shapes.push(GlassShape::new(a, radius).tint(Some(BLUE.fade(0.94))));
-        }
-        if t > 0.38 && t < 1. {
-            let (min_x, max_x) = (a.left() + radius, a.right() - radius);
-            let x = if min_x <= max_x {
-                home.center().x.clamp(min_x, max_x)
-            } else {
-                a.center().x
-            };
-            let width = lerp(10., 19., smoothstep(0.38, 0.65, t)) * (1. - 0.75 * pull);
-            let reach = smoothstep(0.38, 0.52, t) * (1. - smoothstep(0.9, 1., t));
-            let neck = if above {
-                let tip = lerp(a.bottom() - 26., home.top() + 2., reach);
-                let top = a.bottom() - 38.;
-                (tip > top + 1.).then(|| rect(x - width * 0.5, top, width, tip - top))
-            } else {
-                let tip = lerp(a.top() + 26., home.bottom() - 2., reach);
-                let end = a.top() + 38.;
-                (end > tip + 1.).then(|| rect(x - width * 0.5, tip, width, end - tip))
-            };
-            if let Some(neck) = neck {
-                shapes.push(GlassShape::new(neck, Corner::Capsule).tint(Some(BLUE.fade(0.94))));
-            }
+            shapes.push(GlassShape::new(a, radius).tint(Some(tint.lerp(BLUE.fade(0.94), spread))));
         }
         let mut glass = Glass::group(shapes, ctx.theme.regular).fuse(fuse);
         ctx.prepare_glass(id, &mut glass, false);
@@ -590,20 +647,9 @@ impl Desk {
             ui.ctx.request_repaint_after(Duration::from_millis(ms));
         }
         let motion = if self.extra.reduce { 0. } else { ui.ctx.time as f32 };
-        // The bottom of the layout contains the dark input well. Never let
-        // it paint through the seed while it is still inside the DJ button.
-        let clear_of_button = if above {
-            a.bottom() <= home.top() + 0.5
-        } else {
-            a.top() >= home.bottom() - 0.5
-        };
-        if clear_of_button {
+        if t > 0.36 {
             ui.interact(id.with("block"), a, Sense::Hover);
-            ui.opacity = if above {
-                smoothstep(0., 9., home.top() - a.bottom())
-            } else {
-                smoothstep(0., 9., a.top() - home.bottom())
-            };
+            ui.opacity = smoothstep(0.36, 0.88, t);
             ui.painter().gradient(
                 a,
                 radius,
@@ -613,13 +659,14 @@ impl Desk {
             );
             // The content is already laid out inside the liquid; the moving glass
             // outline reveals it instead of crossfading the whole panel in.
-            let mask =
-                ui.painter()
-                    .add_mask(a, radius, false, rust_glass::paint::Feather::default());
+            let edge = (1. - smoothstep(0.65, 1., t)) * 36.;
+            let mask = ui.painter().add_mask(a, radius, false, rust_glass::paint::Feather {
+                left: edge, top: edge, right: edge, bottom: edge,
+            });
             ui.mask = mask;
-            ui.enabled = true;
-            ui.clip = a.shrink(4.);
-            let area = rect(a.center().x - w / 2., a.bottom() - h, w, h);
+            ui.enabled = self.dj.open;
+            ui.clip = a.shrink(4.).intersect(target);
+            let area = target;
             let head = sub(area, 18., 13., w - 36., 36.);
             jellyfish(
                 &mut ui,
@@ -670,10 +717,11 @@ impl Desk {
             ) {
                 self.dj_escape(ui.ctx)
             }
-            let chat = sub(area, 20., 58., w - 40., (h - 221.).max(0.));
-            let actions = sub(area, 18., (h - 151.).max(58.), w - 36., 70.);
+            let action_h = if h < 305. { 42. } else { 70. };
+            let chat = sub(area, 20., 58., w - 40., (h - 151. - action_h).max(0.));
+            let actions = sub(area, 18., (h - 81. - action_h).max(58.), w - 36., action_h);
             self.dj_actions(&mut ui, actions, speaking);
-            let input = sub(area, 12., (h - 66.).max(128.), w - 24., 54.);
+            let input = sub(area, 12., (h - 66.).max(100.), w - 24., 54.);
             let send = sub(input, input.width() - 47., 7., 40., 40.);
             self.dj_input(&mut ui, input, send);
             self.dj_messages(&mut ui, chat, send.center());
@@ -695,8 +743,8 @@ impl Desk {
         ui.painter().gradient(
             visual,
             Corner::Capsule,
-            Color::hex(0x398dff).fade(0.36 * lit * (1. - fuse / 24.)),
-            Color::hex(0x0350aa).fade(0.55 * lit * (1. - fuse / 24.)),
+            Color::hex(0x398dff).fade(0.36 * lit * (1. - fuse / 36.)),
+            Color::hex(0x0350aa).fade(0.55 * lit * (1. - fuse / 36.)),
             vec2(0.3, 1.),
         );
         if hov > 0.002 {
@@ -727,24 +775,19 @@ impl Desk {
     fn dj_messages(&mut self, ui: &mut Ui, a: Rect, origin: Vec2) {
         let now = ui.ctx.time;
         let reduce = ui.ctx.theme.reduce_motion;
-        let duration = if reduce { 0.12 } else { SEND_TIME };
-        let prompt_x = if self.dj.prompt_at < 0. {
+        let prompt_x = if reduce || self.dj.prompt_at < 0. {
             1.
         } else {
-            ((now - self.dj.prompt_at) / duration).clamp(0., 1.) as f32
+            ((now - self.dj.prompt_at) / SEND_TIME).clamp(0., 1.) as f32
         };
         let feed_x = if reduce || self.dj.feed_at < 0. {
             1.
         } else {
             ((now - self.dj.feed_at) / 0.38).clamp(0., 1.) as f32
         };
-        let prompt_out = smoothstep(0., if reduce { 0.5 } else { 0.32 }, prompt_x);
-        let feed_out = smoothstep(0., 0.30, feed_x);
-        let feed_in = if self.dj.feed_at < 0. {
-            1.
-        } else {
-            smoothstep(0.06, 0.58, feed_x)
-        };
+        let prompt_out = smoothstep(0., 0.34, prompt_x);
+        let feed_out = smoothstep(0., 0.64, feed_x);
+        let feed_in = smoothstep(0.16, 0.94, feed_x) * smoothstep(0.38, 0.98, prompt_x);
         if prompt_x < 1. || feed_x < 1. {
             ui.ctx.request_repaint();
         }
@@ -752,13 +795,25 @@ impl Desk {
             ui.ctx.request_repaint_after(Duration::from_millis(16));
         }
         let has_prompt = !self.dj.prompt.is_empty() || self.dj.old_prompt.is_some();
-        let prompt_y = if has_prompt { 42. } else { 0. };
+        let compact = has_prompt && a.height() < 76.;
+        let (reply, slot) = if compact {
+            let split = a.width() * 0.46;
+            (sub(a, 0., 0., split, a.height()),
+             sub(a, split, (a.height() - 36.) * 0.5, a.width() - split, 36.))
+        } else {
+            let y = if has_prompt { 42. } else { 0. };
+            (sub(a, 0., y, a.width(), a.height() - y), sub(a, 0., 1., a.width(), 36.))
+        };
         ui.in_rect("messages", a, |ui| {
             ui.clip = ui.clip.intersect(a);
-            let reply = sub(a, 0., prompt_y, a.width(), a.height() - prompt_y);
             if feed_out < 1. {
                 if let Some(old) = &self.dj.old_feed {
-                    draw_feed(ui, reply, old, 1. - feed_out, -10. * feed_out, now, reduce);
+                    let old_area = if self.dj.old_prompt.is_none() && self.dj.feed_at == self.dj.prompt_at {
+                        a
+                    } else {
+                        reply
+                    };
+                    draw_feed(ui, old_area, old, 1. - feed_out, -6. * feed_out, now, reduce);
                 }
             }
             draw_feed(
@@ -766,15 +821,16 @@ impl Desk {
                 reply,
                 &self.dj.feed,
                 feed_in,
-                12. * (1. - feed_in),
+                7. * (1. - feed_in),
                 now,
                 reduce,
             );
         });
         // Paint above the input and action cards, still inside the panel mask.
-        let slot = sub(a, 0., 1., a.width(), 36.);
         if prompt_out >= 1. {
-            self.dj.old_prompt = None;
+            if feed_out >= 1. {
+                self.dj.old_prompt = None;
+            }
         } else if let Some(old) = &self.dj.old_prompt {
             let offset = if reduce { 0. } else { -7. * prompt_out };
             draw_prompt(
@@ -787,12 +843,7 @@ impl Desk {
             );
         }
         if !self.dj.prompt.is_empty() {
-            let (flight, alpha) = if reduce {
-                (1., smoothstep(0.35, 1., prompt_x))
-            } else {
-                (prompt_x, smoothstep(0., 0.12, prompt_x))
-            };
-            draw_prompt(ui, slot, &self.dj.prompt, origin, flight, alpha);
+            draw_prompt(ui, slot, &self.dj.prompt, origin, prompt_x, 1.);
         }
         if reduce || feed_x >= 1. {
             self.dj.old_feed = None;
@@ -809,10 +860,13 @@ impl Desk {
             16.,
             Color::white(0.135 + hover * 0.09),
         );
-        jellyfish(ui, vec2(first.center().x, first.top() + 21.), 23., 0., 0.);
+        let compact = a.height() < 60.;
+        if !compact {
+            jellyfish(ui, vec2(first.center().x, first.top() + 21.), 23., 0., 0.);
+        }
         center(
             ui,
-            sub(first, 0., 37., 121., 24.),
+            if compact { first } else { sub(first, 0., 37., 121., 24.) },
             label,
             14.,
             Weight::Bold,
@@ -825,7 +879,7 @@ impl Desk {
                 self.dj_pick(ui.ctx)
             }
         }
-        let next = sub(a, a.width() - 35., 16., 36., 38.);
+        let next = sub(a, a.width() - 35., (a.height() - 38.) * 0.5, 36., 38.);
         if icon(
             ui,
             "suggestions",
@@ -850,7 +904,7 @@ impl Desk {
             .stroke(card, 16., 1., Color::white(0.24 + h * 0.16));
         let layout = ui.layout_text(
             query,
-            &TextStyle::new(15.)
+            &TextStyle::new(if compact { 13. } else { 15. })
                 .weight(Weight::Medium)
                 .wrap(card.width() - 28.),
         );
@@ -952,43 +1006,41 @@ fn draw_prompt(ui: &mut Ui, area: Rect, s: &str, origin: Vec2, t: f32, alpha: f3
     let style = TextStyle::new(15.).weight(Weight::Medium);
     let layout = ui.layout_text(s, &style);
     let width = (layout.size.x.ceil() + 30.).clamp(44., (area.width() - 42.).max(44.));
-    let rise = 1. - (1. - smoothstep(0., 0.84, t)).powi(2);
-    let open = smoothstep(0.24, 0.81, t);
-    let bounce = smoothstep(0.56, 0.76, t) * (1. - smoothstep(0.76, 1., t));
-    let w = lerp(18., width, open) + 5. * bounce;
-    let h = lerp(18., 36., rise) + 9. * (rise - open) - 3. * bounce;
-    let right = lerp(origin.x + 9., area.right(), rise);
-    let y = lerp(origin.y, area.center().y, rise) - 4. * bounce;
-    let bubble = rect(right - w, y - h * 0.5, w, h);
+    // The leading edge lifts first. The tail catches up as the message unfurls.
+    let lead = smoothstep(0., 0.69, t);
+    let tail = smoothstep(0.13, 0.79, t);
+    let open = smoothstep(0.45, 0.95, t);
+    let w = lerp(40. - 16. * (lead - tail), width, open);
+    let right = lerp(origin.x + 20., area.right(), lead);
+    let top = lerp(origin.y - 20., area.top(), lead);
+    let bottom = lerp(origin.y + 20., area.bottom(), tail);
+    let h = lerp(40., 36., lead);
+    let bubble = rect(right - w, top, w, h);
+    let y = bubble.center().y;
     let base = ui.opacity;
     ui.opacity = base * alpha;
     let mut p = ui.painter();
-    if t < 0.8 {
-        let ripple = smoothstep(0., 0.38, t);
-        p.stroke(
-            Rect::from_center_size(origin, Vec2::splat(35. + 22. * ripple)),
-            Corner::Capsule,
-            2.,
-            MINT.fade(0.6 * (1. - ripple)),
-        );
-        for (lag, drift, size) in [(0.04, -28., 12.), (0.10, 9., 8.), (0.16, -12., 6.)] {
-            let u = smoothstep(lag, lag + 0.62, t);
-            let arc = (u * TAU * 0.5).sin().max(0.);
-            let dest = vec2(right - w * 0.24, y);
-            let pos = origin.lerp(dest, u) + vec2(drift * arc, 0.);
-            let drop = Rect::from_center_size(pos, vec2(size, size * (1. + arc)));
-            p.fill(drop, Corner::Capsule, MINT.lerp(ICE, u).fade(arc));
+    let stretch = (bottom - bubble.bottom()).max(0.);
+    if stretch > 0.5 {
+        let pull = (stretch / 48.).min(1.);
+        let head = vec2(right - h * 0.5, y);
+        let point = |u: f32| head + vec2(5. * pull * (u * TAU * 0.5).sin(), stretch * u);
+        for i in (1..=24).rev() {
+            let u = i as f32 / 24.;
+            let neck = 1. - pull * (0.62 * (u * TAU * 0.5).sin() + 0.28 * u);
+            p.line(point(u), point(u - 1. / 24.), w.min(h) * neck,
+                MINT.lerp(Color::hex(0x2466cd), lead * (1. - u)));
         }
     }
     p.gradient(
         bubble,
         Corner::Capsule,
         MINT.lerp(Color::hex(0x397de2), open),
-        Color::hex(0x2466cd),
+        MINT.lerp(Color::hex(0x2466cd), lead),
         vec2(0.4, 1.),
     );
-    p.stroke(bubble, Corner::Capsule, 1., ICE.fade(0.26));
-    ui.opacity *= smoothstep(0.69, 0.9, t);
+    p.stroke(bubble, Corner::Capsule, 1., ICE.fade(0.26 * open));
+    ui.opacity *= smoothstep(0.60, 0.94, t);
     let clip = ui.clip;
     ui.clip = clip.intersect(bubble.shrink(5.));
     text(
@@ -1010,7 +1062,7 @@ fn draw_feed(ui: &mut Ui, a: Rect, feed: &Feed, alpha: f32, dy: f32, now: f64, r
     let base = ui.opacity;
     ui.opacity = base * alpha;
     match feed {
-        Feed::Thinking => draw_thinking(ui, a.translate(vec2(0., dy)), now, reduce),
+        Feed::Thinking => draw_thinking(ui, a, now, reduce, alpha),
         Feed::Line(s) => {
             let inner = rect(
                 a.left() + 3.,
@@ -1068,121 +1120,67 @@ fn draw_feed(ui: &mut Ui, a: Rect, feed: &Feed, alpha: f32, dy: f32, now: f64, r
     ui.opacity = base;
 }
 
-fn draw_thinking(ui: &mut Ui, a: Rect, now: f64, reduce: bool) {
-    let time = if reduce { 0.35 } else { (now % 24.) as f32 };
-    let cycle = time * TAU / 24.;
+const THREADS: [Color; 3] = [Color::hex(0x61baff), Color::hex(0x42ebf5), Color::hex(0x55ffb9)];
+
+fn draw_thinking(ui: &mut Ui, a: Rect, now: f64, reduce: bool, unfold: f32) {
+    let phase = if reduce { 0. } else { (now % 12.) as f32 * TAU / 12. };
+    let height = ((a.height() - 28.) * 0.46).clamp(0., 34.);
     let c = a.center() - vec2(0., 13.);
-    let width = a.width().min(276.);
-    let height = ((a.height() - 32.) * 0.35).min(29.);
+    let width = (a.width() * 0.85).min(316.);
+    let label = Rect::from_center_size(a.center() + vec2(0., height), vec2(a.width(), 22.));
+    center(ui, label, tr("Thinking…"), 15., Weight::Semibold, ICE);
+    if height < 4. {
+        return;
+    }
+    // Three strands of a single twisting ribbon. Both ends converge, with
+    // the right end initially following the ascending prompt.
+    let start = vec2(a.right() - 18., a.top()).lerp(c, unfold);
     let mut p = ui.painter();
-    p.shadow(
-        Rect::from_center_size(c, vec2(width * 0.62, height)),
-        Corner::Capsule,
-        21.,
-        Color::hex(0x28ebd8).fade(0.19),
-    );
-    for (i, color) in [Color::hex(0x54adff), Color::hex(0x38f2e7), MINT]
-        .into_iter()
-        .enumerate()
-    {
-        let k = i as f32;
-        let offset = k * TAU / 3.;
-        let phase = cycle * (8. + k) + offset;
-        let pulse = 0.81 + 0.19 * (cycle * 5. + offset).sin();
-        let head = (time * (10. + k) / 24. + k / 3.).fract();
+    p.shadow(Rect::from_center_size(start, vec2(width * unfold * 0.7, height)),
+        Corner::Capsule, 18., THREADS[1].fade(0.16));
+    for (i, color) in THREADS.into_iter().enumerate() {
+        let lane = i as f32 - 1.;
         let point = |u: f32| {
-            let envelope = (u * TAU * 0.5).sin();
-            let wave = (u * TAU * (1.4 + k * 0.17) - phase).sin()
-                + 0.22 * (u * TAU * 3. + cycle * 6. + offset).sin();
-            c + vec2((u - 0.5) * width, wave * envelope * height * pulse)
+            let taper = (u * TAU * 0.5).sin();
+            let bend = u * TAU * 1.35 - phase * 4.;
+            let twist = (u * TAU * 1.6 - phase * 3.).cos();
+            let wave = 0.53 * (bend + lane * 0.30).sin() + 0.39 * lane * twist
+                + 0.08 * (2. * bend + phase).sin();
+            start + vec2((u - 0.5) * width, wave * height * taper) * unfold
         };
         let mut last = point(0.);
-        let mut edge = last;
-        for n in 1..=64 {
-            let u = n as f32 / 64.;
+        for n in 1..=80 {
+            let u = n as f32 / 80.;
             let next = point(u);
-            let light = (1. - (u - head).abs() * 7.).max(0.).powi(2);
-            let fade = (u * TAU * 0.5).sin().max(0.);
-            let fold = (u * TAU * 1.75 - phase + 1.2).sin() * fade;
-            let rim = next + vec2(0., fold * 6.);
-            let tone = color.lerp(Color::hex(0x57ffbf), u * 0.46);
-            p.line(last, next, 3. + 9. * fold.abs(), tone.fade(0.11 * fade));
-            p.line(edge, rim, 1.1, tone.fade(0.5 * fade));
-            p.line(
-                last,
-                next,
-                1.3 + fade + light * 1.5,
-                tone.lerp(WHITE, light).fade(fade),
-            );
+            let gleam = (u * TAU - phase * 5. + lane * 0.5).cos().max(0.).powi(4);
+            let weight = 1. + (u * TAU * 0.5).sin() * (1.6 + gleam);
+            p.line(last, next, weight, color.lerp(ICE, 0.66 * gleam));
             last = next;
-            edge = rim;
-        }
-        let pos = point(head);
-        let fade = (head * TAU * 0.5).sin();
-        p.shadow(
-            Rect::from_center_size(pos, Vec2::splat(18.)),
-            Corner::Capsule,
-            9.,
-            color.fade(0.65 * fade),
-        );
-        for (size, tone) in [(9., color.fade(0.42)), (4., WHITE)] {
-            p.fill(
-                Rect::from_center_size(pos, Vec2::splat(size)),
-                Corner::Capsule,
-                tone.fade(fade),
-            );
-        }
-        if !reduce {
-            for j in 1..=3 {
-                let age = (head + j as f32 * 0.23).fract();
-                let sparkle = point(age) - vec2(0., 4. + 7. * age);
-                p.fill(
-                    Rect::from_center_size(sparkle, Vec2::splat(2.)),
-                    Corner::Capsule,
-                    ICE.fade(0.75 * (age * TAU * 0.5).sin()),
-                );
-            }
         }
     }
-    let label = Rect::from_center_size(c + vec2(0., height + 16.), vec2(width, 22.));
-    center(ui, label, tr("Thinking…"), 15., Weight::Semibold, ICE);
 }
 
 fn jellyfish(ui: &mut Ui, c: Vec2, size: f32, time: f32, level: f32) {
     let mut p = ui.painter();
-    // At rest the three orbs lean right like the DJ mark. Speech opens the
-    // crease and lets the back layers ripple out from behind it.
-    let segments = if size > 80. { 104 } else { 48 };
-    let width = (size * 0.062).max(1.45);
+    let segments = if size > 80. { 104 } else { 40 };
+    let width = (size * 0.068).max(1.25);
     let radius = (size - width) * 0.5;
-    let fold = -0.82 + 0.34 * (time * 1.65).sin() + 0.14 * (time * 2.35 + 0.6).sin();
-    let swell = 0.42 + 0.30 * (time * 1.15 + 0.7).sin();
-    for (i, color) in [Color::hex(0x1e95d7), Color::hex(0x1ed7bc), MINT]
-        .into_iter()
-        .enumerate()
-    {
+    let pulse = 0.5 + 0.5 * (time * 2.1).sin();
+    p.shadow(Rect::from_center_size(c, Vec2::splat(size * 0.92)), Corner::Capsule,
+        size * 0.28, THREADS[1].fade(0.12 + 0.14 * pulse + 0.18 * level));
+    for (i, color) in THREADS.into_iter().enumerate() {
         let k = i as f32;
-        let layer = radius * (1. - 0.16 * k);
-        let phase = time * 2.2 + k * 1.15;
-        let local_fold = fold + 0.10 * k;
-        let local_swell = swell - 0.08 * k;
-        let dent_depth = 0.085 + 0.045 * k + level * 0.07;
-        let swell_depth = 0.145 - 0.03 * k + level * 0.045;
+        let layer = radius * (1. - 0.265 * k);
+        let motion = if i == 0 { 0.035 + 0.07 * level } else { 0. };
         let mut last = None;
         for n in 0..=segments {
             let angle = n as f32 / segments as f32 * TAU;
-            let dent = (5.2 * ((angle - local_fold).cos() - 1.)).exp();
-            let swell = (2.9 * ((angle - local_swell).cos() - 1.)).exp();
-            let r = layer
-                * (1. - dent_depth * dent
-                    + swell_depth * swell
-                    + 0.028 * (angle * 2. + phase - 0.8).sin()
-                    + level
-                        * ((angle * 3. - phase * 1.45).sin() * 0.052
-                            + (angle * 2. + phase).sin() * 0.038));
+            let r = layer * (1. + 0.10 * (angle * 3. - 0.45 + k * 0.3).sin()
+                + motion * (angle * 2. - time * 2.5).cos());
             let v = c + vec2(angle.cos(), angle.sin()) * r;
             if let Some(from) = last {
-                p.line(from, v, width, color)
+                let shine = (angle - time * 2.).cos().max(0.).powi(4);
+                p.line(from, v, width, color.lerp(ICE, if i == 0 { shine * 0.75 } else { 0. }))
             }
             last = Some(v)
         }

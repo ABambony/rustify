@@ -896,6 +896,57 @@ async fn play_sound(w: &mut Walk, album: &str) {
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn player_bar_columns() {
+    struct Bar(Desk, ImageId, f32);
+    impl App for Bar {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            background(ctx, self.1, 0x8056fa);
+            let a = rect(8., 8., self.2, if self.2 < 560. { 96. } else { 76. });
+            Panel::new("bar", a).padding(0.).show(ctx, |ui| self.0.player_bar(ui, a, self.2 < 560.));
+        }
+    }
+    let Walk { mut host, app: Demo(desk, glow, _), out, .. } = Walk::new((1060, 540)).await;
+    let mut bar = Bar(desk, glow, 0.);
+    for (case, title, second) in [
+        ("artists", "8 миля", "VILLIAN"),
+        ("long", "8 миля — a very long title with a featured artist and a remix", "The very long second artist name"),
+    ] {
+        Arc::make_mut(&mut bar.0.audio).now_playing = Some(Track {
+            uri: "spotify:track:fixture".into(), title: title.into(), explicit: true,
+            artist_names: "E madk1d".into(),
+            artists: ["E madk1d", second].into_iter().map(|name| ArtistRef {
+                name: name.into(), uri: format!("spotify:artist:{name}"),
+            }).collect(),
+            ..Default::default()
+        });
+        for width in [340, 400, 559, 560, 620, 859, 860, 1040] {
+            bar.2 = width as f32;
+            host.step(&mut bar, 0.05, &[]);
+            let find = |s: &str| host.ctx.access_nodes().iter().find(|n| n.label == s).map(|n| n.rect);
+            let heart = find("Add to Liked Songs");
+            if width == 340 {
+                assert!(heart.is_none());
+                continue;
+            }
+            let heart = heart.expect("heart");
+            assert!(heart.right() < find(if width < 560 { "Previous" } else { "Shuffle" }).unwrap().left());
+            for label in [title, "E madk1d", second] {
+                if let Some(column) = find(label) {
+                    assert!(column.right() + 7. <= heart.left(), "{width}: {label}");
+                }
+            }
+            if width == 1040 && case == "artists" {
+                assert!((heart.left() - find(second).unwrap().right() - 8.).abs() < 1.);
+            }
+            let image = image::RgbaImage::from_raw(1060, 540, host.pixels()).unwrap();
+            image::imageops::crop_imm(&image, 0, 0, width + 16, 112).to_image()
+                .save(out.join(format!("bar-{case}-{width}.png"))).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn equalizer() {
     let band = |w: &Walk, hz: u32| w.node(&format!("{hz} Hz equalizer")).expect("a band").rect;
     let mut w = Walk::new(NORMAL).await;
@@ -978,7 +1029,8 @@ async fn equalizer() {
     w.save("96-equalizer-response-off");
     w.click("Equalizer");
     w.at(rest);
-    w.click("Response");
+    w.click("Edit bands");
+    w.frames(2);
     w.click("Response");
     w.frames(2);
     w.tap(Key::Tab);
@@ -996,7 +1048,7 @@ async fn equalizer() {
     assert_ne!(w.node("Frequency response").and_then(|n| n.value.clone()), before);
     w.save("97-equalizer-response-by-key");
     // Paused, the bars rest.
-    w.click("Response");
+    w.click("Edit bands");
     w.desk().player.send(PlayerCommand::SetPaused(true));
     w.at(rest);
     w.wait().await;
@@ -1043,7 +1095,7 @@ async fn equalizer_in_small_windows() {
         w.at(vec2(300., 300.));
         w.wait().await;
         w.save(&format!("9c-equalizer-{tag}-response"));
-        w.click("Response");
+        w.click("Edit bands");
         // Another device plays: there are no samples to show, so there is a way to get them.
         w.desk().player.send(PlayerCommand::SetPaused(true));
         w.wait().await;

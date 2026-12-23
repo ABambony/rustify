@@ -683,25 +683,27 @@ pub fn draw(
     let l=layout(compact);
     // The regular Rustify palette, custom CSS and device-local Glass
     // settings now feed the mini player exactly as they do the main shell.
-    background(ctx,glow,0x8056fa);
+    background_bleed(ctx,glow,0x8056fa,64.);
     let cover=l.shape==MiniShape::Cover;
     let art=artwork_bounds(l);
     let radius=artwork_radius(art);
     let mut action=None;
     // chrome::native_frame enables DPI-aware DWM rounding. Paint through
     // the client edges; a GDI region would disable antialiased corners.
-    Panel::new("mini-player",a).padding(0.).corner(0.).show(ctx,|ui| {
+    // Keep the glass rim and refraction outside the client area. DWM owns the edge.
+    Panel::new("mini-player",a.expand(32.)).padding(32.).corner(0.).show(ctx,|ui| {
         if cover {
             // Glass antialiases even square edges. Put its coverage ramp
             // one physical pixel outside the viewport at every scale.
             let bleed=1./ui.ctx.pixels_per_point;
             artwork(ui,art.expand(bleed));
+            // Feather one continuous scrim so no two antialiased edges meet.
+            let shade=sub(compact,-bleed,compact.height()-188.,compact.width()+2.*bleed,188.+bleed);
+            let previous_mask=ui.mask;
+            ui.mask=ui.painter().add_mask(shade,0.,false,rust_glass::paint::Feather{top:72.,..Default::default()});
+            ui.painter().gradient(shade,0.,Color::black(0.48),Color::black(0.94),vec2(0.,1.));
+            ui.mask=previous_mask;
             let mut p=ui.painter();
-            let width=compact.width()+2.*bleed;
-            p.gradient(sub(compact,-bleed,compact.height()-175.,width,48.),0.,
-                Color::TRANSPARENT,Color::black(0.66),vec2(0.,1.));
-            p.gradient(sub(compact,-bleed,compact.height()-127.,width,127.+bleed),0.,
-                Color::black(0.66),Color::black(0.94),vec2(0.,1.));
             p.fill(l.restore,Corner::Capsule,Color::black(0.52));
             p.fill(l.lyrics,Corner::Capsule,Color::black(0.52));
         } else {
@@ -1082,7 +1084,7 @@ mod tests {
         }
         i18n::set(i18n::Language::English);
         // 320 logical points at 100%, cover-first square at both scales, a thin bar and rectangle.
-        for (w,h,dpi) in [(320,104,1.),(640,208,2.),(320,320,1.),(640,640,2.),(472,148,1.),(944,296,2.)] {
+        for (w,h,dpi) in [(320,104,1.),(640,208,2.),(320,320,1.),(400,400,1.25),(640,640,2.),(472,148,1.),(944,296,2.)] {
             let mut host=Headless::new(w,h,dpi).unwrap();
             host.ctx.theme.dark=true;
             host.ctx.theme.glass_tint=0.22;
@@ -1147,6 +1149,19 @@ mod tests {
             if let Some(dir)=std::env::var_os("RUSTIFY_MINI_SHOTS") {
                 image::RgbaImage::from_raw(w,h,host.pixels()).unwrap()
                     .save(PathBuf::from(dir).join(format!("mini-cover-clean-{w}x{h}@{dpi}.png"))).unwrap();
+            }
+            if w==320 && h==320 {
+                let restore=host.ctx.access_nodes().iter().find(|n|n.label=="Restore window").unwrap().id;
+                let before=host.pixels();
+                host.step(&mut app,0.05,&[E::Key(Key::Tab)]);
+                assert!(host.ctx.shows_focus(restore));
+                let after=host.pixels();
+                for y in 10..50 {
+                    let start=(y*320+270)*4;
+                    assert!(before[start..start+180]==after[start..start+180],"Tab changed the restore button");
+                }
+                host.step(&mut app,0.05,&[E::Key(Key::Enter)]);
+                assert_eq!(app.actions.last(),Some(&MiniAction::Restore));
             }
             click(&mut host,&mut app,"Pause"); assert!(!app.snapshot.playing);
             click(&mut host,&mut app,"Play"); assert!(app.snapshot.playing);
@@ -1251,7 +1266,7 @@ mod tests {
             }
         }}
         i18n::set(i18n::Language::English);
-        for (w,h,dpi) in [(320,388,1.),(640,776,2.),(472,388,1.),(944,776,2.)]{
+        for (w,h,dpi) in [(320,388,1.),(400,485,1.25),(640,776,2.),(472,388,1.),(944,776,2.)]{
             let mut host=Headless::new(w,h,dpi).unwrap();
             host.ctx.theme.dark=true;host.ctx.set_accessibility(true);
             let glow=super::glow(&mut host.ctx);

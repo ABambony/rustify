@@ -774,7 +774,7 @@ impl Desk {
                         let b = row(ui, LINE);
                         let title = item_title(&item.uri, &item.title);
                         let (r, _) = hit(ui, ("recent", &item.uri), b, title);
-                        let inside = ui.ctx.input.pointer.is_some_and(|p| b.contains(p) && ui.clip.contains(p)) || ui.ctx.shows_focus(r.id);
+                        let inside = ui.ctx.input.pointer.is_some_and(|p| b.contains(p) && ui.clip.contains(p));
                         let h = ui.ctx.animate_bool(r.id.with("inside"), inside, Tuning::SNAP);
                         ui.painter().fill(b, 12., Color::white(0.08 * h));
                         let person = item.uri.starts_with("spotify:user:");

@@ -68,6 +68,9 @@ pub fn glow(ctx: &mut Context) -> ImageId {
     ctx.add_image(256, 256, pixels)
 }
 pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
+    background_bleed(ctx, g, color, 0.);
+}
+pub fn background_bleed(ctx: &mut Context, g: ImageId, color: u32, bleed: f32) {
     let s = ctx.screen;
     let (w, h) = (s.width(), s.height());
     let (hue, sat, _) = Color::hex(color).to_hsv();
@@ -77,7 +80,7 @@ pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
     let bottom = theme.bg_bottom.unwrap_or(Color::hex(0x090911));
     let glow_col = theme.bg_glow.unwrap_or_else(|| c.fade(0.46));
     let mut p = ctx.background();
-    p.gradient(s, 0., top, bottom, vec2(0.25, 1.));
+    p.gradient(s.expand(bleed), 0., top, bottom, vec2(0.25, 1.));
     if glow_col.a > 0.001 {
         p.image(
             Rect::from_center_size(vec2(w * 0.68, h * 0.04), vec2(w * 1.7, h * 1.6)),

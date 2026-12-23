@@ -902,10 +902,9 @@ impl Context {
         self.focus = id;
         self.focus_seen = true;
     }
-    /// Returns `true` if `id` has focus from the keyboard, which is when the focus
-    /// ring shows.
+    /// Keyboard focus is independent of the theme's ring visibility.
     pub fn shows_focus(&self, id: Id) -> bool {
-        self.theme.focus_ring && self.focus == Some(id) && self.focus_by_key
+        self.focus == Some(id) && self.focus_by_key
     }
     fn move_focus(&mut self, dir: i32) {
         if self.focus_list.is_empty() {
@@ -1437,6 +1436,7 @@ mod tests {
         run(&mut c, &[]);
         run(&mut c, &[Event::Key(Key::Tab)]);
         run(&mut c, &[Event::Key(Key::Tab)]);
+        assert!(!c.theme.focus_ring && c.shows_focus(b));
         run(&mut c, &[Event::Key(Key::Space)]);
         assert_eq!(clicked, Some(b));
     }

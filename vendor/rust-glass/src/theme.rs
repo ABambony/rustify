@@ -63,7 +63,7 @@ impl Default for Theme {
             dark: false,
             transition_darkness: None,
             accent: Color::BLUE,
-            focus_ring: true,
+            focus_ring: false,
             scroll_bars: true,
             glass_tint: Theme::DEFAULT_GLASS_TINT,
             adaptive: true,

@@ -649,7 +649,7 @@ impl Desk {
             self.v.right_targets.push((b, Menu::track(t.clone(), None)));
             let (r, _) = hit(ui, ("episode", &e.uri), b, &e.name);
             let on = self.current(&e.uri);
-            let h = ui.ctx.animate_bool(r.id.with("inside"), r.hovered || self.over(ui, b) || ui.ctx.shows_focus(r.id), Tuning::SNAP);
+            let h = ui.ctx.animate_bool(r.id.with("inside"), r.hovered || self.over(ui, b), Tuning::SNAP);
             ui.painter().fill(b, 14., Color::white(0.075 * h).lerp(ACCENT.fade(0.13), on as u8 as f32));
             self.cover(ui, sub(b, 8., 7., 52., 52.), &e.art, false, Icon::Mic);
             let w = b.width() - 76. - 64.;
@@ -1251,7 +1251,7 @@ impl Desk {
     fn card(&mut self, ui: &mut Ui, key: impl Hash, b: Rect, c: &Card, menu: Menu, art: (Rect, bool), draw: impl FnOnce(&mut Self, &mut Ui, &Response, f32) -> bool) {
         self.v.right_targets.push((b, menu.clone()));
         let (r, _) = hit(ui, key, b, item_title(&c.uri, &c.title));
-        let inside = r.held || r.hovered || self.over(ui, b) || ui.ctx.shows_focus(r.id);
+        let inside = r.held || r.hovered || self.over(ui, b);
         let h = ui.ctx.animate_bool(r.id.with("inside"), inside, Tuning::SNAP).clamp(0., 1.);
         if draw(self, ui, &r, h) {
             self.choose(ui.ctx, c, true)
@@ -1633,7 +1633,7 @@ impl Desk {
         let busy = self.v.pending_play.as_ref().is_some_and(|r| r.uri() == u);
         let old = ui.opacity;
         let key = id.with("play-overlay");
-        if !busy && !ui.ctx.shows_focus(ui.make_id(key)) {
+        if !busy {
             ui.opacity *= shown
         }
         let clicked = play(ui, key, b, self.plays(c) > 0., busy);

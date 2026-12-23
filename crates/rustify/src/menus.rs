@@ -1698,8 +1698,6 @@ fn sign_out_dialog(
             let w = (a.width() - 12.) * 0.5;
             let cancel = rect(a.left(), a.bottom() - 54., w, 54.);
             let confirm = cancel.translate(vec2(w + 12., 0.));
-            let rings = ui.ctx.theme.focus_ring;
-            ui.ctx.theme.focus_ring = true;
             if ui.enabled && ui.ctx.time > opened && !ui.ctx.shows_focus(ui.make_id("sign-out")) {
                 ui.ctx.set_focus(Some(ui.make_id("update-secondary")));
             }
@@ -1720,7 +1718,6 @@ fn sign_out_dialog(
                 p.stroke(body, Corner::Capsule, 1., Color::white(0.22));
             }
             center(ui, body, tr("Sign out"), 17., Weight::Bold, Color::WHITE);
-            ui.ctx.theme.focus_ring = rings;
             if dismiss || cancelled {
                 Some(false)
             } else if r.clicked() {
