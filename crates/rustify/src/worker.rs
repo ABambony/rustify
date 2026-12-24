@@ -38,6 +38,8 @@ pub enum Event {
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
     Scanned(bool),
+    /// The songs of these folders and files are off the list.
+    Forgotten(Vec<String>),
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
     DjAccess(Option<bool>),

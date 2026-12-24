@@ -530,7 +530,7 @@ impl Desk {
                 a.position_ms
             };
         }
-        user_data::save_preferences(p);
+        self.v.unsaved = user_data::save_preferences(p).is_err();
         if let Ok(bytes) = serde_json::to_vec(&self.extra) {
             let _ = user_data::write_settings(&extras_path(), &bytes);
         }
@@ -1902,6 +1902,13 @@ impl Desk {
                 Event::Changed(result) => self.finish_change(ctx, result),
                 Event::Picked(Some(path)) => self.add_folder(path),
                 Event::Picked(None) => (),
+                Event::Forgotten(gone) => {
+                    for list in [&mut self.prefs.local_folders, &mut self.prefs.local_files] {
+                        list.retain(|p| !gone.contains(p))
+                    }
+                    self.save();
+                    self.jobs.send(Event::Scanned(!self.v.unsaved))
+                }
                 Event::Scanned(ok) => {
                     self.v.scanning = false;
                     if std::mem::take(&mut self.v.rescan) {

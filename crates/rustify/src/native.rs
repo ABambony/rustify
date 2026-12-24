@@ -37,6 +37,14 @@ pub fn can_pick() -> bool {
         })
 }
 
+/// The path a file dialog has printed. A name can end with a space, or even with an empty line.
+#[cfg(not(windows))]
+fn printed(out: &[u8]) -> Option<String> {
+    let out = String::from_utf8_lossy(out);
+    let path = out.strip_suffix('\n').unwrap_or(&out);
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
 #[cfg(all(not(windows), not(target_os = "macos")))]
 fn dialog(zenity: &[&str], kdialog: &[&str]) -> Option<String> {
     for (bin, args) in [("zenity", zenity), ("kdialog", kdialog)] {
@@ -44,10 +52,7 @@ fn dialog(zenity: &[&str], kdialog: &[&str]) -> Option<String> {
             continue;
         };
         match out.status.code() {
-            Some(0) => {
-                let path = String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string();
-                return (!path.is_empty()).then_some(path);
-            }
+            Some(0) => return printed(&out.stdout),
             // Closed without a choice, so the other one has nothing to ask.
             Some(1) => return None,
             _ => {}
@@ -72,11 +77,7 @@ pub fn pick_folder() -> Option<String> {
         .args(["-e", script.as_str()])
         .output()
         .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!path.is_empty()).then_some(path)
+    out.status.success().then(|| printed(&out.stdout))?
 }
 
 #[cfg(not(windows))]
@@ -190,11 +191,14 @@ pub fn pick_image() -> Option<String> {
         .args(["-e", script])
         .output()
         .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (!path.is_empty()).then_some(path)
+    out.status.success().then(|| printed(&out.stdout))?
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn a_picked_path_keeps_its_spaces() {
+    assert_eq!(printed(b"/music/Album \n").as_deref(), Some("/music/Album "));
+    assert_eq!(printed(b"\n"), None);
 }
 
 #[cfg(windows)]

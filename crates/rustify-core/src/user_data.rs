@@ -147,9 +147,25 @@ impl Default for Preferences {
     }
 }
 
+/// What tells one folder that exists from another, however they are written.
+#[cfg(windows)]
+fn place(path: &str) -> Option<PathBuf> {
+    fs::canonicalize(path).ok()
+}
+
+#[cfg(not(windows))]
+fn place(path: &str) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
 impl Preferences {
     fn same_folder(a: &str, b: &str) -> bool {
-        if cfg!(any(windows, target_os = "macos")) { a.eq_ignore_ascii_case(b) } else { a == b }
+        a == b
+            || cfg!(any(windows, target_os = "macos"))
+                && a.to_lowercase() == b.to_lowercase()
+                // Some disks and folders tell upper and lower case apart.
+                && !matches!((place(a), place(b)), (Some(a), Some(b)) if a != b)
     }
 
     /// Notes one audio file. `false` when it is known, or a folder has it anyway. The scan of a
@@ -238,8 +254,8 @@ pub fn save_preferences_to(path: &Path, prefs: &Preferences) -> Result<(), Spoti
     write_settings(path, &serde_json::to_vec_pretty(prefs)?)
 }
 
-pub fn save_preferences(prefs: &Preferences) {
-    let _ = save_preferences_to(&preferences_path(), prefs);
+pub fn save_preferences(prefs: &Preferences) -> Result<(), SpotifyError> {
+    save_preferences_to(&preferences_path(), prefs)
 }
 
 #[cfg(test)]
@@ -259,6 +275,20 @@ mod tests {
         assert_eq!(prefs.local_files, ["/others/c.mp3"]);
         assert!(!prefs.add_local_folder("/other".into()));
         assert_eq!(prefs.local_folders, ["/music", "/other"]);
+    }
+
+    #[test]
+    fn a_folder_in_other_letters_is_added_where_it_is_another() {
+        let dir = std::env::temp_dir().join(format!("rustify-case-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Rock")).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let mut prefs = Preferences::default();
+        assert!(prefs.add_local_folder(path("Rock")));
+        // Fails where the first one is found under this name too.
+        let another = fs::create_dir(dir.join("rock")).is_ok();
+        assert_eq!(prefs.add_local_folder(path("rock")), another);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

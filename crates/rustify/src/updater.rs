@@ -332,6 +332,22 @@ fn finalize_update(_r: &UpdateRelease, _part: &Path) -> Result<(PathBuf, PathBuf
     Err(tr("Automatic updates aren't supported on this platform").into())
 }
 
+/// Moves a finished download next to the program, also from another disk. Nothing is left there when
+/// that fails, as on a full one.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn stage_file(part: &Path, stage: &Path) -> Result<(), String> {
+    if fs::rename(part, stage).is_ok() {
+        return Ok(());
+    }
+    let copied = fs::copy(part, stage).and_then(|_| fs::OpenOptions::new().write(true).open(stage)?.sync_all());
+    if let Err(e) = copied {
+        let _ = fs::remove_file(stage);
+        return Err(format!("stage update: {e}"));
+    }
+    let _ = fs::remove_file(part);
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
     let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
@@ -342,10 +358,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
             .unwrap_or("Rustify.exe"),
         unique_suffix()
     ));
-    if fs::rename(part, &stage).is_err() {
-        fs::copy(part, &stage).map_err(|e| format!("stage update: {e}"))?;
-        let _ = fs::remove_file(part);
-    }
+    stage_file(part, &stage)?;
     Ok((stage, exe, false))
 }
 
@@ -376,10 +389,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
             .unwrap_or("Rustify"),
         unique_suffix()
     ));
-    if fs::rename(part, &stage).is_err() {
-        fs::copy(part, &stage).map_err(|e| format!("stage update: {e}"))?;
-        let _ = fs::remove_file(part);
-    }
+    stage_file(part, &stage)?;
     let _ = fs::set_permissions(&stage, fs::Permissions::from_mode(0o755));
     Ok((stage, target, user_desktop))
 }
@@ -579,6 +589,32 @@ fn exec_quoted(path: &str) -> String {
     out + "\""
 }
 
+/// The desktop entry of the packages, or the user's own copy of it, starting the program at `exec`.
+#[cfg(any(target_os = "linux", test))]
+fn user_desktop(own: Option<&str>, exec: &str) -> String {
+    const PACKAGED: &str = include_str!("../../../packaging/linux/io.github.davidonchik.Rustify.desktop");
+    let mut out = String::new();
+    let mut main = false;
+    for line in own.unwrap_or(PACKAGED).lines() {
+        if line.starts_with('[') {
+            main = line.trim_end() == "[Desktop Entry]"
+        }
+        if main && line.starts_with("Exec=") {
+            out += &format!("Exec={exec}\n")
+        } else if !(main && line.starts_with("TryExec=")) {
+            out += &format!("{line}\n")
+        }
+    }
+    out
+}
+
+/// What updates wrote to `rustify.desktop` when the packages already had another name for it.
+#[cfg(any(target_os = "linux", test))]
+fn is_old_user_desktop(text: &str) -> bool {
+    let lines: Vec<_> = text.lines().collect();
+    lines.len() == 8 && lines[3] == "Comment=Independent Spotify client" && lines[4].starts_with("Exec=") && lines[5] == "Icon=rustify"
+}
+
 #[cfg(target_os = "linux")]
 fn write_user_desktop(exe: &Path) {
     let base = std::env::var_os("XDG_DATA_HOME")
@@ -594,11 +630,17 @@ fn write_user_desktop(exe: &Path) {
     if fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let exec = exec_quoted(&exe.to_string_lossy());
-    let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Rustify\nComment=Independent Spotify client\nExec={exec}\nIcon=rustify\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n"
-    );
-    let _ = fs::write(dir.join("rustify.desktop"), text);
+    // The same name as in the packages: it stands in for that entry, also where it is pinned.
+    let path = dir.join(format!("{}.desktop", crate::APP_ID));
+    let own = fs::read_to_string(&path).ok();
+    if own.is_none() && path.exists() {
+        return;
+    }
+    let _ = fs::write(&path, user_desktop(own.as_deref(), &exec_quoted(&exe.to_string_lossy())));
+    let old = dir.join("rustify.desktop");
+    if fs::read_to_string(&old).is_ok_and(|text| is_old_user_desktop(&text)) {
+        let _ = fs::remove_file(old);
+    }
 }
 
 fn prune_previous() {
@@ -1636,6 +1678,32 @@ mod tests {
     fn special_characters_in_a_desktop_entry() {
         assert_eq!(exec_quoted("/home/me/100% new/Rustify"), r#""/home/me/100%% new/Rustify""#);
         assert_eq!(exec_quoted(r#"/a"b$c`d\e"#), r#""/a\\"b\\$c\\`d\\\\e""#);
+    }
+
+    #[test]
+    fn the_desktop_entry_of_an_update_replaces_the_packaged_one() {
+        let entry = user_desktop(None, "\"/home/me/Rustify\"");
+        assert!(entry.starts_with("[Desktop Entry]\n") && entry.contains("\nExec=\"/home/me/Rustify\"\n"), "{entry}");
+        assert!(entry.contains("\nIcon=io.github.davidonchik.Rustify\n") && !entry.contains("Exec=Rustify"));
+        let own = "[Desktop Entry]\nName=My music\nTryExec=Rustify\nExec=Rustify\nIcon=mine\n\n[Desktop Action Quit]\nExec=pkill Rustify\n";
+        assert_eq!(user_desktop(Some(own), "new"), "[Desktop Entry]\nName=My music\nExec=new\nIcon=mine\n\n[Desktop Action Quit]\nExec=pkill Rustify\n");
+
+        let old = "[Desktop Entry]\nType=Application\nName=Rustify\nComment=Independent Spotify client\nExec=\"/x\"\nIcon=rustify\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n";
+        assert!(is_old_user_desktop(old));
+        assert!(!is_old_user_desktop(own) && !is_old_user_desktop(&entry) && !is_old_user_desktop(&old.replace("Icon=rustify", "Icon=mine")));
+    }
+
+    #[test]
+    fn an_update_that_cannot_be_copied_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("rustify-stage-{}", unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let [part, stage] = ["new.part", "Rustify.update"].map(|name| dir.join(name));
+        assert!(stage_file(&part, &stage).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::write(&part, "new").unwrap();
+        stage_file(&part, &stage).unwrap();
+        assert!(!part.exists() && fs::read(&stage).unwrap() == b"new");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -418,7 +418,12 @@ pub struct AudioInfo {
     pub duration_ms: u64,
 }
 
-/// Cheaply probes a local audio file for its text tags and duration.
+/// Whether the player can open the file and decode its beginning.
+pub fn playable(path: &Path) -> bool {
+    StreamDecoder::file(path).is_ok()
+}
+
+/// Cheaply probes a local audio file for its text tags and duration, which is 0 when unknown.
 pub fn probe_info(path: &Path) -> Option<AudioInfo> {
     guarded(|| {
         let file = File::open(path).map_err(|e| e.to_string())?;
@@ -454,7 +459,7 @@ fn probe_source(source: Box<dyn MediaSource>, ext: &str) -> Option<AudioInfo> {
         let rate = cp.sample_rate.unwrap_or(0) as u64;
         info.duration_ms = cp.n_frames.unwrap_or(0).saturating_mul(1000).checked_div(rate).unwrap_or(0);
     }
-    (info.duration_ms > 0).then_some(info)
+    Some(info)
 }
 
 impl AudioInfo {
@@ -505,10 +510,9 @@ fn embedded_cover_path_allowed(path: &Path) -> bool {
             Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
             && !text.as_bytes().get(2..).is_some_and(|rest| rest.contains(&b':'))
     }
+    // Elsewhere a colon is part of a name like any other character.
     #[cfg(not(windows))]
-    {
-        !text.contains(':')
-    }
+    true
 }
 
 fn is_plain_cover_entry(metadata: &std::fs::Metadata, file: bool) -> bool {
@@ -555,7 +559,11 @@ fn open_embedded_cover_file(path: &Path) -> Option<File> {
 /// Read a user-provided lyrics sidecar immediately beside an existing local
 /// audio file. No scanning, URLs, UNC/device paths, symlinks or special files.
 /// Use the same guarded open as embedded artwork and a strict byte bound.
-pub fn read_lyric_sidecar(audio: &Path) -> Option<(bool, Vec<u8>)> {
+/// `read` gets one file after another, and whether it is timed, until it finds lyrics.
+pub fn read_lyric_sidecar<T>(
+    audio: &Path,
+    mut read: impl FnMut(bool, Vec<u8>) -> Option<T>,
+) -> Option<T> {
     const MAX: u64 = 128 * 1024;
     // Validate the original path without following a saved link or opening an
     // unsupported host/device path. Never inspect unrelated siblings.
@@ -572,10 +580,10 @@ pub fn read_lyric_sidecar(audio: &Path) -> Option<(bool, Vec<u8>)> {
         let path=audio.with_extension(ext);
         if path==audio { continue; }
         let Some(file)=open_embedded_cover_file(&path) else {continue;};
-        if file.metadata().ok()?.len()>MAX {continue;}
+        if !file.metadata().is_ok_and(|m|m.len()<=MAX) {continue;}
         let mut bytes=Vec::new();
         if file.take(MAX+1).read_to_end(&mut bytes).is_ok() && bytes.len() as u64<=MAX {
-            return Some((timed,bytes));
+            if let Some(found)=read(timed,bytes) {return Some(found);}
         }
     }
     None
@@ -690,7 +698,9 @@ mod tests {
             assert!(!embedded_cover_path_allowed(Path::new(r"C:\music\audio.wav:stream")));
         }
         #[cfg(unix)]
-        assert!(embedded_cover_path_allowed(Path::new("/tmp/music/audio.wav")));
+        for text in ["/tmp/music/audio.wav", "/tmp/Live: 2025/audio.wav"] {
+            assert!(embedded_cover_path_allowed(Path::new(text)));
+        }
     }
 
     #[cfg(unix)]
@@ -729,6 +739,7 @@ mod tests {
         let dir=std::env::temp_dir().canonicalize().unwrap().join(format!("rustify-sidecar-{}-{}",std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&dir).unwrap();
+        let read_lyric_sidecar=|audio:&Path|read_lyric_sidecar(audio,|timed,bytes|Some((timed,bytes)));
         let audio=dir.join("song.wav");
         std::fs::write(&audio,wav()).unwrap();
         let outside=dir.join("unrelated.txt");
@@ -913,6 +924,17 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(probe_info(&path), None);
         assert!(decode_file(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn only_a_file_that_can_be_decoded_is_playable() {
+        let path = std::env::temp_dir().join(format!("rustify-playable-{}.wav", std::process::id()));
+        let mut plays = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            playable(&path)
+        };
+        assert_eq!([plays(&wav()), plays(b""), plays(b"RIFF and nothing else")], [true, false, false]);
         std::fs::remove_file(&path).unwrap();
     }
 

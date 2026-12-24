@@ -1077,7 +1077,7 @@ impl Desk {
             return;
         }
         let folders = self.prefs.local_folders.clone();
-        if folders.is_empty() && ts.is_empty() {
+        if folders.is_empty() && self.prefs.local_files.is_empty() && ts.is_empty() {
             if state(ui, Icon::Folder, tr("No music folders yet"), tr("Add one or drop it here: MP3, M4A, AAC, FLAC, Ogg, WAV"), Some((tr("Add folder"), Icon::Plus))) && self.can_pick(ui.ctx) {
                 self.jobs.pick_folder()
             }
@@ -1091,7 +1091,7 @@ impl Desk {
             ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Folder, muted_color());
             text(ui, sub(a, 34., 0., a.width() - 76., 36.), path, 14., Weight::Regular, muted_color().lerp(WHITE, h));
             if !self.v.scanning && icon(ui, ("remove", i), sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, tr("Remove folder"), false) {
-                self.forget_folder(path)
+                self.forget(vec![path.clone()])
             }
         }
         let files = self.prefs.local_files.len();
@@ -1101,7 +1101,7 @@ impl Desk {
             ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Music, muted_color());
             text(ui, sub(a, 34., 0., a.width() - 76., 36.), &label, 14., Weight::Regular, muted_color());
             if !self.v.scanning && icon(ui, "remove-files", sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, tr("Remove these files from the list"), false) {
-                self.forget_files()
+                self.forget(self.prefs.local_files.clone())
             }
         }
         ui.space(8.);
@@ -1222,26 +1222,21 @@ impl Desk {
             self.rows(ui, Rows { name: tr("Downloads"), uri: "rustify:downloads", tracks: &tracks, order: None, own: None, limit: usize::MAX, art: ui.available_width() >= pages::TIGHT });
         }
     }
-    fn forget_folder(&mut self, path: &str) {
-        self.prefs.local_folders.retain(|p| p != path);
-        self.forget(vec![path.into()])
-    }
-    fn forget_files(&mut self) {
-        let files = std::mem::take(&mut self.prefs.local_files);
-        self.forget(files.into_iter().map(PathBuf::from).collect())
-    }
-    /// Takes what is in `gone` from the list, except for what another entry still covers.
-    fn forget(&mut self, gone: Vec<PathBuf>) {
-        self.save();
+    /// Takes the songs in `gone` from the list, except for what another entry still covers. The
+    /// entries themselves go once that is saved, so a failed attempt can be repeated.
+    fn forget(&mut self, gone: Vec<String>) {
         let jobs = self.jobs.clone();
         self.v.scanning = true;
-        let keep: Vec<_> = self.prefs.local_folders.iter().chain(&self.prefs.local_files).map(PathBuf::from).collect();
+        let keep: Vec<_> = self.prefs.local_folders.iter().chain(&self.prefs.local_files).filter(|p| !gone.contains(p)).cloned().collect();
         tokio::task::spawn_blocking(move || {
-            let done = local_files::registry_to_update().and_then(|mut files| {
+            let done = local_files::change_registry(|files| {
                 files.retain(|f| !gone.iter().any(|g| f.path.starts_with(g)) || keep.iter().any(|k| f.path.starts_with(k)));
-                local_files::save_registry(&files)
+                Ok(())
             });
-            jobs.send(Event::Scanned(done.is_ok()))
+            jobs.send(match done {
+                Ok(()) => Event::Forgotten(gone),
+                Err(_) => Event::Scanned(false),
+            })
         });
     }
     pub fn settings(&mut self, ui: &mut Ui) {

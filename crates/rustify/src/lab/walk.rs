@@ -181,6 +181,11 @@ impl Walk {
         self.at(Vec2::ZERO);
         self.wait().await;
     }
+    /// Name of what the keyboard is on.
+    fn on(&self) -> String {
+        let id = self.host.ctx.key_focus();
+        self.host.ctx.access_nodes().iter().rev().find(|n| Some(n.id) == id).map(|n| n.label.clone()).unwrap_or_default()
+    }
     fn text(&mut self, s: &str) {
         self.events(&[E::Text(s.into())]);
     }
@@ -881,7 +886,9 @@ fn the_first_start_asks_for_a_version() {
         let image = image::RgbaImage::from_raw(size.0, size.1, host.pixels()).expect("a full frame");
         let out = PathBuf::from(std::env::var("LAB_OUT").unwrap_or("target/ui-lab/shots".into()));
         image.save(out.join(format!("sp-00-{tag}-choice.png"))).expect("a writable folder");
-        let card = host.ctx.access_nodes().iter().find(|n| n.label == "Spotify").expect("a card").rect;
+        let named = |role, start: &str| host.ctx.access_nodes().iter().find(|n| n.role == role && n.label.starts_with(start)).map(|n| n.rect);
+        assert!(named(Role::Heading, "How should").is_some() && named(Role::Label, "You can switch").is_some());
+        let card = named(Role::Button, "Spotify. Looks").expect("a card");
         assert!(host.ctx.screen.contains(card.min) && host.ctx.screen.contains(card.max), "{tag}: {card:?}");
         for e in [E::PointerMoved(card.center()), E::PointerDown, E::PointerUp] {
             host.step(&mut app, 1. / 60., &[e]);
@@ -965,6 +972,101 @@ async fn search_answers_twice() {
     w.key(Key::Char('k'), true, false);
     w.wait().await;
     assert!(!w.desk().v.expanded && w.desk().v.searching);
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn the_keyboard_stays_in_an_open_menu() {
+    let mut w = Walk::playing(SMALL).await;
+    w.go(list("m_rain")).await;
+    let from = w.node("Next").expect("a player").id;
+    w.host.ctx.focus_with_keys(from);
+    w.frames(1);
+    // More artists than fit, all of one name.
+    let mut song = fixture::all_tracks()[0].clone();
+    let artist = |n: usize| ArtistRef { uri: format!("spotify:artist:{n}"), name: "Same Name".into(), ..Default::default() };
+    song.artists = (0..30).map(artist).collect();
+    song.artists.push(ArtistRef { uri: "spotify:artist:vera".into(), name: "Same Name".into(), ..Default::default() });
+    w.app.0.popup(&mut w.host.ctx, menus::Menu::track(song.clone(), None));
+    w.wait().await;
+    let mut seen = HashSet::new();
+    for _ in 0..40 {
+        w.tap(Key::Tab);
+        let name = w.on();
+        assert!(!["", "Next", "Previous", "Search"].contains(&name.as_str()), "Tab left the menu for {name:?}");
+        seen.insert(name);
+    }
+    assert!(seen.contains("Go to artist") && seen.contains("Sleep timer"), "{seen:?}");
+    w.tap(Key::Escape);
+    w.wait().await;
+    assert!(w.desk().v.menu.is_none() && w.host.ctx.key_focus() == Some(from), "back to {:?}", w.on());
+
+    w.app.0.popup(&mut w.host.ctx, menus::Menu::track(song, None));
+    w.wait().await;
+    // The pointer often lies on the menu. It has a say only when it moves.
+    let resting = w.find("Play next").expect("a menu");
+    w.at(resting);
+    for _ in 0..40 {
+        if w.on() != "Go to artist" {
+            w.tap(Key::Down);
+        }
+    }
+    w.tap(Key::Enter);
+    w.wait().await;
+    w.save("57-artists");
+    for n in 0..31 {
+        w.tap(Key::Down);
+        w.frames(20);
+        assert_eq!(w.on(), "Same Name", "line {n}");
+        let id = w.host.ctx.key_focus();
+        let line = w.host.ctx.access_nodes().iter().find(|n| Some(n.id) == id).unwrap().rect;
+        assert!(line.top() > 0. && line.bottom() < w.size.1 as f32, "line {n} is at {line:?}");
+    }
+    w.save("57-last-artist");
+    w.tap(Key::Enter);
+    w.wait().await;
+    assert_eq!(w.uri(), "spotify:artist:vera", "the line that was chosen, not the first of that name");
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn recent_searches_without_a_mouse() {
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(list("m_rain")).await;
+    let songs: Vec<_> = fixture::all_tracks()[..12].iter().map(recent_item_from_track).collect();
+    w.desk().extra.local_recent = songs;
+    w.key(Key::Char('k'), true, false);
+    w.wait().await;
+    assert!(w.desk().v.search_history_open);
+    let names: Vec<String> = w.desk().history_items().iter().map(|i| i.title.clone()).collect();
+    for name in &names {
+        w.tap(Key::Down);
+        w.frames(20);
+        assert_eq!(&w.on(), name);
+    }
+    w.save("44-recent-with-keys");
+    for _ in &names {
+        w.tap(Key::Up);
+        w.frames(20);
+    }
+    assert!(w.desk().v.search_history_open && w.desk().v.searching, "back in the field");
+    // Tab goes the same way, and past the button that removes one.
+    w.tap(Key::Tab);
+    assert_eq!(w.on(), names[0]);
+    w.tap(Key::Tab);
+    assert_eq!(w.on(), "Remove from recent searches");
+    w.tap(Key::Enter);
+    w.wait().await;
+    assert!(w.desk().v.search_history_open && w.desk().v.searching);
+    assert!(!w.desk().history_items().iter().any(|i| i.title == names[0]));
+    w.tap(Key::Down);
+    w.tap(Key::Escape);
+    w.wait().await;
+    assert!(!w.desk().v.search_history_open);
+    w.key(Key::Char('k'), true, false);
+    w.wait().await;
+    w.tap(Key::Down);
+    w.tap(Key::Enter);
+    w.wait().await;
+    assert!(!w.desk().v.search_history_open && w.uri() != "spotify:playlist:m_rain", "Enter opens it: {}", w.uri());
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -1529,7 +1631,7 @@ async fn play_sound(w: &mut Walk, album: &str) {
     let page = w.desk().pages[&r].clone();
     let mut track = page.playback().expect("a playable page").2[1].clone();
     (track.uri, track.duration_ms) = (uri.into(), len as u64 * 1000 / rate as u64);
-    let file = local_files::LocalFile { uri: uri.into(), path, title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms };
+    let file = local_files::LocalFile { uri: uri.into(), path, title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms, playable: true };
     local_files::save_registry(&[file]).expect("a profile to write to");
     w.desk().start("Sound", uri, &[track], 0);
     w.wait().await;
