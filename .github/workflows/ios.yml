@@ -1,0 +1,69 @@
+name: Rustify iOS
+"on":
+  workflow_dispatch:
+  push:
+    branches: [ios-port, 'ios-port/**', 'ios-port-*']
+    paths: ['ios/**', '.github/workflows/ios.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rustify-ios-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  iphone:
+    name: iPhone simulator tests and unsigned device build
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Xcode, SDK and checked-in project
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iPhone SDK $sdk"
+          test "${sdk%%.*}" -ge 26
+          python3 ios/scripts/generate-project.py --check
+          plutil -lint ios/RustifyIOS.xcodeproj/project.pbxproj ios/Config/Info.plist ios/Config/PrivacyInfo.xcprivacy
+      - name: Prepare iOS Rust targets
+        run: |
+          rustup show
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+      - name: Test Rust and C interface
+        run: bash ios/rust-core/test.sh
+      - name: Build static XCFramework
+        run: bash ios/rust-core/build-xcframework.sh
+      - name: Run native tests on iPhone Simulator
+        run: bash ios/scripts/test-simulator.sh
+      - name: Build and verify unsigned arm64 device app
+        run: bash ios/scripts/package-device.sh
+      - name: Upload unsigned iPhone IPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Rustify-iOS-unsigned-${{ github.run_number }}
+          path: |
+            ios/build/Rustify-iOS-unsigned.ipa
+            ios/build/Rustify-iOS-unsigned.ipa.sha256
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
+      - name: Keep test report and build diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Rustify-iOS-tests-${{ github.run_number }}
+          path: |
+            ios/build/test-*/Rustify.xcresult/
+            ios/build/test-*/*.txt
+            ios/build/test-*/*.log
+            ios/build/xcodebuild-device.log
+          if-no-files-found: ignore
+          retention-days: 7

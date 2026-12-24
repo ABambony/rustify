@@ -1,0 +1,22 @@
+[package]
+name = "rustify-ios-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+license = "MIT"
+description = "Offline Rustify playback rules for the native iOS client"
+
+[lib]
+name = "rustify_ios_core"
+crate-type = ["staticlib", "rlib"]
+
+# Explicitly separate this crate from the desktop workspace. Building the
+# mobile app neither resolves the desktop graph nor builds its providers.
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1

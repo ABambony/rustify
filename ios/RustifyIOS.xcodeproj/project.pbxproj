@@ -1,0 +1,897 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+		1BBD747593C9EBEC0EA2A390 = {
+			isa = PBXBuildFile;
+			fileRef = 7692744E871C43461941B8FC;
+		};
+		246D5576E9E2E43647E1BF18 = {
+			isa = PBXBuildFile;
+			fileRef = A7052E1AC2849D66CEC07D3A;
+		};
+		2CE139449CC706F21C617B79 = {
+			isa = PBXBuildFile;
+			fileRef = 4AA1FF1D08A712A2C11007DD;
+		};
+		43109A55CE004F5499127682 = {
+			isa = PBXBuildFile;
+			fileRef = 24AAA03E3370C04838DFA931;
+		};
+		43EF3CA149911E64B8E769E7 = {
+			isa = PBXBuildFile;
+			fileRef = 3FFD8BA6D52F27A55C82A6BC;
+		};
+		448A05A036C574952CD50FD8 = {
+			isa = PBXBuildFile;
+			fileRef = 7A41DC61E023870E1096410C;
+		};
+		44A6846822F945A4AEC321FB = {
+			isa = PBXBuildFile;
+			fileRef = E8C5BC05181706DD2706E1AC;
+		};
+		5A6708AE52DFCB12BC8042A1 = {
+			isa = PBXBuildFile;
+			fileRef = 12CC144321CD04F8A2091A39;
+		};
+		694E5C08A8E3FBF12144770A = {
+			isa = PBXBuildFile;
+			fileRef = 6BC87ED4DAD207251A03721A;
+		};
+		6AA5AC15BCAE83236E0B659A = {
+			isa = PBXBuildFile;
+			fileRef = AA964EC75E436580681F27E9;
+		};
+		6DFDC850128F99505E00B39D = {
+			isa = PBXBuildFile;
+			fileRef = 98FE54335FD168A7B08D648B;
+		};
+		7FCA7D5720E9DF9247F80CE1 = {
+			isa = PBXBuildFile;
+			fileRef = BA2FEF1B6E392709CFCC5E08;
+		};
+		83610FD6474287823A67170F = {
+			isa = PBXBuildFile;
+			fileRef = C0BC469E54AEFD01D9936697;
+		};
+		884E58EEDF55FDC98F374300 = {
+			isa = PBXBuildFile;
+			fileRef = 4D25FADD662A7B8366196D54;
+		};
+		969CCF02EBF2897A85713D38 = {
+			isa = PBXBuildFile;
+			fileRef = A143D70C3D94D7D675BA44B8;
+		};
+		AA544E3E8BDC2107D226109B = {
+			isa = PBXBuildFile;
+			fileRef = 7668D276AAD16C3911C60EAA;
+		};
+		AC4994BFB60CBCA0B4889EB5 = {
+			isa = PBXBuildFile;
+			fileRef = C75011BD64981A8C3FAD35CD;
+		};
+		AED28466A49770013384AB20 = {
+			isa = PBXBuildFile;
+			fileRef = 7B2834404D0A239021B22EF1;
+		};
+		B093B340E474EDAB619D7E3B = {
+			isa = PBXBuildFile;
+			fileRef = DF89994105BB3E3FEDEE81D4;
+		};
+		B2A0C7D6DE458AA6E4E16B13 = {
+			isa = PBXBuildFile;
+			fileRef = B85D31EF084BA302640A4B3F;
+		};
+		B973B090A33CDB36CC0BCC96 = {
+			isa = PBXBuildFile;
+			fileRef = 4424148F77010D5857AE13B6;
+		};
+		C6AFA99DC3A509E8FFDB7ADA = {
+			isa = PBXBuildFile;
+			fileRef = 3C718CC10318C2D1A1F47878;
+		};
+		D07439738A515FAD68C455BB = {
+			isa = PBXBuildFile;
+			fileRef = 3EE4995127241B0F71ADC269;
+		};
+		D7EF175401A7E1DEB1AD3AD8 = {
+			isa = PBXBuildFile;
+			fileRef = 5CE428D6AE68BA0E654CB508;
+		};
+		DB61B82F79D06D9F377F97A9 = {
+			isa = PBXBuildFile;
+			fileRef = D7A5C4A3B910A69A98A21CE2;
+		};
+		DE35165FC639926F631C6384 = {
+			isa = PBXBuildFile;
+			fileRef = D8EAA46BEFE6953D4A5B538F;
+		};
+		FD0DE4056844DE6F31884385 = {
+			isa = PBXBuildFile;
+			fileRef = ED026302068300A2063B0C9D;
+		};
+		FEB7E3C92A7AE296691B58C1 = {
+			isa = PBXBuildFile;
+			fileRef = 80E06641B1A963A98AFDE264;
+		};
+		0F5DD4B4F24B24D6D95D76D8 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 022F0F67EFF37F82E3EDF98E;
+			proxyType = 1;
+			remoteGlobalIDString = B6037AA9083ECC380B26B3F0;
+			remoteInfo = RustifyIOS;
+		};
+		71CF4DC983A3F875F3D038F9 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 022F0F67EFF37F82E3EDF98E;
+			proxyType = 1;
+			remoteGlobalIDString = B6037AA9083ECC380B26B3F0;
+			remoteInfo = RustifyIOS;
+		};
+		01A96E6F87FF4D87131D4864 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = RustifyUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		12CC144321CD04F8A2091A39 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = QueueScreen.swift;
+			path = "RustifyIOS/UI/QueueScreen.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		24AAA03E3370C04838DFA931 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalAudioEngineTests.swift;
+			path = "RustifyTests/LocalAudioEngineTests.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		3C718CC10318C2D1A1F47878 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalMediaImporter.swift;
+			path = "RustifyIOS/Library/LocalMediaImporter.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		3EE4995127241B0F71ADC269 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = PlaybackTimeline.swift;
+			path = "RustifyIOS/App/PlaybackTimeline.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		3FFD8BA6D52F27A55C82A6BC = {
+			isa = PBXFileReference;
+			lastKnownFileType = text;
+			name = LICENSE;
+			path = "rust-core/LICENSE";
+			sourceTree = SOURCE_ROOT;
+		};
+		4424148F77010D5857AE13B6 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = PlayerScreen.swift;
+			path = "RustifyIOS/UI/PlayerScreen.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		4AA1FF1D08A712A2C11007DD = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalLibraryStore.swift;
+			path = "RustifyIOS/Library/LocalLibraryStore.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		4D25FADD662A7B8366196D54 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalLyricsScreen.swift;
+			path = "RustifyIOS/UI/LocalLyricsScreen.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		5CE428D6AE68BA0E654CB508 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = AppModel.swift;
+			path = "RustifyIOS/App/AppModel.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		6BC87ED4DAD207251A03721A = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalLyricsTests.swift;
+			path = "RustifyTests/LocalLyricsTests.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		7668D276AAD16C3911C60EAA = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalTrack.swift;
+			path = "RustifyIOS/Library/LocalTrack.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		7692744E871C43461941B8FC = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = RustifyIOSApp.swift;
+			path = "RustifyIOS/App/RustifyIOSApp.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		7A41DC61E023870E1096410C = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalLyricsDocument.swift;
+			path = "RustifyIOS/UI/LocalLyricsDocument.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		7B2834404D0A239021B22EF1 = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			name = Assets.xcassets;
+			path = "RustifyIOS/Assets.xcassets";
+			sourceTree = SOURCE_ROOT;
+		};
+		80E06641B1A963A98AFDE264 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text;
+			name = "AppIcon-NOTICE.txt";
+			path = "Config/AppIcon-NOTICE.txt";
+			sourceTree = SOURCE_ROOT;
+		};
+		8569EA61DB3698B8902D5BB3 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = ru;
+			path = "RustifyIOS/UI/ru.lproj/RustifyUI.strings";
+			sourceTree = SOURCE_ROOT;
+		};
+		88EC4BD7BCB1D7610B03FE79 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = RustifyTests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		98FE54335FD168A7B08D648B = {
+			isa = PBXFileReference;
+			lastKnownFileType = wrapper.xcframework;
+			name = RustifyCore.xcframework;
+			path = "rust-core/build/RustifyCore.xcframework";
+			sourceTree = SOURCE_ROOT;
+		};
+		A143D70C3D94D7D675BA44B8 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = RustifyStyle.swift;
+			path = "RustifyIOS/UI/RustifyStyle.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		A7052E1AC2849D66CEC07D3A = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = BundleConfigurationTests.swift;
+			path = "RustifyTests/BundleConfigurationTests.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		A7A4BEBB1422CC60F28B6496 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.strings;
+			name = en;
+			path = "RustifyIOS/UI/en.lproj/RustifyUI.strings";
+			sourceTree = SOURCE_ROOT;
+		};
+		AA964EC75E436580681F27E9 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = AppModelTests.swift;
+			path = "RustifyTests/AppModelTests.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		B85D31EF084BA302640A4B3F = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LaunchUITests.swift;
+			path = "RustifyUITests/LaunchUITests.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		BA2FEF1B6E392709CFCC5E08 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LibraryTests.swift;
+			path = "RustifyTests/LibraryTests.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		C75011BD64981A8C3FAD35CD = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LibraryScreen.swift;
+			path = "RustifyIOS/UI/LibraryScreen.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		D7A5C4A3B910A69A98A21CE2 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = RootView.swift;
+			path = "RustifyIOS/UI/RootView.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		D8EAA46BEFE6953D4A5B538F = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xml;
+			name = PrivacyInfo.xcprivacy;
+			path = "Config/PrivacyInfo.xcprivacy";
+			sourceTree = SOURCE_ROOT;
+		};
+		DA15A359065FB938AA9FF600 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = RustifyIOS.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		DF89994105BB3E3FEDEE81D4 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = SpotifyLinkSheet.swift;
+			path = "RustifyIOS/App/SpotifyLinkSheet.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		E514C5783046F5C094C77EB7 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			name = Info.plist;
+			path = "Config/Info.plist";
+			sourceTree = SOURCE_ROOT;
+		};
+		E8C5BC05181706DD2706E1AC = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalAudioEngine.swift;
+			path = "RustifyIOS/Audio/LocalAudioEngine.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		ED026302068300A2063B0C9D = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			name = LocalAudioSystem.swift;
+			path = "RustifyIOS/Audio/LocalAudioSystem.swift";
+			sourceTree = SOURCE_ROOT;
+		};
+		3260EC38D1AFECE714870ED5 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6DFDC850128F99505E00B39D,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DA90EC4FBA35F85541A2BE07 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FCD34D40AFC806A9DCE21D98 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2A783A169306B65E79959134 = {
+			isa = PBXGroup;
+			children = (
+				DA15A359065FB938AA9FF600,
+				88EC4BD7BCB1D7610B03FE79,
+				01A96E6F87FF4D87131D4864,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		40DFE2C232533B5E1FECAF21 = {
+			isa = PBXGroup;
+			children = (
+				E514C5783046F5C094C77EB7,
+			);
+			name = Configuration;
+			sourceTree = "<group>";
+		};
+		5B17CE8397CCEAD2E88F13D5 = {
+			isa = PBXGroup;
+			children = (
+				98FE54335FD168A7B08D648B,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		8F3D9030FB616C9B16DA879C = {
+			isa = PBXGroup;
+			children = (
+				7B2834404D0A239021B22EF1,
+				D8EAA46BEFE6953D4A5B538F,
+				3FFD8BA6D52F27A55C82A6BC,
+				80E06641B1A963A98AFDE264,
+				C0BC469E54AEFD01D9936697,
+			);
+			name = Resources;
+			sourceTree = "<group>";
+		};
+		9FDBEF0F161840BA98297E6E = {
+			isa = PBXGroup;
+			children = (
+				B85D31EF084BA302640A4B3F,
+			);
+			name = RustifyUITests;
+			sourceTree = "<group>";
+		};
+		C4FE615AA0E6ABC4E869B683 = {
+			isa = PBXGroup;
+			children = (
+				5CE428D6AE68BA0E654CB508,
+				3EE4995127241B0F71ADC269,
+				7692744E871C43461941B8FC,
+				DF89994105BB3E3FEDEE81D4,
+				E8C5BC05181706DD2706E1AC,
+				ED026302068300A2063B0C9D,
+				4AA1FF1D08A712A2C11007DD,
+				3C718CC10318C2D1A1F47878,
+				7668D276AAD16C3911C60EAA,
+				C75011BD64981A8C3FAD35CD,
+				7A41DC61E023870E1096410C,
+				4D25FADD662A7B8366196D54,
+				4424148F77010D5857AE13B6,
+				12CC144321CD04F8A2091A39,
+				D7A5C4A3B910A69A98A21CE2,
+				A143D70C3D94D7D675BA44B8,
+			);
+			name = RustifyIOS;
+			sourceTree = "<group>";
+		};
+		E4EC213E56CEACE90837706F = {
+			isa = PBXGroup;
+			children = (
+				AA964EC75E436580681F27E9,
+				A7052E1AC2849D66CEC07D3A,
+				BA2FEF1B6E392709CFCC5E08,
+				24AAA03E3370C04838DFA931,
+				6BC87ED4DAD207251A03721A,
+			);
+			name = RustifyTests;
+			sourceTree = "<group>";
+		};
+		ECDB4A6B89910992D627952E = {
+			isa = PBXGroup;
+			children = (
+				C4FE615AA0E6ABC4E869B683,
+				E4EC213E56CEACE90837706F,
+				9FDBEF0F161840BA98297E6E,
+				8F3D9030FB616C9B16DA879C,
+				5B17CE8397CCEAD2E88F13D5,
+				40DFE2C232533B5E1FECAF21,
+				2A783A169306B65E79959134,
+			);
+			name = Root;
+			sourceTree = "<group>";
+		};
+		348408B23BC205C40161C549 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4C7DFA5F0BBB1EF32D187799;
+			buildPhases = (
+				86A24A286490BFD29C67FC5E,
+				DA90EC4FBA35F85541A2BE07,
+				6946C1C5B772678FB9A6E730,
+			);
+			buildRules = ();
+			dependencies = (
+				BF170C2B6849A9E4FAE5DCBC,
+			);
+			name = RustifyTests;
+			productName = RustifyTests;
+			productReference = 88EC4BD7BCB1D7610B03FE79;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		B6037AA9083ECC380B26B3F0 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0654A7458B261443D1A54688;
+			buildPhases = (
+				DF1E5CEFCACFA118E68C6E44,
+				3260EC38D1AFECE714870ED5,
+				9856747219133582031CD7F0,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = RustifyIOS;
+			productName = RustifyIOS;
+			productReference = DA15A359065FB938AA9FF600;
+			productType = "com.apple.product-type.application";
+		};
+		FEF43733505950BE1CD051D8 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3FB71781B79DEE72227079EB;
+			buildPhases = (
+				E910288CCEC6F88EBC2A8875,
+				FCD34D40AFC806A9DCE21D98,
+				C2425EF538197824B94DD333,
+			);
+			buildRules = ();
+			dependencies = (
+				D421D9F3B1519FF9EC57AEB2,
+			);
+			name = RustifyUITests;
+			productName = RustifyUITests;
+			productReference = 01A96E6F87FF4D87131D4864;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		022F0F67EFF37F82E3EDF98E = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastSwiftUpdateCheck = 1640;
+				LastUpgradeCheck = 1640;
+				TargetAttributes = {
+					B6037AA9083ECC380B26B3F0 = {
+						CreatedOnToolsVersion = 16.4;
+					};
+					348408B23BC205C40161C549 = {
+						CreatedOnToolsVersion = 16.4;
+						TestTargetID = B6037AA9083ECC380B26B3F0;
+					};
+					FEF43733505950BE1CD051D8 = {
+						CreatedOnToolsVersion = 16.4;
+						TestTargetID = B6037AA9083ECC380B26B3F0;
+					};
+				};
+			};
+			buildConfigurationList = 02B8C541245624C444FDACD6;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				ru,
+			);
+			mainGroup = ECDB4A6B89910992D627952E;
+			productRefGroup = 2A783A169306B65E79959134;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B6037AA9083ECC380B26B3F0,
+				348408B23BC205C40161C549,
+				FEF43733505950BE1CD051D8,
+			);
+		};
+		6946C1C5B772678FB9A6E730 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9856747219133582031CD7F0 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AED28466A49770013384AB20,
+				DE35165FC639926F631C6384,
+				43EF3CA149911E64B8E769E7,
+				FEB7E3C92A7AE296691B58C1,
+				83610FD6474287823A67170F,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C2425EF538197824B94DD333 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		86A24A286490BFD29C67FC5E = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6AA5AC15BCAE83236E0B659A,
+				246D5576E9E2E43647E1BF18,
+				7FCA7D5720E9DF9247F80CE1,
+				43109A55CE004F5499127682,
+				694E5C08A8E3FBF12144770A,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DF1E5CEFCACFA118E68C6E44 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D7EF175401A7E1DEB1AD3AD8,
+				D07439738A515FAD68C455BB,
+				1BBD747593C9EBEC0EA2A390,
+				B093B340E474EDAB619D7E3B,
+				44A6846822F945A4AEC321FB,
+				FD0DE4056844DE6F31884385,
+				2CE139449CC706F21C617B79,
+				C6AFA99DC3A509E8FFDB7ADA,
+				AA544E3E8BDC2107D226109B,
+				AC4994BFB60CBCA0B4889EB5,
+				448A05A036C574952CD50FD8,
+				884E58EEDF55FDC98F374300,
+				B973B090A33CDB36CC0BCC96,
+				5A6708AE52DFCB12BC8042A1,
+				DB61B82F79D06D9F377F97A9,
+				969CCF02EBF2897A85713D38,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E910288CCEC6F88EBC2A8875 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B2A0C7D6DE458AA6E4E16B13,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BF170C2B6849A9E4FAE5DCBC = {
+			isa = PBXTargetDependency;
+			target = B6037AA9083ECC380B26B3F0;
+			targetProxy = 71CF4DC983A3F875F3D038F9;
+		};
+		D421D9F3B1519FF9EC57AEB2 = {
+			isa = PBXTargetDependency;
+			target = B6037AA9083ECC380B26B3F0;
+			targetProxy = 0F5DD4B4F24B24D6D95D76D8;
+		};
+		C0BC469E54AEFD01D9936697 = {
+			isa = PBXVariantGroup;
+			children = (
+				A7A4BEBB1422CC60F28B6496,
+				8569EA61DB3698B8902D5BB3,
+			);
+			name = RustifyUI.strings;
+			sourceTree = "<group>";
+		};
+		24BFECCA426DAAA7478BB14C = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abambony.RustifyIOS;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/rust-core/include",
+				);
+				MARKETING_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = "Config/Info.plist";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-liconv",
+				);
+			};
+			name = Debug;
+		};
+		2FEF6D125A401D835F6FE117 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abambony.RustifyIOS;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/rust-core/include",
+				);
+				MARKETING_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				INFOPLIST_FILE = "Config/Info.plist";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-liconv",
+				);
+			};
+			name = Release;
+		};
+		36989061645C9898D202A427 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		3F76689F4449D9AD93C24E53 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.abambony.RustifyIOS.ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/rust-core/include",
+				);
+				MARKETING_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				SKIP_INSTALL = YES;
+				TEST_TARGET_NAME = RustifyIOS;
+			};
+			name = Release;
+		};
+		6396CB9BA918D82B5493B42E = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abambony.RustifyIOS.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/rust-core/include",
+				);
+				MARKETING_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				SKIP_INSTALL = YES;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RustifyIOS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RustifyIOS";
+			};
+			name = Release;
+		};
+		8E765E89C6F3103D224A6294 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEAD_CODE_STRIPPING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		9C6975A7E0D95B8CD089E3AE = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.abambony.RustifyIOS.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/rust-core/include",
+				);
+				MARKETING_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				SKIP_INSTALL = YES;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/RustifyIOS.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/RustifyIOS";
+			};
+			name = Debug;
+		};
+		F0ED442D43DBD41C5D7322C5 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.abambony.RustifyIOS.ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/rust-core/include",
+				);
+				MARKETING_VERSION = 0.1.0;
+				CURRENT_PROJECT_VERSION = 1;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				SKIP_INSTALL = YES;
+				TEST_TARGET_NAME = RustifyIOS;
+			};
+			name = Debug;
+		};
+		02B8C541245624C444FDACD6 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8E765E89C6F3103D224A6294,
+				36989061645C9898D202A427,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0654A7458B261443D1A54688 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				24BFECCA426DAAA7478BB14C,
+				2FEF6D125A401D835F6FE117,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3FB71781B79DEE72227079EB = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F0ED442D43DBD41C5D7322C5,
+				3F76689F4449D9AD93C24E53,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4C7DFA5F0BBB1EF32D187799 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9C6975A7E0D95B8CD089E3AE,
+				6396CB9BA918D82B5493B42E,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = 022F0F67EFF37F82E3EDF98E;
+}

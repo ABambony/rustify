@@ -1,0 +1,1 @@
+The Rustify icon is an unmodified copy of assets/rustify_logo.png from Davidonchik/rustify, commit 6f923f51baf2b7663baabc5fff155f26cfd1cf6e, Git blob a440814e8c6407f74a1a37aec94a5e479017ad03. The upstream MIT license is included with this source distribution. Branding does not imply an official Spotify app or an App Store release.

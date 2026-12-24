@@ -1,0 +1,4 @@
+module RustifyCore {
+    header "RustifyCore.h"
+    export *
+}
