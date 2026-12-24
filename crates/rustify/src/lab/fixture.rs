@@ -347,6 +347,7 @@ fn build(r: &Route) -> Option<Page> {
         Route::Library(f) if f.is_empty() => Some(Page::Library(library())),
         Route::Library(_) => Some(Page::Library(LibraryV3 { items: library().items.into_iter().filter(|i| i.kind == LibraryKind::Playlist).collect(), total_count: 4 })),
         Route::Item(u, _) => item(u),
+        Route::Cards(_) => None,
         Route::Recents(_) => Some(recents()),
         Route::Profile | Route::Settings => Some(Page::Profile(actions::UserProfile { uri: "spotify:user:mira".into(), username: "mira".into(), display_name: "Mira".into(), avatar: art("avatar"), ..Default::default() })),
         Route::Lyrics(u) => Some(words(u)),

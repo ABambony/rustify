@@ -269,6 +269,15 @@ impl Desk {
         let search = matches!(route, Route::Search(q) if !q.is_empty());
         let filter = if search { self.v.search_filter } else { 0 };
         let key = (route.clone(), filter);
+        let column = if css::spotify() && !search {
+            if *route == Route::Settings {
+                area.width()
+            } else {
+                (area.width() - 2. * (crate::spotify::SIDE + 24.)).max(120.)
+            }
+        } else {
+            0.
+        };
         let mut selected = filter;
         let mut position = 0.;
         ui.in_rect(&key, area, |ui| {
@@ -288,15 +297,18 @@ impl Desk {
                 }
                 self.v.search_list = None;
             }
-            ScrollArea::new()
+            let mut scroll = ScrollArea::new()
                 .id("page")
                 .height(ui.available_height())
                 .fade(fade.0, fade.1)
-                .insets(top_inset, insets.1)
-                .show(ui, |ui| {
-                    ui.spacing = 10.;
-                    self.page(ui, route, p)
-                });
+                .insets(top_inset, insets.1);
+            if column > 0. {
+                scroll = scroll.content_width(column);
+            }
+            scroll.show(ui, |ui| {
+                ui.spacing = 10.;
+                self.page(ui, route, p)
+            });
             position = scroll_position(ui, "page").y;
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
@@ -2186,7 +2198,7 @@ impl Desk {
         ui.opacity = old;
         clicked
     }
-    fn card_target(&self, c: &Card) -> Menu {
+    pub fn card_target(&self, c: &Card) -> Menu {
         if let Some(t) = &c.track {
             Menu::track(t.clone(), None)
         } else if c.kind == EntityKind::Artist || c.uri.starts_with("spotify:artist:") {

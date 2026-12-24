@@ -478,6 +478,8 @@ pub struct Extras {
     pub skin: Option<Skin>,
     pub last_volume: Option<f32>,
     pub history: Vec<String>,
+    /// Songs played here, the latest first.
+    pub played: Vec<RecentItem>,
     pub discord: bool,
     pub discord_migrated: bool,
     pub canvas: bool,
@@ -735,6 +737,17 @@ pub struct View {
     pub strip_inertia: Option<StripInertia>,
     /// The line of buttons in the head of a list, where the Spotify version puts its sort order.
     pub head_actions: Rect,
+    /// What the sidebar showed last, and what fades out of it since `pane_at`.
+    pub pane_seen: Option<Pane>,
+    pub pane_prev: Option<Pane>,
+    pub pane_at: f64,
+    /// 0 for the queue, 1 for what was played before.
+    pub queue_tab: u8,
+    pub queue_tab_at: f64,
+    /// Credits of the song in the sidebar, once they are there.
+    pub side_credits: (String, Option<TrackCredits>),
+    /// The song that went into the played ones last.
+    pub played_last: String,
     /// The button the player menu grows from, and whether volume is in reach without it.
     pub more: Rect,
     pub more_has_volume: bool,

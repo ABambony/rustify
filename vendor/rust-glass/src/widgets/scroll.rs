@@ -45,6 +45,7 @@ struct State {
     axes: [Axis; 2],
     bar: Spring,
     last_move: f64,
+    last_pointer: Option<Vec2>,
     view_height: f32,
     /// The offset was set for a layout that is yet to be measured.
     restored: bool,
@@ -68,7 +69,7 @@ impl ScrollArea {
             fade: Feather::default(),
             inset_top: 0.0,
             inset_bottom: 0.0,
-            bar_inset: 4.0,
+            bar_inset: 0.0,
             follow: None,
             id: "scroll",
         }
@@ -313,9 +314,13 @@ impl ScrollArea {
 
         // Scroll bars.
         let shown = ui.ctx.theme.scroll_bars && self.y;
-        let hovered_view = shown && ui.ctx.input.pointer.is_some_and(|p| view.intersect(ui.clip).contains(p));
-        if hovered_view {
-            s.last_move = ui.ctx.time;
+        let pointer = ui.ctx.input.pointer;
+        if pointer != s.last_pointer {
+            s.last_pointer = pointer;
+            if shown && pointer.is_some_and(|p| view.intersect(ui.clip).contains(p)) {
+                s.last_move = ui.ctx.time;
+                ui.ctx.request_repaint();
+            }
         }
         let recent = shown && ui.ctx.time - s.last_move < 0.9;
         let mut engaged = false;
@@ -367,18 +372,20 @@ impl ScrollArea {
             let left = 0.9 - (ui.ctx.time - s.last_move);
             ui.ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.001)));
         }
-        let c = Color::black(0.38).lerp(Color::white(0.45), ui.surface.darkness());
+        let dark = ui.surface.darkness();
+        let base = Color::black(0.38).lerp(Color::white(0.30), dark);
+        let lit = Color::black(0.55).lerp(Color::white(0.52), dark);
         let alpha = s.bar.value;
         for (a, bar_id, hot, start, len) in bars {
-            let wide = ui.ctx.animate_bool(bar_id.with("wide"), hot, Tuning::SNAP);
-            let bw = 5.0 + 3.0 * wide;
+            let glow = ui.ctx.animate_bool(bar_id.with("glow"), hot, Tuning::SNAP);
+            let bw = 7.2;
             let i = self.bar_inset;
             let r = if a == 1 {
                 Rect { min: vec2(view.max.x - i - bw, start), max: vec2(view.max.x - i, start + len) }
             } else {
                 Rect { min: vec2(start, view.max.y - i - bw), max: vec2(start + len, view.max.y - i) }
             };
-            ui.painter().fill(r, Corner::Capsule, c.fade(alpha));
+            ui.painter().fill(r, Corner::Capsule, base.lerp(lit, glow).fade(alpha));
         }
         ui.ctx.set(id, s);
         out
