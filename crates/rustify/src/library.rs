@@ -839,8 +839,8 @@ impl Desk {
         // Spotify leaves the popular songs of an artist without one.
         let names = if flat { !list.uri.starts_with("spotify:artist:") } else { album || plays || added || mix };
         if names {
-            let a = row(ui, if flat { 36. } else { 26. });
-            let size = if flat { 14. } else { 12. };
+            let a = row(ui, if flat { 34. } else { 26. });
+            let size = if flat { 12.5 } else { 12. };
             let a = sub(a, 0., 0., w, if flat { 32. } else { 26. });
             if flat {
                 center(ui, sub(a, 0., 0., 42., 26.), "#", size, Weight::Regular, MUTED);
@@ -911,7 +911,7 @@ impl Desk {
                 }
             } else if hover > 0.01 {
                 let glyph = if self.audio.is_playing() && self.is_here(list.uri, t, i) { Icon::Pause } else { Icon::Play };
-                ui.painter().icon(index.center(), 17., glyph, WHITE.fade(hover));
+                ui.painter().icon(index.center(), 15., glyph, WHITE.fade(hover));
             }
             if on && hover < 0.99 && !(choosing && pickable) {
                 let old = ui.opacity;
@@ -919,7 +919,7 @@ impl Desk {
                 bars(ui, index.center(), 15., self.audio.is_playing());
                 ui.opacity = old;
             } else if hover < 0.99 && !(choosing && pickable) {
-                center(ui, index, &(i + 1).to_string(), if flat { 16. } else { 13. }, Weight::Regular, muted_color().fade(1. - hover));
+                center(ui, index, &(i + 1).to_string(), if flat { 14.5 } else { 13. }, Weight::Regular, muted_color().fade(1. - hover));
             }
             if list.art {
                 let z = if flat { 40. } else { h - 10. };
@@ -928,7 +928,7 @@ impl Desk {
             let artists = !t.artist_names.is_empty();
             let y = b.height() * 0.5;
             let title = sub(b, text_x, if artists { y - 20. } else { y - 11. }, title_w, 22.);
-            let (size, weight) = if flat { (16., Weight::Regular) } else { (14.5, Weight::Semibold) };
+            let (size, weight) = if flat { (14.5, Weight::Regular) } else { (14.5, Weight::Semibold) };
             text(ui, title, name, size, weight, if on { accent_color() } else { WHITE });
             let mut on_artist = false;
             if artists {
@@ -938,10 +938,10 @@ impl Desk {
                     text_x
                 };
                 let artists_w = (title_w - (artists_x - text_x)).max(10.);
-                on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, artists_w, 18.), t, 13.5);
+                on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, artists_w, 18.), t, 12.2);
             }
             if let Some(tempo) = self.tempo(&t.uri).filter(|_| tempo_w > 0.).cloned() {
-                text(ui, mid(tempo_x, 60.), &format!("{:.0}", tempo.bpm), 14., Weight::Regular, MUTED);
+                text(ui, mid(tempo_x, 60.), &format!("{:.0}", tempo.bpm), 12.5, Weight::Regular, MUTED);
                 mixer::key_chip(ui, mid(tempo_x + 76., 60.), &tempo)
             }
             // The player passes over what it cannot play.
@@ -951,18 +951,18 @@ impl Desk {
             }
             if let Some(al) = t.album.as_ref().filter(|_| album) {
                 let a = mid(album_x, date_x - album_x - 14.);
-                if link_text_ex(ui, id.with("album"), a, &al.name, 13.5, Weight::Regular, MUTED).0 && !al.uri.is_empty() {
+                if link_text_ex(ui, id.with("album"), a, &al.name, 12.2, Weight::Regular, MUTED).0 && !al.uri.is_empty() {
                     self.open(ui.ctx, &al.uri)
                 }
             }
             if added {
                 let when = format_added_at(&t.added_at);
                 if !when.is_empty() {
-                    text(ui, mid(date_x, DATE_W), &when, 13.5, Weight::Regular, MUTED);
+                    text(ui, mid(date_x, DATE_W), &when, 12.2, Weight::Regular, MUTED);
                 }
             }
             if let Some(n) = t.playcount.filter(|_| plays) {
-                right(ui, mid(plays_x, 92.), &format_count(n), 13.5, Weight::Regular, MUTED);
+                right(ui, mid(plays_x, 92.), &format_count(n), 12.2, Weight::Regular, MUTED);
             }
             self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, hover);
             let time = if t.duration_ms == 0 {
@@ -972,7 +972,7 @@ impl Desk {
             } else {
                 format_ms(t.duration_ms)
             };
-            right(ui, mid(time_x, 50.), &time, 13.5, Weight::Regular, MUTED);
+            right(ui, mid(time_x, 50.), &time, 12.2, Weight::Regular, MUTED);
             let old = ui.opacity;
             ui.opacity *= hover;
             let dots = icon(ui, id.with("dots"), sub(b, w - 38., y - 17., 34., 34.), Icon::Ellipsis, tr("Song options"), false);
@@ -1186,13 +1186,13 @@ impl Desk {
             self.v.pane = Pane::AudioOutput;
             self.jobs.outputs()
         }
+        let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| tr(q.label())).collect();
         let b = self.setting(ui, tr("Streaming quality"));
         let mut quality = self.extra.audio_quality.index();
-        let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| tr(q.label())).collect();
         let picked = ui.in_rect("streaming-quality", b, |ui| {
             ComboBox::new(&mut quality, &labels)
                 .width(b.width())
-                .max_height(220.)
+                .max_height(260.)
                 .show(ui)
         });
         if picked {
@@ -1200,9 +1200,10 @@ impl Desk {
             rustify_core::spclient::set_audio_quality(self.extra.audio_quality);
             self.save();
         }
+        para(ui, tr(self.extra.audio_quality.detail()));
         let format = &self.audio.format_label;
         let badge = playback::stream_badge(format).filter(|_| self.audio.now_playing.is_some());
-        let display_format = playback::localized_format(format);
+        let display_format = playback::quality_line(format).map(|(s, _)| s).unwrap_or_else(|| playback::localized_format(format));
         let a = row(ui, 28.);
         if let Some(badge) = badge {
             let line = tf("Currently playing: {format}", &[("format", &display_format)]);
@@ -1227,6 +1228,19 @@ impl Desk {
             );
         }
         group(ui, tr("Downloads"));
+        let b = self.setting(ui, tr("Download quality"));
+        let mut quality = self.extra.download_quality.index();
+        let picked = ui.in_rect("download-quality", b, |ui| {
+            ComboBox::new(&mut quality, &labels)
+                .width(b.width())
+                .max_height(260.)
+                .show(ui)
+        });
+        if picked {
+            self.extra.download_quality = AudioQuality::from_index(quality);
+            self.save();
+        }
+        para(ui, tr(self.extra.download_quality.detail()));
         let a = self.setting(ui, tr("Download folder"));
         if pill(ui, "download-folder", a, tr("Change…"), Some(Icon::Folder), false) {
             self.pick_download_folder(ui.ctx, None);

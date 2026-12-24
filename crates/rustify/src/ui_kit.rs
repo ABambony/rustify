@@ -58,7 +58,7 @@ impl Look {
     pub fn of(skin: Skin) -> Self {
         match skin {
             Skin::Glass => Self::default(),
-            Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 56., card: 172., space: 24., ..Self::default() },
+            Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
         }
     }
     pub fn apply(&self, ctx: &mut Context) {
@@ -766,6 +766,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
             }
         }
         Icon::Volume | Icon::VolumeLow | Icon::VolumeX => 22.,
+        Icon::Ellipsis => side * 0.72,
         _ if mode => side.min(40.) * 0.63,
         _ => side * 0.56,
     };
@@ -1013,12 +1014,13 @@ pub fn lower(ui: &mut Ui) {
 
 pub fn page_title(ui: &mut Ui, s: &str) {
     let a = row(ui, 40.);
-    text(ui, a, s, 30., Weight::Bold, WHITE)
+    let size = if css::spotify() { 27. } else { 30. };
+    text(ui, a, s, size, Weight::Bold, WHITE)
 }
 
 /// Text size of a section title.
 pub fn section_size() -> f32 {
-    if css::spotify() { 24. } else { 20. }
+    if css::spotify() { 21.5 } else { 20. }
 }
 pub fn section_title(ui: &mut Ui, s: &str) {
     let a = row(ui, 32.);

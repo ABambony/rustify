@@ -38,6 +38,19 @@ pub fn stream_badge(format_label: &str) -> Option<&'static str> {
         None
     }
 }
+/// Short quality line for the player bar. The boolean marks lossless playback,
+/// which Spotify shows in green instead of naming the codec.
+pub fn quality_line(format_label: &str) -> Option<(String, bool)> {
+    if format_label.starts_with("FLAC ") {
+        Some((tr("Lossless").to_string(), true))
+    } else if format_label.starts_with("Ogg Vorbis") {
+        Some(("Ogg Vorbis".to_string(), false))
+    } else if format_label.starts_with("Local file") {
+        Some(("Local file".to_string(), false))
+    } else {
+        None
+    }
+}
 fn canvas_retry_delay(failures: u32) -> f64 {
     CANVAS_RETRY_DELAYS[(failures.saturating_sub(1) as usize).min(CANVAS_RETRY_DELAYS.len() - 1)]
 }
@@ -208,16 +221,21 @@ impl TempoBlock {
             width,
         })
     }
-    /// BPM above the key chip, both ending at `right`, between the text rows.
+    /// BPM above the key chip, centred as a block and on the same vertical axis.
     fn rects(&self, outer: Rect, right: f32) -> (Option<Rect>, Option<Rect>) {
+        let mid = right - self.width * 0.5;
         match (self.bpm.is_some(), self.key.is_some()) {
             (true, true) => {
-                let chip_y = outer.bottom() - CHIP_HEIGHT;
-                let bpm_y = chip_y - 14.;
-                (Some(rect(right - self.bpm_w, bpm_y, self.bpm_w, 14.)), Some(rect(right - self.chip_w, chip_y, self.chip_w, CHIP_HEIGHT)))
+                let top = outer.center().y - (14. + CHIP_HEIGHT) * 0.5;
+                let bpm_y = top;
+                let chip_y = top + 14.;
+                (
+                    Some(rect(mid - self.bpm_w * 0.5, bpm_y, self.bpm_w, 14.)),
+                    Some(rect(mid - self.chip_w * 0.5, chip_y, self.chip_w, CHIP_HEIGHT)),
+                )
             }
-            (true, false) => (Some(rect(right - self.bpm_w, outer.center().y - 10., self.bpm_w, 20.)), None),
-            (false, true) => (None, Some(rect(right - self.chip_w, outer.center().y - CHIP_HEIGHT * 0.5, self.chip_w, CHIP_HEIGHT))),
+            (true, false) => (Some(rect(mid - self.bpm_w * 0.5, outer.center().y - 10., self.bpm_w, 20.)), None),
+            (false, true) => (None, Some(rect(mid - self.chip_w * 0.5, outer.center().y - CHIP_HEIGHT * 0.5, self.chip_w, CHIP_HEIGHT))),
             (false, false) => (None, None),
         }
     }
@@ -480,8 +498,8 @@ impl Desk {
         let format_line = (self.audio.stream_format.is_some()
             && t.narration.is_none()
             && self.audio.now_playing.as_ref().is_some_and(|n| n.uri == t.uri))
-        .then(|| localized_format(&self.audio.format_label))
-        .filter(|s| !s.is_empty());
+        .then(|| quality_line(&self.audio.format_label))
+        .flatten();
         let three = format_line.is_some() && a.height() >= size * 3.05;
         fn name(t: &Track) -> &str {
             if t.title.is_empty() {
@@ -586,8 +604,15 @@ impl Desk {
         let clip = ui.clip;
         ui.clip = clip.intersect(a);
         let menu = self.artist_line(ui, ui.make_id("by"), low, &t, by_size);
-        if let (Some(line), Some(fr)) = (format_line.as_deref(), format_rect) {
-            text(ui, fr, line, size * 0.74, Weight::Regular, MUTED);
+        if let (Some((line, lossless)), Some(fr)) = (format_line.as_ref(), format_rect) {
+            text(
+                ui,
+                fr,
+                line,
+                size * 0.74,
+                Weight::Regular,
+                if *lossless { crate::ui_kit::SPOTIFY_GREEN } else { MUTED },
+            );
         }
         ui.clip = clip.intersect(outer);
         if let Some((b, at)) = tempo_at {
@@ -1156,13 +1181,16 @@ mod tests {
         let right = 80. + 120. + TEMPO_GAP + block.width;
         let (bpm, key) = block.rects(outer, right);
         let (bpm, key) = (bpm.unwrap(), key.unwrap());
-        assert_eq!((bpm.right(), key.right()), (right, right), "both end where the slot ends");
+        let mid = right - block.width * 0.5;
+        assert!((bpm.center().x - key.center().x).abs() < 0.01, "BPM and key share a centre");
+        assert!((bpm.center().x - mid).abs() < 0.01, "the pair sits centred in its slot");
+        assert!(bpm.right() <= right && key.right() <= right);
         assert!(bpm.left() >= outer.left() && key.left() >= outer.left());
-        assert_eq!(key.bottom(), outer.bottom());
+        assert!((bpm.center().y - (outer.center().y - 8.5)).abs() < 0.01);
+        assert!((key.center().y - (outer.center().y + 7.)).abs() < 0.01);
         assert!(bpm.bottom() <= key.top());
-        let rows = (20. + 14. * 1.5 * 0.5, 20. + 14. * 1.5 + 14. * 1.35 * 0.5);
-        assert!(bpm.center().y > rows.0 && bpm.center().y < rows.1, "{bpm:?}");
-        assert!(key.center().y > rows.1, "{key:?}");
+        assert!(key.top() >= outer.top() && bpm.top() >= outer.top());
+        assert!(key.bottom() <= outer.bottom() && bpm.bottom() <= outer.bottom());
 
         let bpm_only = TempoBlock { bpm: Some("150 BPM".into()), bpm_w: 46., key: None, chip_w: 0., width: 46. };
         let (bpm, key) = bpm_only.rects(outer, right);

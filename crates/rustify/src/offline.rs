@@ -158,6 +158,7 @@ impl Desk {
             request.tracks,
             request.folder.to_string_lossy().into_owned(),
             cancel,
+            self.extra.download_quality,
         );
         let msg = if title.is_empty() {
             tr("Downloading…").to_string()
@@ -282,7 +283,8 @@ impl Desk {
             canceling: false,
             cancel: cancel.clone(),
         });
-        self.jobs.download_playlist(uri, snapshot, cancel);
+        self.jobs
+            .download_playlist(uri, snapshot, cancel, self.extra.download_quality);
         let msg = if title.is_empty() {
             tr("Downloading…").to_string()
         } else {

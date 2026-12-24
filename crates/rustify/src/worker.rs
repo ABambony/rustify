@@ -49,6 +49,7 @@ pub enum Event {
     DownloadDone(String, DownloadOutcome),
     ExportProgress(u64, String, usize, usize),
     ExportDone(u64, ExportOutcome),
+    ProfileSaved(String, String, Result<(), ()>),
     PickedDownloadFolder(Option<String>),
 }
 #[derive(Clone)]
@@ -64,7 +65,16 @@ impl Jobs {
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
     }
-    fn episode_sort(&self, uri: &str) -> EpisodeSort {
+    /// Changes the display name of the signed-in listener.
+    pub fn set_profile_name(&self, username: String, name: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let sp = SpClient::new(j.api.clone());
+            let res = sp.edit_profile_name(&username, &name).await.map_err(|_| ());
+            j.send(Event::ProfileSaved(username, name, res));
+        });
+    }
+    pub fn episode_sort(&self, uri: &str) -> EpisodeSort {
         self.show_sort
             .lock()
             .ok()
@@ -194,6 +204,11 @@ impl Jobs {
                         profile.is_following = *on;
                     }
                 }
+                if profile.is_current_user {
+                    if let Ok(top) = load_user_top_artists(&pf, 10).await {
+                        profile.top_artists = top;
+                    }
+                }
                 Page::User(profile)
             }
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
@@ -204,6 +219,12 @@ impl Jobs {
                     .unwrap_or_default(),
             ),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
+            Route::Cards(_) => {
+                return Err(SpotifyError::Status {
+                    status: 200,
+                    body: "card pages are local".into(),
+                });
+            }
         })
     }
     /// `full` keeps up to 1280 pixels instead of [`COVER_PX`].
@@ -349,10 +370,11 @@ impl Jobs {
         tracks: Vec<Track>,
         folder: String,
         cancel: Arc<AtomicBool>,
+        quality: AudioQuality,
     ) {
         let j = self.clone();
         tokio::spawn(async move {
-            let result = export_tracks_job(&j, id, tracks, &folder, &cancel).await;
+            let result = export_tracks_job(&j, id, tracks, &folder, &cancel, quality).await;
             j.send(Event::ExportDone(id, result));
         });
     }
@@ -537,11 +559,12 @@ impl Jobs {
         uri: String,
         snapshot: Option<OfflinePlaylist>,
         cancel: Arc<AtomicBool>,
+        quality: AudioQuality,
     ) {
         let j = self.clone();
         tokio::spawn(async move {
             let cache = AudioCache::default_dir();
-            let result = download_playlist_job(&j, &uri, snapshot, &cache, &cancel).await;
+            let result = download_playlist_job(&j, &uri, snapshot, &cache, &cancel, quality).await;
             if matches!(result, DownloadOutcome::Cancelled | DownloadOutcome::Failed(_)) {
                 OfflineManifest::cleanup_unsaved(&OfflineManifest::default_path(), &cache);
             }
@@ -572,11 +595,12 @@ async fn download_playlist_job(
     snapshot: Option<OfflinePlaylist>,
     cache: &AudioCache,
     cancel: &AtomicBool,
+    quality: AudioQuality,
 ) -> DownloadOutcome {
     let playlist = match snapshot {
         Some(p) => p,
         None => {
-            let sp = SpClient::new(j.api.clone());
+            let sp = SpClient::new(j.api.clone()).with_quality(quality);
             let viewer = (!j.user.is_empty()).then_some(j.user.as_str());
             let loaded = wait_or_cancel(
                 async {
@@ -610,7 +634,7 @@ async fn download_playlist_job(
         0,
         total,
     ));
-    let sp = SpClient::new(j.api.clone());
+    let sp = SpClient::new(j.api.clone()).with_quality(quality);
     for (idx, track_uri) in uris.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return DownloadOutcome::Cancelled;
@@ -647,6 +671,7 @@ async fn export_tracks_job(
     tracks: Vec<Track>,
     folder: &str,
     cancel: &AtomicBool,
+    quality: AudioQuality,
 ) -> ExportOutcome {
     let dir = PathBuf::from(folder);
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -655,7 +680,7 @@ async fn export_tracks_job(
             &[("error", &e.to_string())],
         ));
     }
-    let sp = SpClient::new(j.api.clone());
+    let sp = SpClient::new(j.api.clone()).with_quality(quality);
     let cache = AudioCache::default_dir();
     let total = tracks.len();
     let mut saved = 0usize;
