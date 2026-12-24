@@ -248,7 +248,7 @@ fn show(id: &str) -> Page {
     };
     let topics = ["Кто рисует схемы метро", "Почему дворы звучат по-разному", "Ночная смена в пекарне", "Архив забытых вывесок", "Река подо льдом", "Последний трамвайный диспетчер"];
     let uri = format!("spotify:show:{id}");
-    let episodes: Vec<_> = topics.iter().enumerate().map(|(i, t)| podcast::Episode {
+    let mut episodes: Vec<_> = topics.iter().enumerate().map(|(i, t)| podcast::Episode {
         uri: format!("spotify:episode:{id}{i}"),
         name: if book { format!("Chapter {}", i + 1) } else { t.to_string() },
         show_uri: uri.clone(),
@@ -261,6 +261,9 @@ fn show(id: &str) -> Page {
         playable: true,
         ..Default::default()
     }).collect();
+    if !book {
+        episodes.sort_by(|a, b| a.release_date.cmp(&b.release_date));
+    }
     let tracks = episodes.iter().map(|e| e.as_track()).collect();
     let show = podcast::Show { uri, name: name.into(), publisher: by.into(), description: "Каждую среду одна история про город: кто его чинит, рисует, озвучивает и включает по утрам.".into(), art: art(id), playable: true, is_audiobook: book, is_podcast: !book, ..Default::default() };
     Page::Show(ShowPage { show, total_episodes: episodes.len() as u64, episodes, next_offset: None }, tracks)

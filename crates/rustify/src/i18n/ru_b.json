@@ -324,6 +324,8 @@
  "update download stopped": "загрузка обновления остановлена",
  "Added to playlist": "Добавлено в плейлист",
  "Ascending": "По возрастанию",
+ "Newest first": "Сначала новые",
+ "Oldest first": "Сначала старые",
  "Custom order": "Свой порядок",
  "Descending": "По убыванию",
  "Duration": "Длительность",

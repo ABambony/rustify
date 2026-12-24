@@ -1535,6 +1535,7 @@ mod tests {
             tx: mpsc::channel().0,
             limit: Arc::new(tokio::sync::Semaphore::new(1)),
             tracks: Default::default(),
+            show_sort: Default::default(),
         };
         let (tx, mut status) = watch::channel(ConnectState::default());
         let (_cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();

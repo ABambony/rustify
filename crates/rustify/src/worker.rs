@@ -42,10 +42,18 @@ pub struct Jobs {
     pub tx: mpsc::Sender<Event>,
     pub limit: Arc<tokio::sync::Semaphore>,
     pub tracks: Arc<std::sync::Mutex<HashMap<String, Track>>>,
+    pub show_sort: Arc<std::sync::Mutex<HashMap<String, EpisodeSort>>>,
 }
 impl Jobs {
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
+    }
+    fn episode_sort(&self, uri: &str) -> EpisodeSort {
+        self.show_sort
+            .lock()
+            .ok()
+            .and_then(|sorts| sorts.get(uri).copied())
+            .unwrap_or_default()
     }
     pub fn dj_access(&self) {
         let j = self.clone();
@@ -97,7 +105,15 @@ impl Jobs {
     pub(crate) async fn fetch(&self, r: &Route) -> Result<Page, SpotifyError> {
         #[cfg(feature = "lab")]
         if let Some(page) = lab::fixture::page(r).await {
-            return page;
+            return page.map(|mut page| {
+                if let Page::Show(show, tracks) = &mut page {
+                    if show.show.is_podcast && self.episode_sort(&show.show.uri) == EpisodeSort::Newest {
+                        show.episodes.reverse();
+                        tracks.reverse();
+                    }
+                }
+                page
+            });
         }
         match self.fetch_online(r).await {
             Ok(page) => Ok(page),
@@ -137,7 +153,10 @@ impl Jobs {
                 Some("album") => Page::Album(load_album(&pf, u).await?),
                 Some("artist") => Page::Artist(load_artist(&pf, u).await?),
                 Some("show") => {
-                    let p = podcast::load_show(&pf, u, *offset, 40).await?;
+                    let p = match self.episode_sort(u) {
+                        EpisodeSort::Oldest => podcast::load_show_oldest(&pf, u, *offset, 40).await?,
+                        EpisodeSort::Newest => podcast::load_show(&pf, u, *offset, 40).await?,
+                    };
                     let tracks = p.episodes.iter().map(|e| e.as_track()).collect();
                     Page::Show(p, tracks)
                 }

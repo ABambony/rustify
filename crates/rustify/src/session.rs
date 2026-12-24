@@ -173,6 +173,27 @@ impl Desk {
                 }
             })
     }
+    pub fn episode_sort_for(&self, uri: &str) -> EpisodeSort {
+        self.extra.show_sort.get(uri).copied().unwrap_or_default()
+    }
+    /// Stores a podcast's episode order and fetches its pages again in that order.
+    pub fn set_episode_sort(&mut self, uri: &str, sort: EpisodeSort) {
+        self.extra.show_sort.insert(uri.to_string(), sort);
+        if let Ok(mut sorts) = self.jobs.show_sort.lock() {
+            sorts.insert(uri.to_string(), sort);
+        }
+        self.save();
+        let mine = |r: &Route| matches!(r, Route::Item(u, _) if u == uri);
+        self.pages.retain(|r, _| !mine(r));
+        self.loading.retain(|r, _| !mine(r));
+        self.errors.retain(|r, _| !mine(r));
+        let target = Route::Item(uri.to_string(), 0);
+        if matches!(&self.route, Route::Item(u, _) if u == uri) {
+            self.switch(target)
+        } else {
+            self.go(target)
+        }
+    }
     pub fn playlist_order(&self, l: &PlaylistPage) -> Vec<usize> {
         let liked = l.uri == LIKED;
         playlist_sort_order(&l.tracks, self.playlist_sort_for(&l.uri, liked))
@@ -232,6 +253,7 @@ impl Desk {
             tx,
             limit: Arc::new(tokio::sync::Semaphore::new(6)),
             tracks: Default::default(),
+            show_sort: Arc::new(std::sync::Mutex::new(extra.show_sort.clone())),
         };
         let cache = AudioCache::new(
             AudioCache::default_dir().dir(),

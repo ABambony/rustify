@@ -461,6 +461,55 @@ async fn spotify_version() {
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn podcast_order_can_be_chosen() {
+    for (skin, size, tag) in [
+        (Skin::Spotify, NORMAL, "spotify"),
+        (Skin::Glass, NORMAL, "glass"),
+        (Skin::Spotify, SMALL, "spotify-small"),
+        (Skin::Glass, SMALL, "glass-small"),
+    ] {
+        let mut w = Walk::new(size).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        w.desk().extra.show_sort.clear();
+        if let Ok(mut sorts) = w.desk().jobs.show_sort.lock() {
+            sorts.clear();
+        }
+        let route = Route::item("spotify:show:pod_city");
+        w.go(route.clone()).await;
+        let names = |w: &mut Walk| match w.desk().pages.get(&route).map(|p| &**p) {
+            Some(Page::Show(s, _)) => s.episodes.iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
+            _ => panic!("no show page"),
+        };
+        let oldest = names(&mut w);
+        assert_eq!(oldest.len(), 6);
+        assert_eq!(w.desk().episode_sort_for(route.uri()), EpisodeSort::Oldest);
+        assert!(w.node("Oldest first").is_some(), "{tag}: no order control");
+        w.save(&format!("podcast-01-{tag}-oldest"));
+        w.click("Oldest first");
+        w.wait().await;
+        w.save(&format!("podcast-01-{tag}-menu"));
+        w.click("Newest first");
+        w.wait().await;
+        let newest: Vec<_> = oldest.iter().rev().cloned().collect();
+        assert_eq!(names(&mut w), newest);
+        assert_eq!(w.desk().extra.show_sort.get(route.uri()), Some(&EpisodeSort::Newest));
+        assert!(w.node("Newest first").is_some(), "{tag}: the chosen order is not shown");
+        w.save(&format!("podcast-02-{tag}-newest"));
+        // A fresh load of the page keeps the chosen order.
+        w.go(Route::home()).await;
+        w.desk().pages.remove(&route);
+        w.go(route.clone()).await;
+        assert_eq!(names(&mut w), newest);
+        w.click("Newest first");
+        w.wait().await;
+        w.click("Oldest first");
+        w.wait().await;
+        assert_eq!(names(&mut w), oldest);
+        assert_eq!(w.desk().episode_sort_for(route.uri()), EpisodeSort::Oldest);
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn spotify_version_at_every_size() {
     let titles: HashSet<String> = fixture::all_tracks().into_iter().map(|t| t.title).collect();
     for (size, tag, rows) in [(SMALL, "small", 1), ((1000, 640), "medium", 2), (WIDE, "wide", 7), ((2560, 1400), "huge", 14)] {

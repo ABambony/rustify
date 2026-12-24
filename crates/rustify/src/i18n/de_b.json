@@ -324,6 +324,8 @@
  "update download stopped": "Update-Download beendet",
  "Added to playlist": "Zur Wiedergabeliste hinzugefügt",
  "Ascending": "Aufsteigend",
+ "Newest first": "Neueste zuerst",
+ "Oldest first": "Älteste zuerst",
  "Custom order": "Eigene Reihenfolge",
  "Descending": "Absteigend",
  "Duration": "Dauer",
