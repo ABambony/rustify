@@ -529,7 +529,21 @@ impl App for Rustify {
         ctx.theme.dark = true;
         ctx.theme.accent = ACCENT;
         ctx.theme.body_size = 15.;
-        ctx.theme.scroll_bars = false;
+        ctx.theme.scroll_bars = true;
+        for font in [
+            include_bytes!("../../../assets/fonts/SpotifyMixUI-Regular.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/SpotifyMixUI-Bold.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Regular.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/SpotifyMixUI-Cyrl-Bold.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Bold.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Extrabold.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Bold.ttf").as_slice(),
+            include_bytes!("../../../assets/fonts/SpotifyMixUITitle-Cyrl-Extrabold.ttf").as_slice(),
+        ] {
+            ctx.text.add_font(font.to_vec());
+        }
+        ctx.text.sans = "Spotify Mix UI".into();
+        ctx.text.title = "Spotify Mix UI Title".into();
         self.apply_skin(ctx);
         ctx.theme.reduce_motion = self.stored_reduce;
         ctx.quality = Quality::Reduced;

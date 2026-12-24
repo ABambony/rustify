@@ -16,6 +16,8 @@ pub enum Route {
     Profile,
     Lyrics(String),
     User(String),
+    /// A grid of cards opened from a shelf's "Show all" button.
+    Cards(String),
 }
 impl Route {
     pub fn home() -> Self {
@@ -108,6 +110,14 @@ pub enum Page {
     Profile(actions::UserProfile),
     Lyrics(lyrics::Lyrics),
     User(UserProfileView),
+    Cards(CardPage),
+}
+/// All the cards of one shelf on their own page.
+#[derive(Clone)]
+pub struct CardPage {
+    pub title: String,
+    pub subtitle: String,
+    pub cards: Vec<Card>,
 }
 impl Page {
     pub fn playback(&self) -> Option<(&str, &str, &[Track])> {
@@ -130,7 +140,6 @@ impl Page {
             Self::Show(p, _) => p.show.color,
             Self::Episode(e) => e.color,
             Self::Track(t) => t.color,
-            Self::User(p) => p.color,
             _ => None,
         }
     }
@@ -487,6 +496,8 @@ pub struct Extras {
     pub plain: bool,
     pub output: Option<String>,
     pub audio_quality: AudioQuality,
+    pub download_quality: AudioQuality,
+    pub quality_split: bool,
     /// Change it with [`Desk::set_artwork`].
     pub artwork: ArtworkQuality,
     #[serde(default)]
@@ -657,6 +668,7 @@ impl StripInertia {
 }
 #[derive(Default)]
 pub struct View {
+    pub card_seq: u64,
     pub eq: equalizer::Editor,
     pub plan: String,
     pub market: String,

@@ -128,9 +128,9 @@ fn playback_quality(
     let target = match quality {
         AudioQuality::Auto => bitrate_level,
         AudioQuality::Lossless => 5,
-        AudioQuality::High => 4,
-        AudioQuality::Normal => 3,
-        AudioQuality::Low => 2,
+        AudioQuality::VeryHigh => 4,
+        AudioQuality::High => 3,
+        AudioQuality::Normal | AudioQuality::Low => 2,
     };
     let local = format == Some(100);
     PlaybackQuality {

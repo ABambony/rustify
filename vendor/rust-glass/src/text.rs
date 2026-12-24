@@ -238,6 +238,8 @@ pub struct TextEngine {
     /// Family name of the interface font. Change it after
     /// [`TextEngine::add_font`] to use your own font.
     pub sans: String,
+    /// Family name of the display font for big titles (falls back to `sans`).
+    pub title: String,
     /// Family name of the monospace font.
     pub mono: String,
     frame: u64,
@@ -298,6 +300,7 @@ impl TextEngine {
             shelf: Shelf::new(ATLAS_SIZE),
             sprite_shelf: Shelf::new(SPRITE_ATLAS_SIZE),
             uploads: Vec::new(),
+            title: sans.clone(),
             sans,
             mono,
             frame: 0,
@@ -380,8 +383,22 @@ impl TextEngine {
         let ppp = self.ppp;
         let px = st.size * ppp;
         let line_h = (px * 1.28).round();
-        let family = if st.mono { self.mono.clone() } else { self.sans.clone() };
-        let attrs = Attrs::new().family(Family::Name(&family)).weight(CtWeight(st.weight.value()));
+        let display = !st.mono
+            && st.size >= 19.0
+            && matches!(st.weight, Weight::Bold | Weight::Black)
+            && !self.title.is_empty();
+        let family = if st.mono {
+            self.mono.clone()
+        } else if display {
+            self.title.clone()
+        } else {
+            self.sans.clone()
+        };
+        let mut attrs = Attrs::new().family(Family::Name(&family)).weight(CtWeight(st.weight.value()));
+        if display && st.weight == Weight::Black {
+            // Spotify's large display headings use tighter tracking.
+            attrs = attrs.letter_spacing(-0.04);
+        }
         let align = match st.align {
             TextAlign::Left => None,
             TextAlign::Center => Some(CtAlign::Center),

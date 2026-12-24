@@ -248,6 +248,13 @@ impl Desk {
             extra.local_recent.clear();
             extra.search_history_v2 = true;
         }
+        if !extra.quality_split {
+            // Before the streaming and download tiers were split, High meant 320 kbps.
+            if extra.audio_quality == AudioQuality::High {
+                extra.audio_quality = AudioQuality::VeryHigh;
+            }
+            extra.quality_split = true;
+        }
         extra.validate_eq();
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
@@ -1985,6 +1992,41 @@ impl Desk {
                 }
                 Event::PickedDownloadFolder(path) => {
                     self.picked_download_folder(ctx, path);
+                }
+                Event::ProfileSaved(username, name, result) => {
+                    match result {
+                        Ok(()) => {
+                            for page in self.pages.values_mut() {
+                                match Arc::make_mut(page) {
+                                    Page::User(u)
+                                        if u.is_current_user || u.username == username =>
+                                    {
+                                        u.display_name = name.clone()
+                                    }
+                                    Page::Profile(p)
+                                        if p.username == username || p.username.is_empty() =>
+                                    {
+                                        p.display_name = name.clone()
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            self.v.menu = None;
+                            self.v.menu_exit = None;
+                            ctx.set_focus(None);
+                            ctx.toast(Some(Icon::Check), tr("Profile updated"));
+                            ctx.request_repaint();
+                        }
+                        Err(()) => {
+                            if let Some(crate::menus::Menu::ProfileEdit { saving, error, .. }) =
+                                self.v.menu.as_mut()
+                            {
+                                *saving = false;
+                                *error = true;
+                            }
+                            ctx.request_repaint();
+                        }
+                    }
                 }
             }
         }

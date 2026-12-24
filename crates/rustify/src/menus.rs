@@ -28,6 +28,17 @@ pub enum Menu {
     Library(LibraryItem),
     Details(String, String, bool),
     Move(String),
+    /// The menu of a profile: its gear/settings and the "more" button.
+    Profile { username: String, own: bool },
+    /// Editing the listener's display name.
+    ProfileEdit {
+        username: String,
+        name: String,
+        original: String,
+        avatar: ImageSet,
+        saving: bool,
+        error: bool,
+    },
 }
 impl Menu {
     pub fn track(t: Track, src: Option<(String, String)>) -> Self {
@@ -67,6 +78,8 @@ impl Menu {
             Move(u) => format!("move:{u}"),
             Logout => "logout".into(),
             Clear => "clear".into(),
+            Profile { username, .. } => format!("profile:{username}"),
+            ProfileEdit { username, .. } => format!("profile-edit:{username}"),
         }
     }
     pub fn same_target(&self, other: &Self) -> bool {
@@ -200,6 +213,8 @@ enum Do {
         pick: bool,
     },
     SelectTracks(String),
+    EditProfile(String),
+    CopyProfile(String),
 }
 use Menu::*;
 
@@ -210,6 +225,17 @@ fn copy(ctx: &mut Context, uri: &str) {
     );
     ctx.copy_text(link);
     ctx.toast(Some(Icon::Copy), tr("Link copied"))
+}
+
+/// Public link of a profile, with the share id Spotify adds when copying it.
+fn profile_link(username: &str) -> String {
+    let user = username.strip_prefix("spotify:user:").unwrap_or(username);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let si = nanos ^ (user.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    format!("https://open.spotify.com/user/{user}?si={si:016x}")
 }
 
 const ROW_H: f32 = 38.;
@@ -230,7 +256,7 @@ impl Desk {
             self.open_dj();
             return;
         }
-        self.v.menu_focus = matches!(menu, Edit { .. });
+        self.v.menu_focus = matches!(menu, Edit { .. } | ProfileEdit { .. });
         self.v.menu = Some(menu);
         self.v.menu_exit = None;
         self.v.menu_time = ctx.time;
@@ -241,6 +267,36 @@ impl Desk {
         ctx.request_repaint()
     }
 
+    /// Opens the profile details dialog for the listener's own profile.
+    pub fn open_profile_edit(&mut self, ctx: &mut Context, username: &str) {
+        let mut data = None;
+        for page in self.pages.values() {
+            match page.as_ref() {
+                Page::User(u) if u.is_current_user || u.username == username => {
+                    data = Some((u.display_name.clone(), u.image.clone()));
+                    break;
+                }
+                Page::Profile(u) if u.username == username || u.username.is_empty() => {
+                    data = Some((u.display_name.clone(), u.avatar.clone()));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (display, avatar) = data.unwrap_or_default();
+        let name = if display.is_empty() { username.to_string() } else { display };
+        self.popup(
+            ctx,
+            ProfileEdit {
+                username: username.strip_prefix("spotify:user:").unwrap_or(username).to_string(),
+                name: name.clone(),
+                original: name,
+                avatar,
+                saving: false,
+                error: false,
+            },
+        );
+    }
     fn options(&self, m: &Menu, ctx: &Context) -> Vec<Entry> {
         let mut list = Vec::new();
         match m {
@@ -695,6 +751,20 @@ impl Desk {
                     }
                 }
             }
+            Profile { username, own } => {
+                if *own {
+                    list.push(Entry::new(
+                        Icon::Pencil,
+                        tr("Edit profile"),
+                        Do::EditProfile(username.clone()),
+                    ));
+                }
+                list.push(Entry::new(
+                    Icon::Link,
+                    tr("Copy link to profile"),
+                    Do::CopyProfile(username.clone()),
+                ));
+            }
             _ => (),
         }
         list
@@ -718,8 +788,10 @@ impl Desk {
     }
 
     fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear);
-        let w = if dialog {
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. });
+        let w = if matches!(m, ProfileEdit { .. }) {
+            448.
+        } else if dialog {
             428.
         } else if matches!(m, Song(..)) || matches!(m, Artist { .. }) {
             286.
@@ -735,6 +807,7 @@ impl Desk {
         let h = match m {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
+            ProfileEdit { .. } => 330.,
             Delete(..) | Clear => 206.,
             _ => (content + pad * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
         };
@@ -847,7 +920,7 @@ impl Desk {
                 .find(|(rect, _)| rect.contains(pointer))
                 .map(|(_, menu)| menu.clone());
             let (w, h, _) = self.menu_dims(ctx, &m, &entries);
-            let area = if matches!(m, Edit { .. } | Delete(..) | Clear | Logout) {
+            let area = if matches!(m, Edit { .. } | Delete(..) | Clear | Logout | ProfileEdit { .. }) {
                 Rect::from_center_size(ctx.screen.center(), vec2(w, h))
             } else {
                 Rect::from_min_size(self.v.menu_pos, vec2(w, h))
@@ -925,7 +998,7 @@ impl Desk {
             ctx.set_focus(None);
             ctx.request_repaint();
         }
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear);
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. });
         let (w, h, pad) = self.menu_dims(ctx, &m, &entries);
         let area = if dialog {
             Rect::from_center_size(ctx.screen.center(), vec2(w, h))
@@ -1055,6 +1128,73 @@ impl Desk {
                             }
                             close = true
                         }
+                    }
+                    ProfileEdit { username, name, original, avatar, saving, error } => {
+                        let head_row = row(ui, 34.);
+                        text(
+                            ui,
+                            sub(head_row, 0., 0., head_row.width() - 40., 34.),
+                            tr("Profile details"),
+                            20.,
+                            Weight::Bold,
+                            WHITE,
+                        );
+                        if icon(
+                            ui,
+                            "profile-edit-close",
+                            sub(head_row, head_row.width() - 34., 0., 34., 34.),
+                            Icon::Close,
+                            tr("Close"),
+                            false,
+                        ) {
+                            close = true;
+                        }
+                        ui.space(8.);
+                        let body = row(ui, 144.);
+                        self.cover(ui, sub(body, 0., 6., 120., 120.), avatar, true, Icon::User);
+                        let bx = 140.;
+                        let bw = (body.width() - bx).max(120.);
+                        let input_rect = sub(body, bx, 8., bw, 46.);
+                        let r = ui.in_rect(("profile-edit-name", username.as_str()), input_rect, |ui| {
+                            ui.add(TextEdit::new(name).width(bw).hint(tr("Name")))
+                        });
+                        if self.v.menu_focus {
+                            ui.ctx.set_focus(Some(r.id));
+                            self.v.menu_focus = false;
+                        }
+                        let valid = !name.trim().is_empty()
+                            && name.trim() != original.as_str()
+                            && !*saving
+                            && !close;
+                        let sw = 92.;
+                        let save_rect = sub(body, bx + bw - sw, 66., sw, 36.);
+                        let old = ui.enabled;
+                        ui.enabled = old && valid;
+                        let label = if *saving { tr("Saving…") } else { tr("Save") };
+                        let save = pill(ui, "profile-edit-save", save_rect, label, None, false);
+                        ui.enabled = old;
+                        if save && valid {
+                            *saving = true;
+                            *error = false;
+                            self.jobs
+                                .set_profile_name(username.clone(), name.trim().to_string());
+                            ui.ctx.request_repaint();
+                        }
+                        if *error {
+                            text(
+                                ui,
+                                sub(body, bx, 112., bw, 24.),
+                                tr("Couldn’t update profile. Try again."),
+                                12.5,
+                                Weight::Regular,
+                                PINK,
+                            );
+                        }
+                        ui.space(10.);
+                        para(
+                            ui,
+                            tr("By proceeding, you agree to give Spotify access to the image you choose to upload. Please make sure you have the right to upload the image."),
+                        );
                     }
                     _ => {
                         if entries.is_empty() {
@@ -1425,6 +1565,11 @@ impl Desk {
                     } else {
                         self.start_export(ctx, tracks, source, None);
                     }
+                }
+                Do::EditProfile(u) => self.open_profile_edit(ctx, &u),
+                Do::CopyProfile(u) => {
+                    ctx.copy_text(profile_link(&u));
+                    ctx.toast(Some(Icon::Copy), tr("Link copied"))
                 }
                 Do::SelectTracks(uri) => {
                     self.v.selecting = true;

@@ -312,7 +312,11 @@ impl ScrollArea {
         }
 
         // Scroll bars.
-        let shown = ui.ctx.theme.scroll_bars;
+        let shown = ui.ctx.theme.scroll_bars && self.y;
+        let hovered_view = shown && ui.ctx.input.pointer.is_some_and(|p| view.intersect(ui.clip).contains(p));
+        if hovered_view {
+            s.last_move = ui.ctx.time;
+        }
         let recent = shown && ui.ctx.time - s.last_move < 0.9;
         let mut engaged = false;
         let mut bars = Vec::new();
@@ -367,7 +371,7 @@ impl ScrollArea {
         let alpha = s.bar.value;
         for (a, bar_id, hot, start, len) in bars {
             let wide = ui.ctx.animate_bool(bar_id.with("wide"), hot, Tuning::SNAP);
-            let bw = 4.0 + 3.0 * wide;
+            let bw = 5.0 + 3.0 * wide;
             let i = self.bar_inset;
             let r = if a == 1 {
                 Rect { min: vec2(view.max.x - i - bw, start), max: vec2(view.max.x - i, start + len) }

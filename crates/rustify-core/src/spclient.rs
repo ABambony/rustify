@@ -27,13 +27,22 @@ pub enum AudioQuality {
     High = 2,
     Normal = 3,
     Low = 4,
+    VeryHigh = 5,
 }
 
 impl AudioQuality {
-    pub const ALL: [Self; 5] = [Self::Auto, Self::Lossless, Self::High, Self::Normal, Self::Low];
+    /// In the order Spotify's quality menus show them.
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Low,
+        Self::Normal,
+        Self::High,
+        Self::VeryHigh,
+        Self::Lossless,
+    ];
 
     pub fn index(self) -> usize {
-        self as usize
+        Self::ALL.iter().position(|q| *q == self).unwrap_or(0)
     }
 
     pub fn from_index(i: usize) -> Self {
@@ -44,6 +53,7 @@ impl AudioQuality {
         match self {
             Self::Auto => "auto",
             Self::Lossless => "lossless",
+            Self::VeryHigh => "very_high",
             Self::High => "high",
             Self::Normal => "normal",
             Self::Low => "low",
@@ -51,10 +61,11 @@ impl AudioQuality {
     }
 
     /// Audio file format ranks: 22 = FLAC 24-bit, 16 = FLAC, 2 = Ogg 320,
-    /// 1 = Ogg 160, 0 = Ogg 96.
+    /// 1 = Ogg 160, 0 = Ogg 96. Lower ranks are preferred, and every tier can
+    /// fall back to a supported format below it.
     pub fn rank(self, format: u32) -> Option<u8> {
         match self {
-            Self::Auto => match format {
+            Self::Auto | Self::Lossless => match format {
                 22 => Some(0),
                 16 => Some(1),
                 2 => Some(2),
@@ -62,36 +73,53 @@ impl AudioQuality {
                 0 => Some(4),
                 _ => None,
             },
-            Self::Lossless => match format {
-                22 => Some(0),
-                16 => Some(1),
-                2 => Some(2),
-                1 => Some(3),
-                0 => Some(4),
-                _ => None,
-            },
-            Self::High => match format {
+            Self::VeryHigh => match format {
                 2 => Some(0),
                 1 => Some(1),
                 0 => Some(2),
                 _ => None,
             },
-            Self::Normal => match format {
+            Self::High => match format {
                 1 => Some(0),
                 0 => Some(1),
+                2 => Some(2),
                 _ => None,
             },
-            Self::Low => (format == 0).then_some(0),
+            Self::Normal => match format {
+                0 => Some(0),
+                1 => Some(1),
+                2 => Some(2),
+                _ => None,
+            },
+            Self::Low => match format {
+                0 => Some(0),
+                1 => Some(1),
+                2 => Some(2),
+                _ => None,
+            },
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto",
+            Self::Auto => "Automatic",
             Self::Lossless => "Lossless",
-            Self::High => "High 320 kbps",
-            Self::Normal => "Normal 160 kbps",
-            Self::Low => "Low 96 kbps",
+            Self::VeryHigh => "Very High",
+            Self::High => "High",
+            Self::Normal => "Normal",
+            Self::Low => "Low",
+        }
+    }
+
+    /// One line of size or connection detail under the quality choice.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Auto => "Adjusts your quality (excluding lossless) to suit your connection.",
+            Self::Lossless => "Up to 24-bit/44.1 kHz • FLAC",
+            Self::VeryHigh => "320 kbps • 0.14 GB/hour",
+            Self::High => "160 kbps • 0.07 GB/hour",
+            Self::Normal => "96 kbps • 0.04 GB/hour",
+            Self::Low => "24 kbps • 0.01 GB/hour",
         }
     }
 }
@@ -137,6 +165,8 @@ struct MemoryAudio {
 #[derive(Clone)]
 pub struct SpClient {
     api: ApiClient,
+    /// Overrides the global streaming quality for this client (downloads).
+    quality: Option<AudioQuality>,
 }
 
 const MEMORY_CACHE_ENTRIES: usize = 3;
@@ -310,7 +340,17 @@ fn shared_playplay() -> &'static Mutex<()> {
 
 impl SpClient {
     pub fn new(api: ApiClient) -> Self {
-        Self { api }
+        Self { api, quality: None }
+    }
+
+    /// Uses an explicit quality tier instead of the listener's streaming setting.
+    pub fn with_quality(mut self, quality: AudioQuality) -> Self {
+        self.quality = Some(quality);
+        self
+    }
+
+    fn chosen_quality(&self) -> AudioQuality {
+        self.quality.unwrap_or_else(audio_quality)
     }
 
     pub fn api(&self) -> &ApiClient {
@@ -444,6 +484,35 @@ impl SpClient {
         self.api
             .get_bytes(&url, "application/protobuf")
             .await
+    }
+
+    /// `[verified]` POST /identity/v3/user/username/{username} with a protobuf
+    /// `mask: ["name"]` update, as the desktop/web profile editor does.
+    pub async fn edit_profile_name(&self, username: &str, name: &str) -> Result<(), SpotifyError> {
+        let mut paths = Vec::new();
+        field_string(&mut paths, 1, "name");
+        let mut value = Vec::new();
+        field_string(&mut value, 1, name);
+        let mut profile = Vec::new();
+        field_bytes(&mut profile, 2, &value);
+        let mut body = Vec::new();
+        field_bytes(&mut body, 1, &paths);
+        field_bytes(&mut body, 2, &profile);
+        let url = format!(
+            "{SPCLIENT_BASE}/identity/v3/user/username/{}",
+            encode_segment(username)
+        );
+        self.api
+            .post_bytes_with_headers(
+                &url,
+                body,
+                &[
+                    ("Content-Type", "application/x-protobuf"),
+                    ("Accept", "application/json"),
+                ],
+            )
+            .await?;
+        Ok(())
     }
 
     /// `[verified]` GET /user-profile-view/v3/profile/{username}?playlist_limit=...
@@ -857,7 +926,7 @@ impl SpClient {
         let candidates = shared_format_access()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .order(audio_quality(), files);
+            .order(self.chosen_quality(), files);
         if candidates.is_empty() {
             return Err(SpotifyError::Status {
                 status: 200,
@@ -1046,7 +1115,7 @@ impl SpClient {
         let candidates = shared_format_access()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .order(audio_quality(), files);
+            .order(self.chosen_quality(), files);
         if candidates.is_empty() {
             return Err(SpotifyError::Status {
                 status: 200,
@@ -1463,12 +1532,15 @@ mod tests {
         assert_eq!(AudioQuality::Lossless.rank(16), Some(1));
         assert_eq!(AudioQuality::Lossless.rank(2), Some(2));
         assert_eq!(AudioQuality::Lossless.rank(0), Some(4));
-        assert_eq!(AudioQuality::High.rank(2), Some(0));
-        assert_eq!(AudioQuality::High.rank(16), None);
-        assert_eq!(AudioQuality::Normal.rank(0), Some(1));
+        assert_eq!(AudioQuality::VeryHigh.rank(2), Some(0));
+        assert_eq!(AudioQuality::VeryHigh.rank(16), None);
+        assert_eq!(AudioQuality::High.rank(1), Some(0));
+        assert_eq!(AudioQuality::High.rank(0), Some(1));
+        assert_eq!(AudioQuality::Normal.rank(0), Some(0));
         assert_eq!(AudioQuality::Low.rank(0), Some(0));
-        assert_eq!(AudioQuality::Low.rank(1), None);
-        assert_eq!(AudioQuality::from_index(2), AudioQuality::High);
+        assert_eq!(AudioQuality::from_index(0), AudioQuality::Auto);
+        assert_eq!(AudioQuality::from_index(4), AudioQuality::VeryHigh);
+        assert_eq!(AudioQuality::from_index(5), AudioQuality::Lossless);
         assert_eq!(AudioQuality::High.cache_tag(), "high");
     }
 
@@ -1529,12 +1601,12 @@ mod tests {
         access.learn(1, &[22, 16, 2]);
         let offered = [0, 1, 2, 16, 22];
         assert_eq!(order(&access, AudioQuality::Auto, &offered), [1, 0, 22, 16, 2]);
-        assert_eq!(order(&access, AudioQuality::High, &offered), [1, 0, 2]);
+        assert_eq!(order(&access, AudioQuality::VeryHigh, &offered), [1, 0, 2]);
         assert!(access.granted.contains(&1) && !access.granted.contains(&2));
 
         if let Some(old) = Instant::now().checked_sub(REFUSAL_TTL) {
             access.refused.insert(2, old);
-            assert_eq!(order(&access, AudioQuality::High, &offered), [2, 1, 0]);
+            assert_eq!(order(&access, AudioQuality::VeryHigh, &offered), [2, 1, 0]);
         }
         // Granted after all, for example after an upgrade.
         access.learn(22, &[]);

@@ -189,7 +189,7 @@ fn playing_now(items: &[RecentItem], song: &str, list: &str) -> Option<usize> {
 
 impl Desk {
     pub fn page(&mut self, ui: &mut Ui, route: &Route, p: Option<&Page>) {
-        let covers = matches!((route, p), (Route::Home(_), _) | (_, Some(Page::Library(_) | Page::Search(..) | Page::Recent(_) | Page::Browse(_) | Page::User(_))));
+        let covers = matches!((route, p), (Route::Home(_), _) | (_, Some(Page::Library(_) | Page::Search(..) | Page::Recent(_) | Page::Browse(_) | Page::User(_) | Page::Cards(_))));
         let draw = |ui: &mut Ui| match (route, p) {
             (Route::Settings, _) => self.settings(ui),
             (Route::Home(id), _) => self.home(ui, route, id, p),
@@ -202,6 +202,7 @@ impl Desk {
                 Page::List(_) | Page::Album(_) | Page::Artist(_) | Page::Track(_) | Page::Show(..) => self.collection(ui, p),
                 Page::Episode(e) => self.episode(ui, e),
                 Page::User(u) => self.user(ui, route, u),
+                Page::Cards(c) => self.cards_page(ui, c),
                 Page::Files(ts) => self.files(ui, ts),
                 _ => (),
             },
@@ -1014,7 +1015,8 @@ impl Desk {
         let cols = columns(ui);
         let n = first.cards.len();
         let n = if n > cols { n - n % cols } else { n };
-        for (i, b) in cells(ui, n, cols, vec2(12., 8.), ENTRY) {
+        let cells_h = if css::spotify() { 58. } else { ENTRY };
+        for (i, b) in cells(ui, n, cols, vec2(12., 8.), cells_h) {
             let c = &first.cards[i];
             self.entry(ui, i, b, c, self.audio.is_context_active(&c.uri))
         }
@@ -1081,7 +1083,8 @@ impl Desk {
             ui.space(20.);
             section_title(ui, if title.is_empty() { tr("Earlier") } else { &title });
             ui.space(8.);
-            for (n, b) in cells(ui, group.len(), cols, vec2(12., 8.), ENTRY) {
+            let cells_h = if css::spotify() { 58. } else { ENTRY };
+            for (n, b) in cells(ui, group.len(), cols, vec2(12., 8.), cells_h) {
                 let i = &group[n];
                 let round = i.kind == EntityKind::Artist;
                 let c = Card { uri: i.uri.clone(), kind: i.kind, title: i.title.clone(), subtitle: i.subtitle.clone(), art: i.art.clone(), color: i.color, round, track: None };
@@ -1092,6 +1095,9 @@ impl Desk {
         self.paging(ui, r.next_offset, 50)
     }
     fn user(&mut self, ui: &mut Ui, route: &Route, p: &UserProfileView) {
+        if css::spotify() {
+            return self.spotify_user(ui, route, p);
+        }
         ui.spacing = 0.;
         let name = [&p.display_name, &p.username].into_iter().find(|n| !n.is_empty()).map_or(tr("Listener"), String::as_str);
         let (b, z, line) = self.small_head(ui, (&p.image, true, Icon::User), tr("Profile"), name, (30., 22.));
@@ -1105,10 +1111,14 @@ impl Desk {
                 ("playlists", &format_count(lists)),
             ],
         );
-        let quiet = if css::spotify() { WHITE } else { MUTED };
-        text(ui, sub(b, 0., line, w, 20.), &facts, 14., Weight::Regular, quiet);
+        text(ui, sub(b, 0., line, w, 20.), &facts, 14., Weight::Regular, MUTED);
         let about = [&p.pronouns, &p.location].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ");
-        text(ui, sub(b, 0., line + 20., w, 20.), &about, 14., Weight::Regular, quiet);
+        text(ui, sub(b, 0., line + 20., w, 20.), &about, 14., Weight::Regular, MUTED);
+        let uname = if !p.username.is_empty() {
+            p.username.clone()
+        } else {
+            route.uri().strip_prefix("spotify:user:").unwrap_or(route.uri()).to_string()
+        };
         if !p.is_current_user {
             let on = p.is_following;
             if pill(ui, "follow", sub(b, 0., z - 40., 126., 36.), if on { tr("Following") } else { tr("Follow") }, Some(if on { Icon::Check } else { Icon::Plus }), false) {
@@ -1119,15 +1129,166 @@ impl Desk {
                 self.change(ui.ctx, Change::Follow(uri, !on))
             }
         }
+        let _ = uname;
         let bio = strip_html(&p.bio);
         if !bio.is_empty() {
             ui.space(12.);
             self.blurb(ui, "bio", &bio, 3)
         }
-        for (label, cards) in [("Public playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
-            self.shelf_strip(ui, tr(label), cards);
+        if !p.top_artists.is_empty() {
+            self.shelf_strip_with(
+                ui,
+                tr("Top artists this month"),
+                Some(tr("Only visible to you")),
+                &p.top_artists,
+            );
         }
-        if [&p.public_playlists, &p.recent_artists, &p.followers_list, &p.following_list].iter().all(|l| l.is_empty()) {
+        for (label, cards) in [("Public Playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
+            if !cards.is_empty() {
+                self.shelf_strip_with(ui, tr(label), None, cards);
+            }
+        }
+        if [&p.top_artists, &p.public_playlists, &p.recent_artists, &p.followers_list, &p.following_list].iter().all(|l| l.is_empty()) {
+            state(ui, Icon::User, tr("Nothing shared"), tr("This listener has no public playlists"), None);
+        }
+    }
+
+    fn spotify_user(&mut self, ui: &mut Ui, route: &Route, p: &UserProfileView) {
+        ui.spacing = 0.;
+        ui.space(6.);
+        let name = [&p.display_name, &p.username].into_iter().find(|n| !n.is_empty()).map_or(tr("Listener"), String::as_str);
+        // Name bottom sits a little above the avatar bottom, the facts line over its lower edge.
+        let b = self.poster(ui, (&p.image, true, Icon::User), tr("Profile"), name, false, 30.);
+        let (w, bottom) = (b.width(), b.bottom());
+        let lists = p.total_public_playlists.max(p.public_playlists.len() as u64);
+        let uname = if !p.username.is_empty() {
+            p.username.clone()
+        } else {
+            route.uri().strip_prefix("spotify:user:").unwrap_or(route.uri()).to_string()
+        };
+        enum StatLink {
+            Followers,
+            Following,
+        }
+        let mut segs: Vec<(String, Option<StatLink>)> = Vec::new();
+        if lists > 0 {
+            segs.push((tf("{count} Public Playlists", &[("count", &format_count(lists))]), None));
+        }
+        if p.followers > 0 {
+            let link = (!p.followers_list.is_empty()).then_some(StatLink::Followers);
+            segs.push((tf("{count} Followers", &[("count", &format_count(p.followers))]), link));
+        }
+        if p.following > 0 {
+            let link = (!p.following_list.is_empty()).then_some(StatLink::Following);
+            segs.push((tf("{count} Following", &[("count", &format_count(p.following))]), link));
+        }
+        let sy = bottom - 20.;
+        let mut x = b.left();
+        let mut open_people: Option<(String, Vec<Card>)> = None;
+        for (i, (label, link)) in segs.iter().enumerate() {
+            let tw = ui.ctx.measure(label, 12.5, Weight::Regular).x.min((b.right() - x).max(0.));
+            let a = rect(x, sy, tw, 20.);
+            if let Some(kind) = link {
+                let (r, h) = hit(ui, ("profile-stat", i), a, label);
+                text(ui, a, label, 12.5, Weight::Regular, WHITE);
+                if h > 0.01 {
+                    let ly = a.center().y + 12.5 * 0.52 + 1.;
+                    ui.painter().line(vec2(x, ly), vec2(x + tw, ly), 1.2, WHITE.fade(h));
+                }
+                if r.clicked() {
+                    open_people = Some(match kind {
+                        StatLink::Followers => (tr("Followers").to_string(), p.followers_list.clone()),
+                        StatLink::Following => (tr("Following").to_string(), p.following_list.clone()),
+                    });
+                }
+            } else {
+                text(ui, a, label, 12.5, Weight::Regular, MUTED);
+            }
+            x += tw;
+            if i + 1 < segs.len() {
+                let bw = ui.ctx.measure("•", 12.5, Weight::Regular).x;
+                x += 6.;
+                text(ui, rect(x, sy, bw, 20.), "•", 12.5, Weight::Regular, MUTED);
+                x += bw + 6.;
+            }
+        }
+        if let Some((title, cards)) = open_people {
+            self.open_cards_page(ui.ctx, &title, None, &cards);
+        }
+        let about = [&p.pronouns, &p.location].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+        if !about.is_empty() {
+            text(ui, rect(b.left(), sy - 20., w, 20.), &about, 12.5, Weight::Regular, MUTED);
+        }
+        // Below the header's sharp edge, the action row sits in the dark page area.
+        ui.space(46.);
+        let bar = row(ui, 44.);
+        if p.is_current_user {
+            if icon(
+                ui,
+                "profile-settings",
+                sub(bar, 0., 1., 42., 42.),
+                Icon::Gear,
+                tr("Settings"),
+                false,
+            ) {
+                self.go(Route::Settings)
+            }
+            if icon(
+                ui,
+                "profile-more",
+                sub(bar, 46., 1., 42., 42.),
+                Icon::Ellipsis,
+                tr("More options"),
+                false,
+            ) {
+                self.popup(ui.ctx, Menu::Profile { username: uname.clone(), own: true })
+            }
+        } else {
+            let on = p.is_following;
+            if pill(
+                ui,
+                "follow",
+                sub(bar, 0., 4., 126., 36.),
+                if on { tr("Following") } else { tr("Follow") },
+                Some(if on { Icon::Check } else { Icon::Plus }),
+                false,
+            ) {
+                let uri = match route {
+                    Route::User(u) if p.uri.is_empty() => u.clone(),
+                    _ => p.uri.clone(),
+                };
+                self.change(ui.ctx, Change::Follow(uri, !on))
+            }
+            if icon(
+                ui,
+                "profile-more",
+                sub(bar, 136., 1., 42., 42.),
+                Icon::Ellipsis,
+                tr("More options"),
+                false,
+            ) {
+                self.popup(ui.ctx, Menu::Profile { username: uname, own: false })
+            }
+        }
+        let bio = strip_html(&p.bio);
+        if !bio.is_empty() {
+            ui.space(12.);
+            self.blurb(ui, "bio", &bio, 3)
+        }
+        if !p.top_artists.is_empty() {
+            self.shelf_strip_with(
+                ui,
+                tr("Top artists this month"),
+                Some(tr("Only visible to you")),
+                &p.top_artists,
+            );
+        }
+        for (label, cards) in [("Public Playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
+            if !cards.is_empty() {
+                self.shelf_strip_with(ui, tr(label), None, cards);
+            }
+        }
+        if [&p.top_artists, &p.public_playlists, &p.recent_artists, &p.followers_list, &p.following_list].iter().all(|l| l.is_empty()) {
             state(ui, Icon::User, tr("Nothing shared"), tr("This listener has no public playlists"), None);
         }
     }
@@ -1447,7 +1608,7 @@ impl Desk {
             if flat {
                 ui.painter().fill(b.expand(12.), 6., Color::white(0.08 * h))
             }
-            let (size, weight, small) = if flat { (16., Weight::Regular, 14.) } else { (14.5, Weight::Semibold, 13.) };
+            let (size, weight, small) = if flat { (14.5, Weight::Regular, 12.5) } else { (14.5, Weight::Semibold, 13.) };
             d.cover(ui, art.shrink(down * 2.), &c.art, c.round, fallback(c));
             let on = d.audio.is_context_active(&c.uri);
             text(ui, sub(b, 1., w + 7., w - 2., 21.), item_title(&c.uri, &c.title), size, weight, if on { accent_color() } else { WHITE });
@@ -1473,9 +1634,9 @@ impl Desk {
             let line = !flat || matches!(d.route, Route::Recents(_));
             let (x, y, weight) = (if flat { 76. } else { 72. }, if line { 10. } else { 21. }, if flat { Weight::Bold } else { Weight::Semibold });
             let w = w + 72. - x;
-            text(ui, sub(b, x, y, w, 22.), item_title(&c.uri, &c.title), if flat { 14. } else { 15. }, weight, if on { accent_color() } else { WHITE });
+            text(ui, sub(b, x, y, w, 22.), item_title(&c.uri, &c.title), if flat { 12.5 } else { 15. }, weight, if on { accent_color() } else { WHITE });
             if line {
-                text(ui, sub(b, x, 33., w, 19.), &i18n::subtitle(&strip_html(&c.subtitle)), 13., Weight::Regular, MUTED)
+                text(ui, sub(b, x, 33., w, 19.), &i18n::subtitle(&strip_html(&c.subtitle)), if flat { 11.5 } else { 13. }, Weight::Regular, MUTED)
             }
             let a = sub(b, b.width() - 48., 14., 36., 36.);
             if on && h < 0.99 {
@@ -1488,18 +1649,59 @@ impl Desk {
         })
     }
     fn shelf_strip(&mut self, ui: &mut Ui, title: &str, cards: &[Card]) -> bool {
+        self.shelf_strip_with(ui, title, None, cards)
+    }
+    fn shelf_strip_with(&mut self, ui: &mut Ui, title: &str, subtitle: Option<&str>, cards: &[Card]) -> bool {
         if cards.is_empty() {
             return false;
         }
-        ui.space(24.);
+        ui.space(17.);
         // Up to the glass on both sides, where the scroll area of the page ends.
         let (x, clip) = (ui.next_pos().x, ui.clip);
         let rest = if css::spotify() { 0. } else { 6. };
         let bleed = (x - clip.left() - rest, clip.right() - x - ui.available_width() - rest);
         ui.spacing = 8.;
-        let near = self.strip(ui, title, cards, self.look.card, bleed);
+        let near = self.strip(ui, title, subtitle, cards, self.look.card, bleed);
         ui.spacing = 0.;
         near
+    }
+    /// Opens all cards of a shelf on their own page.
+    fn open_cards_page(&mut self, ctx: &mut Context, title: &str, subtitle: Option<&str>, cards: &[Card]) {
+        self.v.card_seq = self.v.card_seq.wrapping_add(1);
+        let route = Route::Cards(format!("cards-{}", self.v.card_seq));
+        self.pages.insert(
+            route.clone(),
+            Arc::new(Page::Cards(CardPage {
+                title: title.to_string(),
+                subtitle: subtitle.unwrap_or("").to_string(),
+                cards: cards.to_vec(),
+            })),
+        );
+        self.go(route);
+        ctx.request_repaint();
+    }
+    fn cards_page(&mut self, ui: &mut Ui, p: &CardPage) {
+        ui.spacing = 0.;
+        let title = row(ui, 36.);
+        text(ui, title, &p.title, section_size(), Weight::Bold, WHITE);
+        if !p.subtitle.is_empty() {
+            let sub = row(ui, 22.);
+            text(ui, sub, &p.subtitle, 12.5, Weight::Regular, MUTED);
+        }
+        ui.space(20.);
+        if p.cards.is_empty() {
+            return;
+        }
+        let gap = self.look.space.max(16.);
+        let w = ui.available_width();
+        let cols = ((w + gap) / (self.look.card + gap)).floor().max(2.) as usize;
+        let cell_w = ((w - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(80.);
+        let tile_h = cell_w + 46.;
+        for (i, b) in cells(ui, p.cards.len(), cols, vec2(gap, gap + 10.), tile_h) {
+            let c = &p.cards[i];
+            self.tile(ui, ("cards-page", i), b, c, self.card_target(c));
+        }
+        ui.space(28.);
     }
     /// Drag and momentum scrolling for a horizontal shelf. Returns its current offset.
     fn strip_scroll(&mut self, ui: &mut Ui, key: &str, view: Rect, max: f32) -> f32 {
@@ -1601,33 +1803,35 @@ impl Desk {
     }
     /// A titled row of tiles that scrolls sideways. `bleed` lets it run past the column on both sides.
     /// Returns whether the row is scrolled all the way to its end.
-    fn strip(&mut self, ui: &mut Ui, title: &str, cards: &[Card], w: f32, bleed: (f32, f32)) -> bool {
+    fn strip(&mut self, ui: &mut Ui, title: &str, subtitle: Option<&str>, cards: &[Card], w: f32, bleed: (f32, f32)) -> bool {
         let gap = self.look.space;
         // Tiles there light up a little past their edge.
-        let pad = if css::spotify() { 12. } else { 0. };
-        let head = row(ui, 34.);
+        let pad = if css::spotify() { 9. } else { 0. };
+        let head_h = if subtitle.is_some() { 48. } else { 34. };
+        let head = row(ui, head_h);
         let a = row(ui, w + 50. + pad * 2.);
         if !head.union(a).intersects(&ui.clip) {
             return false;
         }
         let mut near = false;
-        text(ui, sub(head, 0., 0., head.width() - 90., 34.), tr(title), section_size(), Weight::Bold, WHITE);
+        text(ui, sub(head, 0., 0., head.width() - 96., 32.), tr(title), section_size(), Weight::Bold, WHITE);
+        if let Some(note) = subtitle {
+            text(ui, sub(head, 0., 28., head.width() - 96., 20.), note, 11.5, Weight::Regular, MUTED);
+        }
+        let all_label = tr("Show all");
+        let all_w = ui.ctx.measure(all_label, 12.5, Weight::Semibold).x + 12.;
+        let all_rect = sub(head, head.width() - all_w, if subtitle.is_some() { 12. } else { 4. }, all_w, 28.);
+        let (all_hit, all_hover) = hit(ui, ("strip-all", title), all_rect, all_label);
+        text(ui, all_rect, all_label, 12.5, Weight::Semibold, MUTED.lerp(WHITE, all_hover));
+        let mut open_all = false;
+        if all_hit.clicked() {
+            open_all = true;
+        }
         let content = cards.len() as f32 * (w + gap) - gap;
         let view = rect(a.left() - bleed.0, a.top(), a.width() + bleed.0 + bleed.1, a.height());
         let max = (content - a.width()).max(0.);
         ui.in_rect(("strip", title), view, |ui| {
-            let x = self.strip_scroll(ui, title, view, max);
-            if max > 1. {
-                for (i, ic, label, on) in [(0., Icon::ChevronLeft, "Scroll left", x > 1.), (1., Icon::ChevronRight, "Scroll right", x < max - 1.)] {
-                    let b = sub(head, head.width() - 72. + i * 38., 0., 34., 34.);
-                    if !on {
-                        ui.painter().icon(b.center(), 19., ic, Color::white(0.26))
-                    } else if icon(ui, label, b, ic, tr(label), false) {
-                        let page = ((a.width() + gap) / (w + gap)).floor().max(1.) * (w + gap);
-                        scroll_to(ui, "strip", vec2((x + page * (i * 2. - 1.)).clamp(0., max), 0.))
-                    }
-                }
-            }
+            self.strip_scroll(ui, title, view, max);
             ScrollArea::horizontal().id("strip").height(view.height()).show(ui, |ui| {
                 ui.spacing = 0.;
                 let area = ui.allocate(vec2(content + bleed.0 + bleed.1, view.height()));
@@ -1642,7 +1846,40 @@ impl Desk {
             near = x > 1.
                 && content > a.width()
                 && x + a.width() >= content - 4. * (w + gap);
+            if max > 1. {
+                let hovered = self.over(ui, view) || self.v.strip_drag.as_ref().is_some_and(|d| d.key == title && d.active);
+                let arrows_id = ui.make_id(("strip-arrows", title));
+                let shown = ui.ctx.animate_bool(arrows_id, hovered, Tuning::SNAP);
+                if shown > 0.01 {
+                    if shown < 0.999 && hovered {
+                        ui.ctx.request_repaint();
+                    }
+                    let cy = view.top() + pad + w * 0.5;
+                    let page = ((a.width() + gap) / (w + gap)).floor().max(1.) * (w + gap);
+                    if x > 1. {
+                        let b = rect(view.left() + 8., cy - 18., 36., 36.);
+                        let (r, hv) = hit(ui, ("strip-prev", title), b, tr("Scroll left"));
+                        ui.painter().fill(b, Corner::Capsule, Color::black(0.6 + 0.2 * hv).fade(shown));
+                        ui.painter().icon(b.center(), 18., Icon::ChevronLeft, Color::white(0.72 + 0.28 * hv).fade(shown));
+                        if r.clicked() {
+                            scroll_to(ui, "strip", vec2((x - page).clamp(0., max), 0.))
+                        }
+                    }
+                    if x < max - 1. {
+                        let b = rect(view.right() - 44., cy - 18., 36., 36.);
+                        let (r, hv) = hit(ui, ("strip-next", title), b, tr("Scroll right"));
+                        ui.painter().fill(b, Corner::Capsule, Color::black(0.6 + 0.2 * hv).fade(shown));
+                        ui.painter().icon(b.center(), 18., Icon::ChevronRight, Color::white(0.72 + 0.28 * hv).fade(shown));
+                        if r.clicked() {
+                            scroll_to(ui, "strip", vec2((x + page).clamp(0., max), 0.))
+                        }
+                    }
+                }
+            }
         });
+        if open_all {
+            self.open_cards_page(ui.ctx, title, subtitle, cards);
+        }
         near
     }
     /// The pointer is over `a` and nothing floats in between, whichever widget inside takes the press.

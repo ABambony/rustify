@@ -19,7 +19,9 @@ const BLACK: Color = Color::hex(0);
 
 /// Size of the cover in a page head that is `w` wide.
 pub fn head_cover(w: f32) -> f32 {
-    if w < 560. { 128. } else if w < 860. { 180. } else { 232. }
+    // Content in the Spotify skin matches its desktop sizes at the physical pixels
+    // of the layout (the window supplies the larger interface points).
+    if w < 560. { 115. } else if w < 860. { 162. } else { 208. }
 }
 fn slab(id: &str, a: Rect) -> Panel {
     let plain = Material { tint: Some(PANEL), shadow: 0., ..Material::REGULAR };
@@ -97,10 +99,11 @@ impl Desk {
         if !full_page {
             match song.as_ref().filter(|_| lyrics_mode) {
                 Some(song) => self.lyrics_page(ctx, main, song, 1. - expand),
-                None => self.content(ctx, main.shrink2(vec2(SIDE, 0.)), (1. - expand * 2.).max(0.), (SIDE, 32.), (0., 0.), 1., 0.),
+                None => self.content(ctx, main.shrink2(vec2(SIDE + 24., 0.)), (1. - expand * 2.).max(0.), (SIDE, 32.), (0., 0.), 1., 0.),
             }
             // After the page, whose scroll position it follows. It lies in the background all the same.
             self.page_panel(ctx, main, 1. - expand);
+            self.profile_sticky(ctx, main, 1. - expand);
             self.v.page_targets = self.v.right_targets.len();
         } else {
             self.v.page_targets = 0;
@@ -149,6 +152,49 @@ impl Desk {
         let (hue, sat, value) = Color::hex(hex).to_hsv();
         Color::from_hsv(hue, sat, value.clamp(0.25, 0.62))
     }
+    /// Compact sticky title bar that fades in over the page as a profile scrolls.
+    fn profile_sticky(&mut self, ctx: &mut Context, main: Rect, shown: f32) {
+        if shown < 0.5 {
+            return;
+        }
+        let name = match self.pages.get(&self.route).map(AsRef::as_ref) {
+            Some(Page::User(p)) if !p.display_name.is_empty() => p.display_name.clone(),
+            Some(Page::User(p)) if !p.username.is_empty() => p.username.clone(),
+            Some(Page::User(_)) => tr("Listener").to_string(),
+            _ => return,
+        };
+        let header = SIDE + 6. + head_cover(main.width() - 2. * SIDE) + 22.;
+        let start = header - 10.;
+        let end = header + 70.;
+        let t = ((self.v.page_scroll - start) / (end - start)).clamp(0., 1.);
+        if t <= 0.001 {
+            return;
+        }
+        if t < 1. {
+            ctx.request_repaint();
+        }
+        let t = t * t * (3. - 2. * t);
+        let height = 58.;
+        let bar = Rect { min: vec2(main.left(), main.top()), max: vec2(main.right(), main.top() + height) };
+        let layer = ctx.layer(Id::new("profile-sticky"), Order::Bar);
+        let screen = ctx.screen;
+        {
+            let mut p = ctx.painter(layer, screen);
+            let mask = p.add_mask(main, 8., false, Feather::default());
+            p.with_mask(mask, |p| {
+                p.fill(bar, 0., Color::hex(0x202020).fade(shown * t));
+            });
+        }
+        let mut ui = Ui::new(ctx, layer, Id::new("profile-sticky-ui"), bar);
+        ui.clip = bar;
+        ui.opacity = shown * t;
+        ui.spacing = 0.;
+        let title = Rect {
+            min: vec2(main.left() + SIDE + 24., main.top()),
+            max: vec2(main.right() - SIDE - 24., main.top() + height),
+        };
+        text(&mut ui, title, &name, 21.5, Weight::Bold, WHITE);
+    }
     /// The panel under the page, tinted by the page down to where its songs begin.
     fn page_panel(&mut self, ctx: &mut Context, a: Rect, shown: f32) {
         let page = self.pages.get(&self.route).cloned();
@@ -184,9 +230,15 @@ impl Desk {
                 }
             };
             let half = tint.lerp(BLACK, 0.5);
-            if head > 0. {
-                shade(0., head, tint, half);
-                shade(head, 232., half, PANEL)
+            if matches!(page.as_deref(), Some(Page::User(_))) && head > 0. {
+                // Spotify's profile header is a grey gradient that ends in a sharp edge,
+                // with the dark page colour fading in below it.
+                let header = SIDE + 6. + head_cover(a.width() - 2. * SIDE) + 22.;
+                shade(0., header, Color::hex(0x565656), Color::hex(0x2b2b2b));
+                shade(header, 230., Color::hex(0x202020), PANEL);
+            } else if head > 0. {
+                shade(0., head + 1., tint, half);
+                shade(head, 233., half, PANEL)
             } else {
                 shade(0., 332., tint, PANEL)
             }
@@ -476,7 +528,7 @@ impl Desk {
         self.hero_cover(ui, sub(a, 0., 0., z, z), art, round, fallback);
         let b = Rect { min: vec2(a.left() + z + 24., a.top()), max: a.max };
         let w = b.width();
-        let sizes = if z > 200. { [96., 72., 48.] } else if z > 140. { [64., 48., 32.] } else { [40., 32., 24.] };
+        let sizes = if z > 180. { [86., 65., 43.] } else if z > 130. { [58., 43., 29.] } else { [36., 29., 22.] };
         let one = sizes.into_iter().find(|s| ui.ctx.measure(title, *s, Weight::Black).x <= w);
         let l = clamp(ui, title, one.unwrap_or(sizes[2]), Weight::Black, w, if one.is_some() { 1 } else { 2 });
         let y = a.bottom() - below - l.size.y;
@@ -486,7 +538,7 @@ impl Desk {
             verified_badge(ui, vec2(b.left() + 11., y - 12.), 22.);
             x = 30.
         }
-        text(ui, rect(b.left() + x, y - 24., w - x, 24.), kind, 14., Weight::Medium, WHITE);
+        text(ui, rect(b.left() + x, y - 13., w - x, 22.), kind, 12.5, Weight::Medium, WHITE);
         rect(b.left(), a.bottom() - below, w, below)
     }
     pub fn spotify_head(&mut self, ui: &mut Ui, h: &Head, order: Option<&[usize]>) {
@@ -499,7 +551,7 @@ impl Desk {
             _ => tr("Playlist"),
         };
         let w = ui.available_width() - head_cover(ui.available_width()) - 24.;
-        let about = (!h.text.is_empty() && kind == tr("Playlist")).then(|| clamp(ui, &h.text, 14., Weight::Regular, w, 2));
+        let about = (!h.text.is_empty() && kind == tr("Playlist")).then(|| clamp(ui, &h.text, 12.5, Weight::Regular, w, 2));
         let tall = about.as_ref().map_or(0., |l| l.size.y + 6.);
         let icon = if h.liked { Icon::Heart } else { Icon::Music };
         let b = self.poster(ui, (h.art, h.round, icon), kind, h.title, h.verified, 32. + tall);
@@ -514,23 +566,23 @@ impl Desk {
                 let name = if user.display_name.is_empty() { tr("You") } else { &user.display_name };
                 self.cover(ui, sub(line, 0., 0., 24., 24.), &user.avatar, true, Icon::User);
                 let by = tr("Mixed by");
-                let intro = ui.ctx.measure(by, 14., Weight::Regular).x + 5.;
-                text(ui, sub(line, 28., 0., intro, 24.), by, 14., Weight::Regular, MUTED);
+                let intro = ui.ctx.measure(by, 12.5, Weight::Regular).x + 5.;
+                text(ui, sub(line, 28., 0., intro, 24.), by, 12.5, Weight::Regular, MUTED);
                 let left = 28. + intro;
-                let width = ui.ctx.measure(name, 14., Weight::Bold).x.min((w - left) * 0.6);
-                if link_text_ex(ui, "mixer", sub(line, left, 0., width + 1., 24.), name, 14., Weight::Bold, WHITE).0 {
+                let width = ui.ctx.measure(name, 12.5, Weight::Bold).x.min((w - left) * 0.6);
+                if link_text_ex(ui, "mixer", sub(line, left, 0., width + 1., 24.), name, 12.5, Weight::Bold, WHITE).0 {
                     self.go(Route::User(format!("spotify:user:{}", user.username)));
                 }
                 x = left + width;
             }
         } else if !h.artists.is_empty() {
             let names: Vec<_> = h.artists.iter().map(|a| a.name.as_str()).collect();
-            x = ui.ctx.measure(&names.join(", "), 14., Weight::Bold).x.min(w * 0.6);
+            x = ui.ctx.measure(&names.join(", "), 12.5, Weight::Bold).x.min(w * 0.6);
             let t = Track { artists: h.artists.to_vec(), ..Default::default() };
-            self.artist_line_in(ui, ui.make_id("by"), sub(line, 0., 0., x + 2., 24.), &t, 14., Weight::Bold, WHITE);
+            self.artist_line_in(ui, ui.make_id("by"), sub(line, 0., 0., x + 2., 24.), &t, 12.5, Weight::Bold, WHITE);
         } else if !h.owner.is_empty() {
-            x = ui.ctx.measure(h.owner, 14., Weight::Bold).x.min(w * 0.6);
-            if link_text_ex(ui, "owner", sub(line, 0., 0., x + 1., 24.), h.owner, 14., Weight::Bold, WHITE).0 {
+            x = ui.ctx.measure(h.owner, 12.5, Weight::Bold).x.min(w * 0.6);
+            if link_text_ex(ui, "owner", sub(line, 0., 0., x + 1., 24.), h.owner, 12.5, Weight::Bold, WHITE).0 {
                 self.go(Route::User(format!("spotify:user:{}", h.owner_id)))
             }
         }
@@ -546,7 +598,7 @@ impl Desk {
         } else {
             h.facts.join(" • ")
         };
-        text(ui, sub(line, x, 0., w - x, 24.), &format!("{more}{facts}"), 14., Weight::Regular, WHITE);
+        text(ui, sub(line, x, 0., w - x, 24.), &format!("{more}{facts}"), 12.5, Weight::Regular, WHITE);
         ui.space(SIDE * 2.);
         let a = row(ui, 56.);
         self.v.head_actions = a;

@@ -394,6 +394,11 @@ pub struct UserProfileView {
     pub followers_list: Vec<Card>,
     pub following_list: Vec<Card>,
     pub recent_artists: Vec<Card>,
+    /// Top artists of the last month; fetched for the listener's own profile.
+    pub top_artists: Vec<Card>,
+    pub edit_profile_disabled: bool,
+    pub edit_name_disabled: bool,
+    pub edit_image_disabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -3025,13 +3030,25 @@ fn proto_string(fields: &[Field<'_>], num: u32) -> String {
         .unwrap_or_default()
 }
 
+/// Turns Spotify's image URIs (`spotify:image:<id>`, `spotify:mosaic:<ids>`) into CDN URLs.
+pub fn image_url(url: &str) -> String {
+    if let Some(id) = url.strip_prefix("spotify:image:") {
+        return format!("https://i.scdn.co/image/{id}");
+    }
+    if let Some(parts) = url.strip_prefix("spotify:mosaic:") {
+        let joined: String = parts.split(':').collect();
+        return format!("https://mosaic.scdn.co/300/{joined}");
+    }
+    url.to_string()
+}
+
 fn card_from_url(uri: String, title: String, subtitle: String, url: &str, round: bool) -> Card {
     let art = if url.is_empty() {
         ImageSet::default()
     } else {
         ImageSet {
             sources: vec![ImageSource {
-                url: url.to_string(),
+                url: image_url(url),
                 width: Some(640),
                 height: Some(640),
             }],
@@ -3118,7 +3135,7 @@ pub fn parse_profile_view(bytes: &[u8]) -> Result<UserProfileView, SpotifyError>
             } else {
                 ImageSet {
                     sources: vec![ImageSource {
-                        url,
+                        url: image_url(&url),
                         width: Some(640),
                         height: Some(640),
                     }],
@@ -3138,6 +3155,9 @@ pub fn parse_profile_view(bytes: &[u8]) -> Result<UserProfileView, SpotifyError>
         pronouns: proto_string(&fields, 25),
         location: proto_string(&fields, 26),
         bio: proto_string(&fields, 27),
+        edit_profile_disabled: first_varint(&fields, 12).unwrap_or(0) != 0,
+        edit_name_disabled: first_varint(&fields, 29).unwrap_or(0) != 0,
+        edit_image_disabled: first_varint(&fields, 30).unwrap_or(0) != 0,
         ..Default::default()
     };
     for f in &fields {
@@ -3162,6 +3182,81 @@ pub fn parse_profile_view(bytes: &[u8]) -> Result<UserProfileView, SpotifyError>
         .unwrap_or(view.public_playlists.len() as u64)
         .max(view.public_playlists.len() as u64);
     Ok(view)
+}
+
+/// Parses the top artists of `userTopContent` (affinity, short term).
+pub fn parse_top_artists(v: &Value) -> Vec<Card> {
+    let Some(items) = v
+        .pointer("/data/me/profile/topArtists/items")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let a = item.get("data").unwrap_or(item);
+            if a.get("__typename").and_then(Value::as_str) != Some("Artist") {
+                return None;
+            }
+            let uri = a.get("uri").and_then(Value::as_str)?.to_string();
+            let title = a
+                .pointer("/profile/name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut art = a
+                .pointer("/visuals/avatarImage")
+                .map(image_set_from_sources)
+                .unwrap_or_default();
+            for source in &mut art.sources {
+                source.url = image_url(&source.url);
+            }
+            Some(Card {
+                uri,
+                kind: EntityKind::Artist,
+                title: if title.is_empty() {
+                    "Unknown artist".into()
+                } else {
+                    title
+                },
+                subtitle: "Artist".into(),
+                art,
+                color: None,
+                round: true,
+                track: None,
+            })
+        })
+        .collect()
+}
+
+/// Loads the listener's most played artists of the last month for the profile page.
+pub async fn load_user_top_artists(
+    pf: &Pathfinder,
+    limit: u64,
+) -> Result<Vec<Card>, SpotifyError> {
+    let v = pf
+        .web(
+            "userTopContent",
+            serde_json::json!({
+                "includeTopArtists": true,
+                "topArtistsInput": {
+                    "offset": 0,
+                    "limit": limit,
+                    "sortBy": "AFFINITY",
+                    "timeRange": "SHORT_TERM"
+                },
+                "includeTopTracks": false,
+                "topTracksInput": {
+                    "offset": 0,
+                    "limit": 0,
+                    "sortBy": "AFFINITY",
+                    "timeRange": "SHORT_TERM"
+                }
+            }),
+        )
+        .await?;
+    Ok(parse_top_artists(&v))
 }
 
 /// Loads a public Spotify profile (header, public playlists, followers and
@@ -3994,7 +4089,7 @@ mod tests {
         let mut playlist = Vec::new();
         field_string(&mut playlist, 1, "spotify:playlist:p1");
         field_string(&mut playlist, 2, "Mix");
-        field_string(&mut playlist, 3, "https://img/p");
+        field_string(&mut playlist, 3, "spotify:mosaic:aa:bb:cc:dd");
         field_string(&mut playlist, 5, "Owner");
         let mut main = Vec::new();
         field_string(&mut main, 1, "spotify:user:bob");
@@ -4018,6 +4113,10 @@ mod tests {
         assert!(view.is_following);
         assert!(view.is_verified);
         assert_eq!(view.public_playlists.len(), 1);
+        assert_eq!(
+            view.public_playlists[0].art.sources[0].url,
+            "https://mosaic.scdn.co/300/aabbccdd"
+        );
         assert_eq!(view.public_playlists[0].subtitle, "Owner");
         assert_eq!(view.total_public_playlists, 3);
         assert_eq!(view.pronouns, "he/him");
@@ -4034,5 +4133,35 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].kind, EntityKind::Artist);
         assert!(cards[0].round);
+        assert_eq!(image_url("spotify:image:abc"), "https://i.scdn.co/image/abc");
+        assert_eq!(
+            image_url("spotify:mosaic:aa:bb:cc"),
+            "https://mosaic.scdn.co/300/aabbcc"
+        );
+        assert_eq!(image_url("https://img/x"), "https://img/x");
+    }
+
+    #[test]
+    fn parses_top_artists_from_profile_query() {
+        let v = serde_json::json!({
+            "data": {"me": {"profile": {"topArtists": {"items": [
+                {"data": {
+                    "__typename": "Artist",
+                    "uri": "spotify:artist:a1",
+                    "profile": {"name": "One"},
+                    "visuals": {"avatarImage": {"sources": [
+                        {"url": "spotify:image:abc", "width": 300, "height": 300}
+                    ]}}
+                }},
+                {"data": {"__typename": "Track"}}
+            ]}}}}
+        });
+        let cards = parse_top_artists(&v);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].uri, "spotify:artist:a1");
+        assert_eq!(cards[0].title, "One");
+        assert_eq!(cards[0].kind, EntityKind::Artist);
+        assert!(cards[0].round);
+        assert_eq!(cards[0].art.sources[0].url, "https://i.scdn.co/image/abc");
     }
 }
