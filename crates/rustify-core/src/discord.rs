@@ -44,19 +44,14 @@ impl DiscordActivity {
 
     /// Builds an activity for a track/position; the timer is adjusted by the
     /// current playback position so Discord shows the right elapsed time.
-    pub fn for_track(track: &Track, position_ms: u64, duration_ms: u64, paused: bool) -> Self {
-        let start_timestamp = if !paused {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Some(now.saturating_sub(position_ms / 1000))
-        } else {
-            None
-        };
-        let end_timestamp = start_timestamp
-            .filter(|_| duration_ms > position_ms)
-            .map(|start| start.saturating_add(duration_ms / 1000));
+    pub fn for_track(track: &Track, position_ms: u64, duration_ms: u64) -> Self {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let start = now.saturating_sub(position_ms / 1000);
+        let end_timestamp = (duration_ms > position_ms)
+            .then(|| start.saturating_add(duration_ms / 1000));
         let link = public_link(&track.uri);
         let cover = link
             .as_ref()
@@ -69,16 +64,10 @@ impl DiscordActivity {
                             && id.bytes().all(|c| c.is_ascii_alphanumeric())
                     })
             });
-        let artists = track.artist_names.trim();
-        let state = match (paused, artists.is_empty()) {
-            (true, true) => "Paused".into(),
-            (true, false) => format!("Paused · {artists}"),
-            _ => artists.to_owned(),
-        };
         Self {
             details: track.title.clone(),
-            state,
-            start_timestamp,
+            state: track.artist_names.trim().to_owned(),
+            start_timestamp: Some(start),
             end_timestamp,
             cover,
             link,
@@ -111,10 +100,6 @@ impl DiscordPresence {
     }
 
     pub fn set(&self, activity: DiscordActivity) {
-        let _ = self.tx.send(Some(activity));
-    }
-
-    pub fn set_paused(&self, activity: DiscordActivity) {
         let _ = self.tx.send(Some(activity));
     }
 
@@ -839,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn listening_activity_and_pause() {
+    fn listening_activity() {
         let track = Track {
             uri: "spotify:track:0123456789abcdefghijkL".into(),
             title: "Test track".into(),
@@ -856,7 +841,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let activity = DiscordActivity::for_track(&track, 25_000, 180_000, false);
+        let activity = DiscordActivity::for_track(&track, 25_000, 180_000);
         let json = activity_json(&activity, None);
         assert_eq!(
             json["assets"]["large_image"],
@@ -877,20 +862,14 @@ mod tests {
             activity.end_timestamp.unwrap() - activity.start_timestamp.unwrap(),
             180
         );
-        let long_tail = DiscordActivity::for_track(&track, 25_000, 180_900, false);
+        let long_tail = DiscordActivity::for_track(&track, 25_000, 180_900);
         assert_eq!(long_tail.end_timestamp.unwrap() - long_tail.start_timestamp.unwrap(), 180);
-        let paused = activity_json(
-            &DiscordActivity::for_track(&track, 25_000, 180_000, true),
-            None,
-        );
-        assert!(paused.get("timestamps").is_none());
-        assert_eq!(paused["state"], "Paused · Artist");
-        assert_eq!(paused["buttons"], json["buttons"]);
+        assert_eq!(json["state"], "Artist");
         let local = Track {
             uri: "spotify:local:private".into(),
             ..track
         };
-        let local = activity_json(&DiscordActivity::for_track(&local, 0, 0, false), None);
+        let local = activity_json(&DiscordActivity::for_track(&local, 0, 0), None);
         assert_eq!(local["buttons"], json["buttons"]);
         assert!(local.get("details_url").is_none());
         assert!(local["assets"].get("large_url").is_none());
