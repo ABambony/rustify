@@ -15,6 +15,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
       - id: meta
@@ -22,6 +23,11 @@ jobs:
           VERSION=$(grep '^version = "' Cargo.toml | head -1 | cut -d'"' -f2)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "Building Rustify $VERSION"
 
   windows:
@@ -142,7 +148,7 @@ jobs:
           name: snap
           path: dist/linux/*.snap
       - name: Publish to Snap Store
-        if: steps.creds.outputs.available == 'true'
+        if: steps.creds.outputs.available == 'true' && needs.version.outputs.prerelease != 'true'
         uses: snapcore/action-publish@v1
         env:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
@@ -218,22 +224,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
+          FLAGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            FLAGS=(--prerelease --latest=false)
+          fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "Rustify ${VERSION}" --notes-file RELEASE_NOTES.md
+              --title "Rustify ${VERSION}" --notes-file RELEASE_NOTES.md "${FLAGS[@]}"
             gh release upload "$TAG" release-final/* --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" release-final/* \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "Rustify ${VERSION}" \
-              --notes-file RELEASE_NOTES.md
+              --notes-file RELEASE_NOTES.md \
+              "${FLAGS[@]}"
           fi
       - uses: actions/checkout@v4
+        if: ${{ needs.version.outputs.prerelease != 'true' }}
         with:
           ref: ${{ github.event.repository.default_branch }}
       - name: Point README downloads at the latest published release
+        if: ${{ needs.version.outputs.prerelease != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -247,6 +261,7 @@ jobs:
 
   aur:
     needs: [version, release]
+    if: ${{ needs.version.outputs.prerelease != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check AUR credentials

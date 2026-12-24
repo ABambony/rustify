@@ -1,24 +1,26 @@
-# Rustify 0.1.8
+# Rustify 0.2.0-alpha.1
+
+Alpha pre-release with everything added since 0.1.8. Expect hotfixes before a stable 0.2.0. In-app updates stay on the stable 0.1.8 channel, so download this build manually.
 
 ## What’s new
 
-- Localized interface in English, Русский, Polski, Deutsch and Español with a language picker, Custom CSS and theme settings, playlist sorting (title, artist, album, added date, duration and custom order), a localized date-added column in Liked Songs, explicit-content E badges, refined track rows and a drag-reorderable compact queue.
-- Playback and search upgrades: official track relinking for explicit and clean editions while keeping the requested track in the UI, fresher auth-token handling with refresh/retry fixes, streaming-quality selection with lossless fallback, pinned search filters with infinite scroll, deduplicated search history, restored player state and complete loading of long albums.
-- Platform and reliability fixes: the macOS tray build is repaired, Wayland now closes and quits cleanly, Linux returns large temporary decode buffers to the system, Windows gets its taskbar icon and GPU choice fixed, update restarts quit the old copy reliably, and equalizer controls, installer labels and remaining untranslated strings are cleaned up.
+- **Spotify-style interface and playback:** Spotify desktop skin with sidebar, side panel strip/peek/resize, scroll bars, page edges, profile header and now-playing view; Home keeps its place while you are away, shelves drag-scroll with inertia, and cover morphs, page transitions and mini-player layout match the new interface; Mix adds BPM/key/beat analysis, crossfade transition editor and preview, BPM/key in the player bar, A/B repeat, progressive playback, streaming-quality and lossless fixes, equalizer polish and more reliable audio.
+- **Lyrics and downloads:** karaoke word sweep from LRCLIB timings with furigana and romanization, simultaneous overlapping duet lines, LRC word tags/offset, OpenLyrics XML, a timing fallback for plain matches and the same word animation in the mini-player; offline playlist and album downloads with saved library fallback and progress UI, Spotify-style download from the album menu, green downloaded badges on saved track rows, clean Vorbis Ogg export that standard players accept, and safe cleanup of incomplete downloads.
+- **Local files, platforms and fixes:** drop audio files on the window, local tags including Windows-1251, custom playlist covers, global hotkeys and proxy settings; French and Indonesian localization, podcast sorting; Windows taskbar thumbnail buttons and SMTC artwork, macOS Now Playing metadata, titlebar and Keychain sessions, Linux PipeWire/PulseAudio, MPRIS2 volume and Wayland clipboard, plus tray, single-instance, packaging and auto-updater fixes.
 
-## Updating from 0.1.7
+## Updating from 0.1.8
 
-Choose **Update Now** when prompted or open **Settings → Check for updates**.
+This alpha is a manual download. Open **Settings → Check for updates** only after a stable release is published.
 
 ## Downloads
 
 | Platform | Files |
 | --- | --- |
-| Windows x64 | `Rustify-0.1.8-windows-x86_64-Setup.exe` (installer) or `Rustify-0.1.8-windows-x86_64.exe` (portable) |
-| macOS 12+ (Apple Silicon and Intel) | `Rustify-0.1.8-macos-universal.dmg` or `.zip` |
+| Windows x64 | `Rustify-0.2.0-alpha.1-windows-x86_64-Setup.exe` (installer) or `Rustify-0.2.0-alpha.1-windows-x86_64.exe` (portable) |
+| macOS 12+ (Apple Silicon and Intel) | `Rustify-0.2.0-alpha.1-macos-universal.dmg` or `.zip` |
 | Linux x86_64 (glibc 2.39+) | `.deb`, `.rpm`, Arch `.pkg.tar.zst`, AppImage, `.tar.gz`, or the standalone binary |
 | NixOS / Nix | `nix run github:Davidonchik/rustify` or `nix profile install github:Davidonchik/rustify` |
 
-The macOS app is ad-hoc signed. See the [macOS guide](https://github.com/Davidonchik/rustify/blob/v0.1.8/MACOS.md#running-on-a-mac) for first-launch instructions.
+The macOS app is ad-hoc signed. See the [macOS guide](https://github.com/Davidonchik/rustify/blob/v0.2.0-alpha.1/MACOS.md#running-on-a-mac) for first-launch instructions.
 
-[Full changelog](https://github.com/Davidonchik/rustify/compare/v0.1.7...v0.1.8) · [License and third-party resources](https://github.com/Davidonchik/rustify/tree/v0.1.8#license-and-third-party-resources)
+[Full changelog](https://github.com/Davidonchik/rustify/compare/v0.1.8...v0.2.0-alpha.1) · [License and third-party resources](https://github.com/Davidonchik/rustify/tree/v0.2.0-alpha.1#license-and-third-party-resources)
