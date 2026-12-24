@@ -711,6 +711,9 @@ impl Desk {
     /// The search field: debounced, opens pasted links, Enter keeps the query.
     pub fn search_box(&mut self, ui: &mut Ui, w: f32, hint: &str) {
         let submit = ui.ctx.input.key(Key::Enter) && !self.dj.editing && self.v.menu.is_none();
+        // The icon and the margins of the field take 50 points.
+        let short = fitted(ui, hint, &TextStyle::new(ui.ctx.theme.body_size), w - 50.);
+        let hint = short.as_ref().map_or(hint, |t| t.as_str());
         let r = ui.add(TextEdit::new(&mut self.v.query).search().hint(hint).width(w));
         ui.ctx.access_label(r.id, tr("Search"));
         self.v.search_rect = r.rect;
@@ -818,8 +821,10 @@ impl Desk {
                 })
             }
             let a = sub(ui.available(), 0., 8., ui.available_width(), 32.);
-            browse = chip(ui, "browse", sub(a, 6., 0., 142., 32.), tr("Browse categories"), 13., false);
-            clear = !items.is_empty() && chip(ui, "clear", sub(a, 156., 0., 64., 32.), tr("Clear"), 13., false)
+            let w = button_width(ui, tr("Browse categories"), 13., 28., 142.);
+            let clear_w = button_width(ui, tr("Clear"), 13., 28., 64.);
+            browse = chip(ui, "browse", sub(a, 6., 0., w, 32.), tr("Browse categories"), 13., false);
+            clear = !items.is_empty() && chip(ui, "clear", sub(a, w + 14., 0., clear_w, 32.), tr("Clear"), 13., false)
         });
         if let Some(uri) = gone {
             self.remove_history_item(&uri)

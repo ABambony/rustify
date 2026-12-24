@@ -1031,13 +1031,20 @@ impl Desk {
         }
         ui.space(8.);
         let a = row(ui, 36.);
-        if pill(ui, "add", sub(a, 0., 0., 126., 36.), tr("Add folder"), Some(Icon::Plus), false) {
+        let add = button_width(ui, tr("Add folder"), 14., 51., 126.);
+        let label = if self.v.scanning { tr("Scanning…") } else { tr("Rescan") };
+        let rescan = button_width(ui, label, 14., 51., 118.);
+        // The filter needs its 120 points more than this button its words.
+        let words = a.width() >= add + rescan + 144.;
+        let rescan = if words { rescan } else { 36. };
+        if pill(ui, "add", sub(a, 0., 0., add, 36.), tr("Add folder"), Some(Icon::Plus), false) {
             self.jobs.pick_folder()
         }
-        if pill(ui, "rescan", sub(a, 134., 0., 118., 36.), if self.v.scanning { tr("Scanning…") } else { tr("Rescan") }, Some(Icon::Repeat), false) {
+        let b = sub(a, add + 8., 0., rescan, 36.);
+        if if words { pill(ui, "rescan", b, label, Some(Icon::Repeat), false) } else { icon(ui, "rescan", b, Icon::Repeat, label, false) } {
             self.scan()
         }
-        let w = (a.width() - 268.).clamp(120., 320.);
+        let w = (a.width() - add - rescan - 24.).clamp(120., 320.);
         self.v.editing |= ui.in_rect("local-filter", sub(a, a.width() - w, 0., w, 36.), |ui| ui.add(TextEdit::new(&mut self.v.local_filter).search().hint(tr("Filter")).width(w)).focused);
         ui.space(12.);
         let q = self.v.local_filter.trim().to_lowercase();
@@ -1091,12 +1098,18 @@ impl Desk {
                 self.v.lang_at = ui.ctx.time.max(0.001);
                 self.save();
                 crate::tray::refresh_language();
+                // Spotify's own titles are in the old language.
+                self.pages.retain(|r, _| matches!(r, Route::Profile | Route::Library(_)));
+                self.loading.clear();
+                self.errors.clear();
+                self.reload(Route::library());
                 ui.ctx.request_repaint();
             }
         }
         ui.space(8.);
         let a = row(ui, 94.);
         surface(ui, a, 23., 0.);
+        let exit = button_width(ui, tr("Sign out"), 14., 32., 118.);
         if let Some(p) = self.pages.get(&Route::Profile).cloned() {
             if let Page::Profile(user) = p.as_ref() {
                 self.cover(
@@ -1108,7 +1121,7 @@ impl Desk {
                 );
                 text(
                     ui,
-                    sub(a, 98., 14., a.width() - 255., 36.),
+                    sub(a, 98., 14., a.width() - exit - 137., 36.),
                     &user.display_name,
                     22.,
                     Weight::Bold,
@@ -1121,7 +1134,7 @@ impl Desk {
                 };
                 text(
                     ui,
-                    sub(a, 98., 49., a.width() - 255., 25.),
+                    sub(a, 98., 49., a.width() - exit - 137., 25.),
                     &status,
                     14.,
                     Weight::Regular,
@@ -1141,7 +1154,7 @@ impl Desk {
         if pill(
             ui,
             "exit",
-            sub(a, a.width() - 137., 28., 118., 38.),
+            sub(a, a.width() - 19. - exit, 28., exit, 38.),
             tr("Sign out"),
             None,
             false,
@@ -1517,7 +1530,7 @@ impl Desk {
             let a = row(ui, 26.);
             for (n, (key, what)) in pair.iter().enumerate() {
                 let x = n as f32 * half;
-                text(ui, sub(a, x, 0., 98., 26.), key, 14., Weight::Medium, WHITE);
+                text(ui, sub(a, x, 0., 98., 26.), tr(key), 14., Weight::Medium, WHITE);
                 text(ui, sub(a, x + 102., 0., half - 110., 26.), tr(what), 14., Weight::Regular, MUTED);
             }
         }

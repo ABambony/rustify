@@ -1805,11 +1805,12 @@ fn sign_out_dialog(
 }
 
 fn buttons(ui: &mut Ui, a: Rect, ok: &str, close: &mut bool) -> bool {
-    let b = rect(a.right() - 114., a.bottom() - 39., 114., 39.);
+    let w = button_width(ui, ok, 14., 32., 114.);
+    let b = rect(a.right() - w, a.bottom() - 39., w, 39.);
     if pill(
         ui,
         "cancel",
-        b.translate(vec2(-126., 0.)),
+        b.translate(vec2(-w - 12., 0.)),
         tr("Cancel"),
         None,
         false,

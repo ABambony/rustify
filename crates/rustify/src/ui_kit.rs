@@ -190,35 +190,39 @@ pub fn text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color) 
 pub fn center(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color) {
     draw_text(ui, a, s, size, weight, themed_text_color(c), true)
 }
+/// `s` cut to `w` with an ellipsis, or nothing when it fits as it is.
+pub fn fitted(ui: &mut Ui, s: &str, style: &TextStyle, w: f32) -> Option<std::rc::Rc<String>> {
+    if ui.layout_text(s, style).size.x <= w + 0.05 {
+        return None;
+    }
+    let id = Id::new(("fit", s, style.size.to_bits(), style.weight, w.to_bits()));
+    Some(ui
+        .ctx
+        .try_get::<std::rc::Rc<String>>(id)
+        .unwrap_or_else(|| {
+            let (mut low, mut high) = (0, s.chars().count());
+            while low < high {
+                let n = (low + high).div_ceil(2);
+                let t = format!("{}…", s.chars().take(n).collect::<String>());
+                if ui.layout_text(&t, style).size.x <= w.floor() {
+                    low = n
+                } else {
+                    high = n - 1
+                }
+            }
+            let t = std::rc::Rc::new(format!("{}…", s.chars().take(low).collect::<String>()));
+            ui.ctx.set(id, t.clone());
+            t
+        }))
+}
 fn draw_text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color, mid: bool) {
     if s.is_empty() || a.width() < 4. || !a.intersects(&ui.clip) {
         return;
     }
     let style = TextStyle::new(size).weight(weight);
     let s = s.lines().next().unwrap_or("");
-    let mut l = ui.layout_text(s, &style);
-    if l.size.x > a.width() + 0.05 {
-        let id = Id::new(("fit", s, size.to_bits(), weight, a.width().to_bits()));
-        let short = ui
-            .ctx
-            .try_get::<std::rc::Rc<String>>(id)
-            .unwrap_or_else(|| {
-                let (mut low, mut high) = (0, s.chars().count());
-                while low < high {
-                    let n = (low + high).div_ceil(2);
-                    let t = format!("{}…", s.chars().take(n).collect::<String>());
-                    if ui.layout_text(&t, &style).size.x <= a.width().floor() {
-                        low = n
-                    } else {
-                        high = n - 1
-                    }
-                }
-                let t = std::rc::Rc::new(format!("{}…", s.chars().take(low).collect::<String>()));
-                ui.ctx.set(id, t.clone());
-                t
-            });
-        l = ui.layout_text(&short, &style)
-    }
+    let short = fitted(ui, s, &style, a.width());
+    let l = ui.layout_text(short.as_ref().map_or(s, |t| t.as_str()), &style);
     let x = if mid {
         a.center().x - l.size.x * 0.5
     } else {
@@ -820,6 +824,11 @@ pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, pl
         });
     }
     r.clicked()
+}
+/// Width of a button that says `s`, with `pad` for its ends and icon. Translations are often
+/// longer than the English text, so `least` is only what the button takes at the minimum.
+pub fn button_width(ui: &mut Ui, s: &str, size: f32, pad: f32, least: f32) -> f32 {
+    (ui.ctx.measure(s, size, Weight::Semibold).x + pad).max(least)
 }
 pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, s);

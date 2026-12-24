@@ -1012,7 +1012,7 @@ pub fn format_added_at(iso: &str) -> String {
             ];
             return format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y);
         }
-        if lang == Language::Spanish {
+        if matches!(lang, Language::Spanish | Language::French) {
             return format!("{d:02}/{m:02}/{y}");
         }
         return format!("{d:02}.{m:02}.{y}");
@@ -1034,7 +1034,7 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
 pub fn item_title<'a>(uri: &str, title: &'a str) -> &'a str {
     if matches!(uri, COLLECTION_TRACKS_URI | LIKED_SONGS_URI) {
         tr("Liked Songs")
-    } else if matches!(title, "Your Episodes" | "Unavailable track") {
+    } else if matches!(title, "Your Episodes" | "Unavailable track" | "Unknown track") {
         tr(title)
     } else {
         title
