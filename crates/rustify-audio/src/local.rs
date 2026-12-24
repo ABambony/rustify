@@ -13,7 +13,7 @@ use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::{decode_error, Error as SymError, SeekErrorKind};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::{MediaSource, MediaSourceStream, ReadBytes};
-use symphonia::core::meta::{Limit, MetadataOptions, MetadataRevision, StandardVisualKey};
+use symphonia::core::meta::{Limit, MetadataOptions, MetadataRevision, StandardTagKey, StandardVisualKey, Value};
 use symphonia::core::probe::{Descriptor, Hint, Instantiate, Probe, QueryDescriptor};
 use symphonia::default::formats::IsoMp4Reader;
 
@@ -409,20 +409,31 @@ impl StreamDecoder {
     }
 }
 
-/// Cheaply probes a local audio file for its duration in milliseconds.
-pub fn probe_duration_ms(path: &Path) -> Option<u64> {
-    guarded(|| Ok(read_duration_ms(path))).ok()?
+/// What a file says about itself. Empty where it says nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioInfo {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: u64,
 }
 
-fn read_duration_ms(path: &Path) -> Option<u64> {
-    let file = File::open(path).ok()?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+/// Cheaply probes a local audio file for its text tags and duration.
+pub fn probe_info(path: &Path) -> Option<AudioInfo> {
+    guarded(|| {
+        let file = File::open(path).map_err(|e| e.to_string())?;
+        probe_source(Box::new(file), &extension_of(path)).ok_or_else(|| "no info".into())
+    })
+    .ok()
+}
+
+fn probe_source(source: Box<dyn MediaSource>, ext: &str) -> Option<AudioInfo> {
+    let mss = MediaSourceStream::new(source, Default::default());
     let mut hint = Hint::new();
-    let ext = extension_of(path);
     if !ext.is_empty() {
-        hint.with_extension(&ext);
+        hint.with_extension(ext);
     }
-    let probed = formats()
+    let mut probed = formats()
         .format(
             &hint,
             mss,
@@ -430,14 +441,48 @@ fn read_duration_ms(path: &Path) -> Option<u64> {
             &MetadataOptions::default(),
         )
         .ok()?;
-    let track = probed.format.default_track()?;
-    let cp = &track.codec_params;
-    let rate = cp.sample_rate? as u64;
-    let frames = cp.n_frames?;
-    if rate == 0 || frames == 0 {
-        None
-    } else {
-        Some(frames.saturating_mul(1000) / rate)
+    let mut info = AudioInfo::default();
+    // The tags of the container come first, then those in front of it, as ID3 is.
+    if let Some(rev) = probed.format.metadata().skip_to_latest() {
+        info.fill(rev);
+    }
+    if let Some(rev) = probed.metadata.get().as_mut().and_then(|m| m.skip_to_latest()) {
+        info.fill(rev);
+    }
+    crate::text::repair(&mut [&mut info.title, &mut info.artist, &mut info.album]);
+    if let Some(cp) = probed.format.default_track().map(|t| &t.codec_params) {
+        let rate = cp.sample_rate.unwrap_or(0) as u64;
+        info.duration_ms = cp.n_frames.unwrap_or(0).saturating_mul(1000).checked_div(rate).unwrap_or(0);
+    }
+    (info.duration_ms > 0).then_some(info)
+}
+
+impl AudioInfo {
+    /// Takes what is still missing.
+    fn fill(&mut self, rev: &MetadataRevision) {
+        let text = |key: StandardTagKey| {
+            let mut all: Vec<String> = Vec::new();
+            for tag in rev.tags().iter().filter(|t| t.std_key == Some(key)) {
+                let Value::String(value) = &tag.value else { continue };
+                let value: String = value.chars().filter(|c| !c.is_control()).take(512).collect();
+                let value = value.trim();
+                if !value.is_empty() && !all.iter().any(|x| x == value) {
+                    all.push(value.to_owned())
+                }
+            }
+            all.join(", ")
+        };
+        for (field, keys) in [
+            (&mut self.title, &[StandardTagKey::TrackTitle][..]),
+            (&mut self.artist, &[StandardTagKey::Artist, StandardTagKey::AlbumArtist]),
+            (&mut self.album, &[StandardTagKey::Album]),
+        ] {
+            for &key in keys {
+                if field.is_empty() {
+                    *field = text(key)
+                }
+            }
+        }
     }
 }
 
@@ -595,6 +640,33 @@ mod tests {
         let _=std::fs::remove_file(&path);
         assert_eq!(found.as_deref(),Some(b"synthetic-cover".as_slice()));
         assert!(missing.is_none());
+    }
+
+    /// The WAV of the other tests behind an ID3v2.3 tag of Latin-1 text frames.
+    fn tagged(frames: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut tag = Vec::new();
+        for (id, text) in frames {
+            tag.extend_from_slice(*id);
+            tag.extend_from_slice(&(text.len() as u32 + 1).to_be_bytes());
+            tag.extend_from_slice(&[0, 0, 0]);
+            tag.extend_from_slice(text);
+        }
+        let n = tag.len() as u32;
+        let size = [(n >> 21) as u8 & 127, (n >> 14) as u8 & 127, (n >> 7) as u8 & 127, n as u8 & 127];
+        [b"ID3\x03\0\0".as_slice(), &size, &tag, &wav()].concat()
+    }
+
+    #[test]
+    fn text_tags_are_read_with_the_duration() {
+        let info = |bytes| probe_source(Box::new(Cursor::new(bytes)), "wav").unwrap();
+        assert_eq!(info(wav()), AudioInfo { duration_ms: 2000, ..Default::default() });
+
+        let western = info(tagged(&[(b"TIT2", b"D\xe9j\xe0 vu"), (b"TPE1", b"Beyonc\xe9"), (b"TALB", b" B'Day ")]));
+        assert_eq!(western, AudioInfo { title: "Déjà vu".into(), artist: "Beyoncé".into(), album: "B'Day".into(), duration_ms: 2000 });
+
+        // Windows-1251 in a frame that says Latin-1.
+        let cyrillic = info(tagged(&[(b"TIT2", b"\xc3\xf0\xf3\xef\xef\xe0 \xea\xf0\xee\xe2\xe8"), (b"TPE2", b"\xca\xe8\xed\xee")]));
+        assert_eq!((cyrillic.title.as_str(), cyrillic.artist.as_str(), cyrillic.album.as_str()), ("Группа крови", "Кино", ""));
     }
 
     #[test]
@@ -839,7 +911,7 @@ mod tests {
         bytes[24..28].fill(0); // sample rate
         let path = std::env::temp_dir().join(format!("rustify-damaged-{}.wav", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(probe_duration_ms(&path), None);
+        assert_eq!(probe_info(&path), None);
         assert!(decode_file(&path).is_err());
         std::fs::remove_file(&path).unwrap();
     }

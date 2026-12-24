@@ -7,7 +7,7 @@ use crate::error::SpotifyError;
 use crate::user_data::data_dir;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -163,21 +163,32 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn local_file_from_path(path: &Path, existing: &HashSet<String>) -> LocalFile {
+/// The tags of a file, and where it has none its name and folder. `known` is the
+/// uri it had before: history and queues refer to it, so new tags do not change it.
+fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<String>) -> LocalFile {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Unknown")
         .to_string();
-    let (artist, title) = parse_stem(&stem);
-    let album = path
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("Local Files")
-        .to_string();
-    let duration_ms = rustify_audio::probe_duration_ms(path).unwrap_or(0);
-    let mut uri = make_uri(&artist, &album, &title, duration_ms);
+    let info = rustify_audio::probe_info(path).unwrap_or_default();
+    let (artist, title) = match (info.artist.is_empty(), info.title.is_empty()) {
+        (false, false) => (info.artist, info.title),
+        (true, true) => parse_stem(&stem),
+        (true, false) => (parse_stem(&stem).0, info.title),
+        (false, true) => (info.artist, parse_stem(&stem).1),
+    };
+    let album = if info.album.is_empty() {
+        path.parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("Local Files")
+            .to_string()
+    } else {
+        info.album
+    };
+    let duration_ms = info.duration_ms;
+    let mut uri = known.cloned().unwrap_or_else(|| make_uri(&artist, &album, &title, duration_ms));
     if existing.contains(&uri) {
         uri = format!("{uri}:{}", path_hash(path));
     }
@@ -220,6 +231,7 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Vec<LocalFi
     }
     paths.sort();
     paths.dedup();
+    let known: HashMap<PathBuf, String> = existing.iter().map(|f| (f.path.clone(), f.uri.clone())).collect();
     // Remove old entries that belong to the rescanned folders.
     existing.retain(|f| {
         !folders
@@ -228,7 +240,7 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Vec<LocalFi
     });
     let mut ids: HashSet<_> = existing.iter().map(|f| f.uri.clone()).collect();
     for path in paths {
-        let entry = local_file_from_path(&path, &ids);
+        let entry = local_file_from_path(&path, known.get(&path), &ids);
         ids.insert(entry.uri.clone());
         existing.push(entry);
     }
@@ -267,9 +279,10 @@ pub fn embedded_cover(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Read an optional bounded user-provided local lyric sidecar using the
-/// guarded local-artwork file policy. No network or folder scan.
+/// guarded local-artwork file policy. No network or folder scan. Comes as UTF-8.
 pub fn lyric_sidecar(path: &Path) -> Option<(bool, Vec<u8>)> {
-    rustify_audio::local::read_lyric_sidecar(path)
+    let (timed, bytes) = rustify_audio::local::read_lyric_sidecar(path)?;
+    Some((timed, rustify_audio::text::decode(&bytes).into_bytes()))
 }
 
 /// True for local-file URIs handled without any Spotify network request.
@@ -297,6 +310,55 @@ mod tests {
             "spotify:local:A%20B:Alb:T%3A1:1234"
         );
         assert!(is_local_uri("spotify:local:A:Alb:T:1234"));
+    }
+
+    #[test]
+    fn tags_come_before_the_file_name() {
+        let frame = |id: &[u8], text: &[u8]| [id, &(text.len() as u32 + 1).to_be_bytes(), &[0, 0, 0], text].concat();
+        let tagged = |tag: Vec<u8>| {
+            let samples = [0u8; 1600];
+            let mut wav = [b"ID3\x03\0\0\0\0\0".as_slice(), &[tag.len() as u8], &tag].concat();
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data");
+            wav.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+            wav.extend_from_slice(&samples);
+            wav
+        };
+        let dir = std::env::temp_dir().join(format!("rustify-local-tags-{}", std::process::id())).join("Folder");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Someone - Something.wav");
+        let read = |tag, known: Option<&String>| {
+            fs::write(&path, tagged(tag)).unwrap();
+            local_file_from_path(&path, known, &HashSet::new())
+        };
+        let names = |f: &LocalFile| [f.artist.clone(), f.title.clone(), f.album.clone()];
+
+        let plain = read(vec![], None);
+        assert_eq!(names(&plain), ["Someone", "Something", "Folder"]);
+        let title = read(frame(b"TIT2", b"Real title"), None);
+        assert_eq!(names(&title), ["Someone", "Real title", "Folder"]);
+        let full = [frame(b"TIT2", b"Title"), frame(b"TPE1", b"Artist"), frame(b"TALB", b"Album")].concat();
+        let full = read(full, Some(&plain.uri));
+        assert_eq!(names(&full), ["Artist", "Title", "Album"]);
+        assert_eq!((full.uri, full.duration_ms), (plain.uri, 100), "the history still finds it");
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn lyrics_in_windows_1251_are_read() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-lyrics-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let audio = dir.canonicalize().unwrap().join("song.mp3");
+        fs::write(&audio, b"").unwrap();
+        fs::write(audio.with_extension("lrc"), b"[00:01.00]\xc3\xf0\xf3\xef\xef\xe0 \xea\xf0\xee\xe2\xe8").unwrap();
+        // A verbatim path, which canonicalize gives on Windows, is refused.
+        #[cfg(windows)]
+        let audio = dir.join("song.mp3");
+        let (timed, bytes) = lyric_sidecar(&audio).unwrap();
+        let lyrics = crate::lyrics::parse_lrc(timed, &bytes).unwrap();
+        assert_eq!((lyrics.lines[0].start_ms, lyrics.lines[0].words.as_str()), (1000, "Группа крови"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
