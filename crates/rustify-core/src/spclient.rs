@@ -124,15 +124,16 @@ impl AudioQuality {
     }
 }
 
-static AUDIO_QUALITY: AtomicU8 = AtomicU8::new(AudioQuality::Auto as u8);
+static AUDIO_QUALITY: AtomicU8 = AtomicU8::new(0);
 
 pub fn audio_quality() -> AudioQuality {
     AudioQuality::from_index(AUDIO_QUALITY.load(Ordering::Relaxed) as usize)
 }
 
 pub fn set_audio_quality(quality: AudioQuality) {
-    let previous = AUDIO_QUALITY.swap(quality as u8, Ordering::Relaxed);
-    if previous != quality as u8 {
+    let next = quality.index() as u8;
+    let previous = AUDIO_QUALITY.swap(next, Ordering::Relaxed);
+    if previous != next {
         if let Ok(mut cache) = shared_memory_cache().lock() {
             cache.clear();
         }
@@ -1550,6 +1551,15 @@ mod tests {
         assert_eq!(AudioQuality::from_index(4), AudioQuality::VeryHigh);
         assert_eq!(AudioQuality::from_index(5), AudioQuality::Lossless);
         assert_eq!(AudioQuality::High.cache_tag(), "high");
+    }
+
+    #[test]
+    fn every_quality_survives_being_selected() {
+        for quality in AudioQuality::ALL {
+            set_audio_quality(quality);
+            assert_eq!(audio_quality(), quality);
+        }
+        set_audio_quality(AudioQuality::Auto);
     }
 
     #[test]
