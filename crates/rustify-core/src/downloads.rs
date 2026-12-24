@@ -150,6 +150,45 @@ impl OfflinePlaylist {
     }
 }
 
+/// Spotify Ogg streams can start with a small metadata page and carry trailing
+/// padding that standard players reject. Cut the file down to its complete
+/// Vorbis pages; anything that is not an Ogg file is left alone.
+pub fn playable_ogg(data: &[u8]) -> &[u8] {
+    if !data.starts_with(b"OggS") {
+        return data;
+    }
+    let page_end = |off: usize| -> Option<(usize, usize)> {
+        if off + 27 > data.len() || &data[off..off + 4] != b"OggS" {
+            return None;
+        }
+        let nseg = data[off + 26] as usize;
+        let header = 27 + nseg;
+        if off + header > data.len() {
+            return None;
+        }
+        let body: usize = data[off + 27..off + header].iter().map(|&b| b as usize).sum();
+        let payload = off + header;
+        (payload + body <= data.len()).then_some((payload, off + header + body))
+    };
+    let mut off = 0;
+    let mut start = 0;
+    let mut end = 0;
+    while let Some((payload, next)) = page_end(off) {
+        if data.get(payload..payload + 7).is_some_and(|p| p[0] == 1 && &p[1..7] == b"vorbis") {
+            start = off;
+            end = next;
+            off = next;
+            while let Some((_, after)) = page_end(off) {
+                off = after;
+                end = after;
+            }
+            return &data[start..end];
+        }
+        off = next;
+    }
+    data
+}
+
 /// File extension of decrypted Spotify audio for an export.
 pub fn audio_extension(format: u32) -> &'static str {
     match format {
@@ -409,6 +448,31 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn exported_ogg_keeps_only_the_vorbis_pages() {
+        let page = |ht: u8, payload: &[u8]| {
+            let mut p = vec![0u8; 27];
+            p[..4].copy_from_slice(b"OggS");
+            p[5] = ht;
+            p[26] = 1;
+            p.push(payload.len() as u8);
+            p.extend_from_slice(payload);
+            p
+        };
+        let meta = page(0x06, b"stream metadata");
+        let vorbis = page(0x02, b"\x01vorbis\x00\x00\x00\x00\x02\x44\xac\x00\x00");
+        let audio = page(0x00, b"packet");
+        let mut data = meta;
+        let start = data.len();
+        data.extend_from_slice(&vorbis);
+        data.extend_from_slice(&audio);
+        let end = data.len();
+        data.extend_from_slice(b"junk");
+        assert_eq!(playable_ogg(&data), &data[start..end]);
+        let flac = b"fLaC\x00\x00\x00\x22";
+        assert_eq!(playable_ogg(flac), flac);
     }
 
     #[test]

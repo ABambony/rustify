@@ -893,7 +893,7 @@ async fn main() {
             let sp = SpClient::new(api);
             let result: Result<(), rustify_core::SpotifyError> = async {
                 let (format, data) = fetch_decrypted_ogg(&sp, uri).await?;
-                std::fs::write(out, &data)?;
+                std::fs::write(out, rustify_core::downloads::playable_ogg(&data))?;
                 println!(
                     "decrypted format={} bytes={} -> {} (magic {:02x?})",
                     format,
