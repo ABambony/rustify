@@ -271,6 +271,8 @@ struct Parked {
     gpu: Gpu,
     config: wgpu::SurfaceConfiguration,
     renderer: Option<Renderer>,
+    maximized: bool,
+    fullscreen: bool,
 }
 
 fn round_corners(window: &Window, caps: &wgpu::SurfaceCapabilities, config: &mut wgpu::SurfaceConfiguration, radius: f32) -> f32 {
@@ -414,7 +416,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
 }
 
 impl<A: App> Host<A> {
-    fn open_window(&mut self, el: &ActiveEventLoop) -> Result<(Arc<Window>, accesskit_winit::Adapter), String> {
+    fn open_window(&mut self, el: &ActiveEventLoop, maximized: bool, fullscreen: bool) -> Result<(Arc<Window>, accesskit_winit::Adapter), String> {
         let o = &self.options;
         let attrs = Window::default_attributes()
             .with_decorations(self.app.decorations())
@@ -422,6 +424,8 @@ impl<A: App> Host<A> {
             .with_title(&o.title)
             .with_inner_size(LogicalSize::new(o.size.0, o.size.1))
             .with_min_inner_size(LogicalSize::new(o.min_size.0, o.min_size.1))
+            .with_maximized(maximized)
+            .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
             // Shown after the first frame, so there is no flash.
             .with_visible(false);
         #[cfg(target_os = "linux")]
@@ -457,7 +461,7 @@ impl<A: App> Host<A> {
     }
 
     fn create(&mut self, el: &ActiveEventLoop) -> Result<Live, String> {
-        let (window, access) = self.open_window(el)?;
+        let (window, access) = self.open_window(el, false, false)?;
         let o = &self.options;
         let proxy = self.proxy.clone();
         self.ctx.set_waker(Waker(Arc::new(move || {
@@ -543,12 +547,13 @@ impl<A: App> Host<A> {
             return;
         }
         let Some(Live { window, gpu, config, renderer, .. }) = self.live.take() else { return };
-        if window.fullscreen().is_none() {
+        let (maximized, fullscreen) = (window.is_maximized(), window.fullscreen().is_some());
+        if !maximized && !fullscreen {
             let size = window.inner_size().to_logical(window.scale_factor());
             self.options.size = (size.width, size.height);
         }
         self.app.window_dropped();
-        self.parked = Some(Parked { gpu, config, renderer });
+        self.parked = Some(Parked { gpu, config, renderer, maximized, fullscreen });
         self.events = abandoned_input();
         self.ctx.set_accessibility(false);
         self.window_dark = None;
@@ -558,7 +563,7 @@ impl<A: App> Host<A> {
     /// Opens the window again after [`Self::hide`] destroyed it.
     fn reopen(&mut self, el: &ActiveEventLoop) {
         let Some(mut p) = self.parked.take() else { return };
-        let opened = self.open_window(el).and_then(|(window, access)| {
+        let opened = self.open_window(el, p.maximized, p.fullscreen).and_then(|(window, access)| {
             let surface = p.gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
             let caps = surface.get_capabilities(&p.gpu.adapter);
             if !caps.formats.contains(&p.config.format) {
@@ -572,7 +577,7 @@ impl<A: App> Host<A> {
                 // Makes the first frame configure the surface.
                 p.config.width = 0;
                 self.app.host_window(window.clone());
-                let Parked { gpu, config, renderer } = p;
+                let Parked { gpu, config, renderer, .. } = p;
                 self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None });
             }
             Err(e) => {
