@@ -71,9 +71,22 @@ fn asset_name(version: &str) -> String {
     format!("Rustify-{version}-windows-x86_64.exe")
 }
 
+/// `APPIMAGE` is inherited, so it can belong to the program that started us.
+#[cfg(target_os = "linux")]
+fn own_appimage() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    appimage_of(&std::env::current_exe().ok()?, var("APPIMAGE")?, &var("APPDIR")?)
+}
+
+#[cfg(target_os = "linux")]
+fn appimage_of(exe: &Path, appimage: PathBuf, appdir: &Path) -> Option<PathBuf> {
+    let inside = appdir.canonicalize().is_ok_and(|dir| dir != Path::new("/") && exe.starts_with(dir));
+    inside.then_some(appimage)
+}
+
 #[cfg(target_os = "linux")]
 fn asset_name(version: &str) -> String {
-    if std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()) {
+    if own_appimage().is_some() {
         format!("Rustify-{version}-x86_64.AppImage")
     } else {
         format!("Rustify-{version}-linux-x86_64")
@@ -336,10 +349,7 @@ fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf,
 fn finalize_update(_r: &UpdateRelease, part: &Path) -> Result<(PathBuf, PathBuf, bool), String> {
     use std::os::unix::fs::PermissionsExt;
     let exe = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
-    let appimage = std::env::var_os("APPIMAGE")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    let (target, user_desktop) = if let Some(app) = appimage {
+    let (target, user_desktop) = if let Some(app) = own_appimage() {
         (app, false)
     } else if exe.parent().is_some_and(dir_writable)
         && exe.parent().is_some_and(|p| p != Path::new("/usr/bin"))
@@ -565,9 +575,17 @@ fn write_user_desktop(exe: &Path) {
 }
 
 fn prune_previous() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
+    // Backups are next to the .AppImage, not inside the mount.
+    #[cfg(target_os = "linux")]
+    if let Some(app) = own_appimage() {
+        return prune_backups(&app);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        prune_backups(&exe)
+    }
+}
+
+fn prune_backups(exe: &Path) {
     let Some(dir) = exe.parent() else { return };
     let Some(name) = exe.file_name().and_then(|s| s.to_str()) else {
         return;
@@ -1426,6 +1444,37 @@ mod tests {
         assert_eq!(checksum_from_sums(&text, "other.zip"), Some("b".repeat(64)));
         assert_eq!(checksum_from_sums(&text, "missing"), None);
         assert_eq!(checksum_from_sums("nothex  x", "x"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_appimage_we_run_from_is_ours() {
+        let dir = std::env::temp_dir().join(format!("rustify-appimage-{}", unique_suffix()));
+        let (mount, other) = (dir.join("mount"), dir.join("other"));
+        fs::create_dir_all(&mount).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let exe = mount.canonicalize().unwrap().join("usr/bin/Rustify");
+        let app = dir.join("Rustify.AppImage");
+        assert_eq!(appimage_of(&exe, app.clone(), &mount), Some(app.clone()));
+        assert_eq!(appimage_of(&exe, app.clone(), &other), None);
+        assert_eq!(appimage_of(&exe, app.clone(), Path::new("/")), None);
+        assert_eq!(appimage_of(&exe, app, &dir.join("gone")), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backups_of_other_programs_stay() {
+        let dir = std::env::temp_dir().join(format!("rustify-backups-{}", unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let app = dir.join("Rustify.AppImage");
+        let old = dir.join("Rustify.AppImage.123.previous");
+        let foreign = dir.join("Editor.AppImage.123.previous");
+        for path in [&app, &old, &foreign] {
+            fs::write(path, "x").unwrap();
+        }
+        prune_backups(&app);
+        assert!(app.exists() && !old.exists() && foreign.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

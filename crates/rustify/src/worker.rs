@@ -524,8 +524,7 @@ impl Jobs {
             let cache = AudioCache::default_dir();
             let result = download_playlist_job(&j, &uri, snapshot, &cache, &cancel).await;
             if matches!(result, DownloadOutcome::Cancelled | DownloadOutcome::Failed(_)) {
-                let manifest = OfflineManifest::load_default();
-                manifest.cleanup_orphans(&cache);
+                OfflineManifest::cleanup_unsaved(&OfflineManifest::default_path(), &cache);
             }
             j.send(Event::DownloadDone(uri, result));
         });

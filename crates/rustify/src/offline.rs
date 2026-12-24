@@ -361,7 +361,7 @@ impl Desk {
                     }
                     Err(_) => {
                         let cache = AudioCache::default_dir();
-                        self.downloads.cleanup_orphans(&cache);
+                        OfflineManifest::cleanup_unsaved(&OfflineManifest::default_path(), &cache);
                         ctx.toast(Some(Icon::Warning), tr("Couldn't save the download."));
                     }
                 }

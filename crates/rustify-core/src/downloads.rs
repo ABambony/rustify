@@ -172,11 +172,18 @@ impl OfflineManifest {
         user_data::data_dir().join("downloads.json")
     }
 
+    /// Empty if the file can't be read. Use `try_load` before deleting audio.
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        Self::try_load(path).unwrap_or_default()
+    }
+
+    /// Only a missing file counts as empty.
+    pub fn try_load(path: &Path) -> Result<Self, SpotifyError> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub fn load_default() -> Self {
@@ -189,7 +196,10 @@ impl OfflineManifest {
         }
         let bytes = serde_json::to_vec_pretty(self)?;
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, &bytes)?;
+        file.sync_all()?;
+        drop(file);
         std::fs::rename(&tmp, path)?;
         Ok(())
     }
@@ -251,6 +261,11 @@ impl OfflineManifest {
     /// Removes pinned audio files that no saved playlist references any more.
     pub fn cleanup_orphans(&self, cache: &AudioCache) -> usize {
         cache.remove_pins_not_in(&self.referenced_pin_keys())
+    }
+
+    /// Removes audio missing from the saved manifest. Does nothing if it can't be read.
+    pub fn cleanup_unsaved(path: &Path, cache: &AudioCache) -> usize {
+        Self::try_load(path).map_or(0, |saved| saved.cleanup_orphans(cache))
     }
 
     /// Drops saved playlists whose pinned audio is incomplete or missing.
@@ -474,6 +489,23 @@ mod tests {
         t.title = "CON".into();
         t.artist_names.clear();
         assert_eq!(export_file_base(&t), "_CON");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_manifest_keeps_the_downloaded_audio() {
+        let dir = temp("unreadable");
+        let path = dir.join("downloads.json");
+        let cache = AudioCache::new(dir.join("audio"), 1024);
+        cache.put_pinned("spotify:track:a", 1, &[1u8; 128]).unwrap();
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(OfflineManifest::try_load(&path).is_err());
+        assert_eq!(OfflineManifest::cleanup_unsaved(&path, &cache), 0);
+        assert!(cache.is_pinned("spotify:track:a"));
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(OfflineManifest::cleanup_unsaved(&path, &cache), 1);
+        assert!(!cache.is_pinned("spotify:track:a"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
