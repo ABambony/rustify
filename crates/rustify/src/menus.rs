@@ -164,17 +164,6 @@ impl Entry {
             danger: false,
         }
     }
-    fn note(icon: Icon, label: impl Into<String>) -> Self {
-        Self {
-            icon,
-            label: label.into(),
-            action: None,
-            submenu: None,
-            hint: None,
-            divider: false,
-            danger: false,
-        }
-    }
     fn divider(mut self) -> Self {
         self.divider = true;
         self
@@ -379,14 +368,15 @@ impl Desk {
                             tr("Cancel download"),
                             Do::DownloadCancel(track.uri.clone()),
                         ));
-                    } else if self.downloads.is_downloaded_track(&track.uri) {
-                        list.push(Entry::new(
-                            Icon::Trash,
-                            tr("Remove download"),
-                            Do::DownloadRemove(track.uri.clone()),
-                        ));
                     } else if self.downloads.has_track(&track.uri) {
-                        list.push(Entry::note(Icon::CheckCircle, tr("Downloaded")));
+                        list.push(
+                            Entry::new(
+                                Icon::Trash,
+                                tr("Remove download"),
+                                Do::DownloadRemove(track.uri.clone()),
+                            )
+                            .danger(),
+                        );
                     } else {
                         list.push(Entry::new(
                             Icon::Download,
