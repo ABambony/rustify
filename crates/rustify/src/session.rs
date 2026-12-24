@@ -1664,6 +1664,7 @@ impl Desk {
         self.track_transition(ctx, &display);
         self.audio = display;
         self.touch_library();
+        self.remember_played();
         self.dj_tick(ctx);
         self.sleep_poll(Some(ctx));
         ctx.quality = if self.extra.eco {
@@ -1956,6 +1957,10 @@ impl Desk {
                     }
                 }
                 Event::Credits(uri, result) => {
+                    if self.v.side_credits.0 == uri {
+                        self.v.side_credits.1 = result.as_ref().ok().cloned();
+                        ctx.request_repaint()
+                    }
                     if let Some(m) = self.v.credits.as_mut().filter(|m| m.track.uri == uri) {
                         match result {
                             Ok(data) => m.data = Some(data),

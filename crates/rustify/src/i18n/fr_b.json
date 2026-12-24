@@ -335,6 +335,7 @@
  "Descending": "Décroissant",
  "Duration": "Durée",
  "Next up": "À suivre",
+ "Next from: {label}": "À suivre : {label}",
  "Recently added": "Ajoutés récemment",
  "Sort by": "Trier par",
  "Date added": "Date d’ajout",

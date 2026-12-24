@@ -753,16 +753,17 @@ impl Desk {
     /// Where the music comes from, as a line of its own.
     pub fn source_line(&self) -> String {
         let label = &self.audio.context_label;
-        // Another device may not tell what it plays from. The label is then a phrase already.
-        let on_device = tf("Playing on {device}", &[("device", "")]);
-        if label.starts_with(&on_device)
-            || (*label == tr("This computer"))
-            || (*label == tr("Connect"))
-        {
+        if self.context_is_device() {
             label.clone()
         } else {
             tf("From {label}", &[("label", label)])
         }
+    }
+    /// Another device may not tell what it plays from. The label is then a phrase already.
+    fn context_is_device(&self) -> bool {
+        let label = &self.audio.context_label;
+        let on_device = tf("Playing on {device}", &[("device", "")]);
+        label.starts_with(&on_device) || *label == tr("This computer") || *label == tr("Connect")
     }
     pub fn more_id() -> Id {
         Id::new("player-menu")
@@ -899,8 +900,20 @@ impl Desk {
         entries: &mut Vec<QueueEntry>,
         clear: bool,
     ) {
-        let b = row(ui, 32.);
-        if b.intersects(&ui.clip) {
+        let flat = css::spotify();
+        if flat {
+            let b = sidebar::side_title(ui, label, 52.);
+            let more = tr("Clear");
+            let w = ui.ctx.measure(more, 12.6, Weight::Bold).x + 1.;
+            if clear
+                && self.remote_target().is_none()
+                && link_text_ex(ui, "clear", sub(b, b.width() - w, 0., w, b.height()), more, 12.6, Weight::Bold, MUTED).0
+            {
+                self.player.send(PlayerCommand::ClearQueue)
+            }
+        }
+        let b = if flat { Rect::default() } else { row(ui, 32.) };
+        if !flat && b.intersects(&ui.clip) {
             text(
                 ui,
                 sub(b, 4., 2., b.width() - 82., 26.),
@@ -929,7 +942,7 @@ impl Desk {
         let before: Vec<usize> = entries.iter().map(|e| e.snapshot).collect();
         let old_keys: Vec<String> = entries.iter().map(|e| e.key.clone()).collect();
         let (changed, responses) = ui.reorder_with_responses(id, entries, |ui, entry| {
-            let b = row(ui, 48.);
+            let b = row(ui, if flat { sidebar::ROW_HEIGHT } else { 48. });
             if !b.intersects(&ui.clip) {
                 return;
             }
@@ -942,6 +955,9 @@ impl Desk {
             let h = ui
                 .ctx
                 .animate_bool(ui.make_id((id, &entry.key, "hover")), hovered, Tuning::SNAP);
+            if flat {
+                return self.side_row(ui, b, &recent_item_from_track(t), t.explicit, h, false);
+            }
             ui.painter().fill(b, 12., Color::white(0.085 * h));
             self.cover(ui, sub(b, 4., 5., 38., 38.), &t.art, false, Icon::Music);
             text(
@@ -1016,7 +1032,8 @@ impl Desk {
                     .right_targets
                     .push((r.rect, Menu::track(t.clone(), None)));
             }
-            if r.clicked() {
+            let menu = flat && r.clicked() && sidebar::pressed_menu(ui, r.rect);
+            if r.clicked() && !menu {
                 if self.remote_target().is_some() {
                     ui.ctx.toast(
                         Some(Icon::Info),
@@ -1026,18 +1043,25 @@ impl Desk {
                     self.player.play_upcoming(entry.snapshot)
                 }
             }
-            if r.secondary_clicked {
+            if r.secondary_clicked || menu {
                 self.popup(ui.ctx, Menu::track(t.clone(), None))
             }
         }
     }
     /// What comes next. The current track stays out, the player already shows it.
     pub fn queue(&mut self, ui: &mut Ui) {
-        let audio = self.audio.clone();
-        if audio.upcoming.is_empty() {
+        if self.audio.upcoming.is_empty() {
             state(ui, Icon::Queue, tr("Nothing up next"), tr("Right-click a song to queue it"), None);
             return;
         }
+        ScrollArea::new().id("next").fade(6., 28.).show(ui, |ui| {
+            ui.spacing = 2.;
+            self.queue_groups(ui)
+        })
+    }
+    /// The coming songs by where they come from.
+    pub fn queue_groups(&mut self, ui: &mut Ui) {
+        let audio = self.audio.clone();
         let mut counts: HashMap<String, usize> = HashMap::new();
         let mut entries = Vec::with_capacity(audio.upcoming.len());
         for (n, item) in audio.upcoming.iter().enumerate() {
@@ -1060,19 +1084,25 @@ impl Desk {
                 UpcomingSource::Autoplay(_) => autoplay.push(entry),
             }
         }
-        ScrollArea::new().id("next").fade(6., 28.).show(ui, |ui| {
-            ui.spacing = 2.;
-            if !user.is_empty() {
-                self.queue_group(ui, "queue-user", tr("Added by you"), &mut user, true);
-            }
-            if !context.is_empty() {
-                let label = self.source_line();
-                self.queue_group(ui, "queue-context", &label, &mut context, false);
-            }
-            if !autoplay.is_empty() {
-                self.queue_group(ui, "queue-autoplay", tr("Similar songs"), &mut autoplay, false);
-            }
-        })
+        let flat = css::spotify();
+        if !user.is_empty() {
+            let label = if flat { tr("Next in queue") } else { tr("Added by you") };
+            self.queue_group(ui, "queue-user", label, &mut user, true);
+        }
+        if !context.is_empty() {
+            let label = if !flat {
+                self.source_line()
+            } else if audio.context_label.is_empty() || self.context_is_device() {
+                tr("Next up").into()
+            } else {
+                tf("Next from: {label}", &[("label", &audio.context_label)])
+            };
+            self.queue_group(ui, "queue-context", &label, &mut context, false);
+        }
+        if !autoplay.is_empty() {
+            let label = if flat { tr("Next up") } else { tr("Similar songs") };
+            self.queue_group(ui, "queue-autoplay", label, &mut autoplay, false);
+        }
     }
     pub fn play_next_up(&mut self, ctx: &mut Context, n: usize) {
         if self.remote_target().is_none() {

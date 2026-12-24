@@ -548,6 +548,65 @@ async fn spotify_version() {
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn spotify_sidebar() {
+    // Pixels and points of a maximized window on a 2560 by 1440 screen.
+    let mut w = Walk::scaled((2560, 1440), 1.112).await;
+    w.host.ctx.theme.scroll_bars = true;
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+    w.play("water", 1, 74_000, true).await;
+    w.go(list("m_road")).await;
+    w.desk().v.pane = Pane::Details;
+    w.wait().await;
+    w.save("sb-1-song");
+    assert!(w.find("Share").is_none(), "the buttons wait for the pointer");
+    let art = w.node("Show album art").or(w.node("About the artist")).expect("the artist").rect.center();
+    w.at(art);
+    w.frames(40);
+    w.save("sb-2-song-hover");
+    for name in ["Share", "Song options", "Close panel", "Open queue", "Show all"] {
+        assert!(w.find(name).is_some(), "{name} is missing");
+    }
+    w.events(&[E::Scroll(vec2(0., -2000.))]);
+    w.wait().await;
+    w.save("sb-3-song-end");
+    // The panel fades from one view to the next.
+    w.click("Open queue");
+    w.frames(5);
+    w.save("sb-4-switch");
+    w.wait().await;
+    w.save("sb-5-queue");
+    let row = w.desk().audio.upcoming[1].track.title.clone();
+    let row = w.find(&row).map(|p| vec2(2100., p.y)).unwrap_or(vec2(2100., 420.));
+    w.at(row);
+    w.frames(40);
+    w.save("sb-6-queue-hover");
+    w.click("Recently played");
+    w.wait().await;
+    w.save("sb-7-played");
+    // The fixture has no sound, so a playing song is made up. A pause does not list it again.
+    for (song, playing) in [(0, true), (1, false), (1, true), (1, true), (0, true)] {
+        let now_playing = Some(w.desk().audio.upcoming[song].track.clone());
+        let before = w.desk().audio.clone();
+        w.desk().audio = Arc::new(PlayerState { now_playing, playing, paused: false, ..(*before).clone() });
+        w.desk().remember_played();
+        w.desk().audio = before;
+    }
+    let titles: Vec<_> = w.desk().extra.played.iter().map(|p| p.title.clone()).collect();
+    let next: Vec<_> = w.desk().audio.upcoming.iter().map(|u| u.track.title.clone()).collect();
+    assert_eq!(titles, [&*next[0], &*next[1], &*next[0]]);
+    w.wait().await;
+    w.save("sb-7-played-here");
+    // It slides away with what it showed, not with something else.
+    w.desk().v.pane = Pane::Lyrics;
+    w.frames(4);
+    assert!(w.find("Recently played").is_some(), "the closing panel changed");
+    w.save("sb-8-to-lyrics");
+    w.wait().await;
+    assert!(w.find("Recently played").is_none());
+    w.save("sb-9-lyrics");
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn podcast_order_can_be_chosen() {
     for (skin, size, tag) in [
         (Skin::Spotify, NORMAL, "spotify"),

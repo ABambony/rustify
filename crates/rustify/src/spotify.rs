@@ -2,7 +2,6 @@
 //! the player along the bottom. Pages, menus and dialogs are shared with the glass version and look
 //! at [`css::spotify`] where they differ.
 use super::*;
-use changes::Change;
 use menus::Menu;
 use pages::Head;
 use rust_glass::{geometry::lerp, paint::Feather};
@@ -12,8 +11,8 @@ const TOP: f32 = 64.;
 const BAR: f32 = 80.;
 /// From the edge of the page panel to what is on it.
 pub const SIDE: f32 = 24.;
-const PANEL: Color = Color::hex(0x121212);
-const RAISED: Color = Color::hex(0x1f1f1f);
+pub const PANEL: Color = Color::hex(0x121212);
+pub const RAISED: Color = Color::hex(0x1f1f1f);
 const HOVERED: Color = Color::hex(0x2a2a2a);
 const BLACK: Color = Color::hex(0);
 
@@ -21,7 +20,7 @@ const BLACK: Color = Color::hex(0);
 pub fn head_cover(w: f32) -> f32 {
     // Content in the Spotify skin matches its desktop sizes at the physical pixels
     // of the layout (the window supplies the larger interface points).
-    if w < 560. { 115. } else if w < 860. { 162. } else { 208. }
+    if w < 600. { 115. } else if w < 860. { 162. } else { 208. }
 }
 fn slab(id: &str, a: Rect) -> Panel {
     let plain = Material { tint: Some(PANEL), shadow: 0., ..Material::REGULAR };
@@ -54,9 +53,9 @@ impl Desk {
         let h = bottom - top;
         let shelf = rect(gap, top, lerp(self.library_width(room), RAIL, fold), h);
         // Without room for a page next to it the side panel lies on top of the page.
-        let covers = s.width() - RAIL - t.side - 4. * gap < PAGE_MIN;
+        let covers = s.width() - RAIL - sidebar::WIDTH - 4. * gap < PAGE_MIN;
         let side_top = lerp(top, strip + gap, expand);
-        let side = Rect { min: vec2(s.right() - (t.side + gap) * pane, side_top), max: vec2(s.right() - (t.side + gap) * pane + t.side, lerp(bottom, s.bottom() - gap, expand)) };
+        let side = Rect { min: vec2(s.right() - (sidebar::WIDTH + gap) * pane, side_top), max: vec2(s.right() - (sidebar::WIDTH + gap) * pane + sidebar::WIDTH, lerp(bottom, s.bottom() - gap, expand)) };
         let max_mix = (s.width() - shelf.right() - 3. * gap - 310.).clamp(296., 560.);
         let panel_w = self.mixer.panel_width.unwrap_or(s.width() * 0.23).clamp(296., max_mix);
         let base_mix = Rect {
@@ -97,9 +96,15 @@ impl Desk {
             self.dj_button(rect(-99., -99., 32., 32.));
         }
         if !full_page {
+            let search_body = matches!(&self.route, Route::Search(q) if !q.is_empty());
+            let body = if css::spotify() && !search_body {
+                main
+            } else {
+                main.shrink2(vec2(if css::spotify() { SIDE + 24. } else { SIDE }, 0.))
+            };
             match song.as_ref().filter(|_| lyrics_mode) {
                 Some(song) => self.lyrics_page(ctx, main, song, 1. - expand),
-                None => self.content(ctx, main.shrink2(vec2(SIDE + 24., 0.)), (1. - expand * 2.).max(0.), (SIDE, 32.), (0., 0.), 1., 0.),
+                None => self.content(ctx, body, (1. - expand * 2.).max(0.), (SIDE, 32.), (0., 0.), 1., 0.),
             }
             // After the page, whose scroll position it follows. It lies in the background all the same.
             self.page_panel(ctx, main, 1. - expand);
@@ -398,126 +403,6 @@ impl Desk {
             }
         }
     }
-    /// What is open next to the page: the song that plays, the queue, or devices.
-    fn side_panel(&mut self, ui: &mut Ui) {
-        let a = ui.available();
-        ui.clip = ui.clip.intersect(a);
-        let pane = self.v.last_pane;
-        let title = match pane {
-            Pane::Queue => tr("Queue").to_string(),
-            Pane::Connect => tr("Devices").into(),
-            Pane::AudioOutput => tr("Audio output").into(),
-            _ if self.audio.context_label.is_empty() => tr("Now playing").into(),
-            _ => self.audio.context_label.clone(),
-        };
-        let head = sub(a, 16., 12., a.width() - 32., 36.);
-        text(ui, sub(head, 0., 0., head.width() - 40., 36.), &title, 16., Weight::Bold, WHITE);
-        if icon(ui, "close", sub(head, head.width() - 32., 2., 32., 32.), Icon::Close, tr("Close panel"), false) {
-            self.v.pane = Pane::None
-        }
-        ui.in_rect(("pane", pane as u8), Rect { min: a.min + vec2(16., 56.), max: a.max - vec2(16., 0.) }, |ui| {
-            ui.spacing = 12.;
-            match pane {
-                Pane::Queue => self.queue(ui),
-                Pane::Connect => self.connect_pane(ui),
-                Pane::AudioOutput => self.devices(ui),
-                _ => self.now_playing_view(ui),
-            }
-        })
-    }
-    fn now_playing_view(&mut self, ui: &mut Ui) {
-        let Some(song) = self.audio.now_playing.clone() else {
-            state(ui, Icon::Music, tr("Nothing playing"), tr("Details appear when a song plays"), None);
-            return;
-        };
-        let lead = song.artists.iter().find(|a| a.uri.starts_with("spotify:artist:")).map(|a| Route::item(&a.uri));
-        if let Some(r) = &lead {
-            self.ensure(r)
-        }
-        ScrollArea::new().id("now").show(ui, |ui| {
-            ui.spacing = 0.;
-            let w = ui.available_width();
-            let a = row(ui, w);
-            self.now_art(ui, a);
-            if hit(ui, "show", a, tr("Expand player")).0.clicked() {
-                self.expand_player()
-            }
-            ui.space(16.);
-            let l = clamp(ui, if song.title.is_empty() { tr("Untitled") } else { &song.title }, 24., Weight::Bold, w - 44., 2);
-            let a = row(ui, l.size.y);
-            ui.painter().text(a.min, &l, text_color());
-            self.heart(ui, "like", sub(a, w - 34., a.height() * 0.5 - 17., 34., 34.), &song, 1.);
-            let a = row(ui, 26.);
-            self.artist_line(ui, ui.make_id("by"), a, &song, 16.);
-            ui.space(24.);
-            if let Some(Page::Artist(p)) = lead.and_then(|r| self.pages.get(&r).cloned()).as_deref() {
-                self.artist_card(ui, p);
-                ui.space(16.)
-            }
-            if !song.artists.is_empty() {
-                let linked = song.uri.starts_with("spotify:track:") as u8 as f32;
-                let a = row(ui, 60. + 44. * song.artists.len() as f32 + 26. * linked);
-                ui.painter().fill(a, 8., RAISED);
-                ui.in_rect("people", a.shrink(16.), |ui| {
-                    ui.spacing = 0.;
-                    self.people(ui, &song)
-                });
-                ui.space(16.)
-            }
-            if let Some(item) = self.audio.upcoming.first().cloned() {
-                let a = row(ui, 116.);
-                ui.painter().fill(a, 8., RAISED);
-                text(ui, sub(a, 16., 12., w - 140., 24.), tr("Next in queue"), 16., Weight::Bold, WHITE);
-                let more = ui.ctx.measure(tr("Open queue"), 14., Weight::Bold).x + 1.;
-                if link_text_ex(ui, "open-queue", sub(a, w - 16. - more, 12., more, 24.), tr("Open queue"), 14., Weight::Bold, MUTED).0 {
-                    self.v.pane = Pane::Queue
-                }
-                let b = sub(a, 8., 44., w - 16., 64.);
-                let (r, h) = hit(ui, "next", b, &item.track.title);
-                ui.painter().fill(b, 4., Color::white(0.1 * h));
-                self.cover(ui, sub(b, 8., 8., 48., 48.), &item.track.art, false, Icon::Music);
-                text(ui, sub(b, 68., 11., w - 100., 22.), &item.track.title, 16., Weight::Regular, WHITE);
-                text(ui, sub(b, 68., 34., w - 100., 18.), i18n::label(&item.track.artist_names), 14., Weight::Regular, MUTED);
-                if r.clicked() {
-                    self.play_next_up(ui.ctx, 0)
-                }
-                ui.space(16.)
-            }
-        })
-    }
-    fn artist_card(&mut self, ui: &mut Ui, p: &ArtistPage) {
-        let w = ui.available_width();
-        let photo = w * 0.72;
-        let bio = strip_html(&p.bio);
-        let bio = (!bio.is_empty()).then(|| clamp(ui, &bio, 14., Weight::Regular, w - 32., 3));
-        let a = row(ui, photo + 96. + bio.as_ref().map_or(0., |l| l.size.y + 8.));
-        ui.painter().fill(a, 8., RAISED);
-        let pic = sub(a, 0., 0., w, photo);
-        self.cover(ui, pic, &p.art, false, Icon::User);
-        ui.painter().gradient(sub(a, 0., 0., w, 72.), 8., Color::black(0.6), Color::black(0.), vec2(0., 1.));
-        text(ui, sub(a, 16., 14., w - 32., 24.), tr("About the artist"), 16., Weight::Bold, WHITE);
-        if hit(ui, "about", pic, tr("About the artist")).0.clicked() {
-            self.open_artist_modal(&p.uri, ui.ctx.time)
-        }
-        let b = sub(a, 16., photo + 16., w - 32., 64.);
-        let on = self.saved(&p.uri);
-        let label = if on { tr("Following") } else { tr("Follow") };
-        let size = ui.ctx.measure(label, 14., Weight::Bold).x + 32.;
-        let listeners = tf("{count} monthly listeners", &[("count", &format_count(p.monthly_listeners))]);
-        if link_text_ex(ui, "artist", sub(b, 0., 4., b.width() - size - 12., 24.), &p.name, 16., Weight::Bold, WHITE).0 {
-            self.open(ui.ctx, &p.uri)
-        }
-        text(ui, sub(b, 0., 38., b.width(), 20.), &listeners, 14., Weight::Regular, MUTED);
-        let c = sub(b, b.width() - size, 0., size, 32.);
-        if outline(ui, "follow", c, label) {
-            let item = LibraryItem { name: p.name.clone(), uri: p.uri.clone(), kind: LibraryKind::Artist, art: p.art.clone(), ..Default::default() };
-            self.change(ui.ctx, Change::Save(item, !on))
-        }
-        if let Some(l) = bio {
-            ui.painter().text(vec2(b.left(), b.bottom() + 4.), &l, muted_color())
-        }
-    }
-
     // ----- page heads -----
 
     /// Cover, kind and name of a page, the name as large as it fits. Returns the `below` points

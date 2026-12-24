@@ -37,6 +37,7 @@ mod session;
 #[cfg(windows)]
 mod setup;
 mod shell;
+mod sidebar;
 mod skin;
 #[cfg(test)]
 mod smoke;
