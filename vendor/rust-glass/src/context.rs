@@ -93,6 +93,12 @@ pub enum Cursor {
     Grab,
     /// A horizontal resize arrow.
     ResizeHorizontal,
+    /// A vertical resize arrow.
+    ResizeVertical,
+    /// A resize arrow from top left to bottom right.
+    ResizeNwSe,
+    /// A resize arrow from top right to bottom left.
+    ResizeNeSw,
     /// The widget is disabled.
     NotAllowed,
 }
@@ -955,6 +961,18 @@ impl Context {
     /// Makes `id` the target of the current press or drag.
     pub fn grab(&mut self, id: Id) {
         self.active = Some(id);
+    }
+    /// Ends the current press without a click. Call it when the window system
+    /// takes over the pointer to move or resize the window, because it keeps
+    /// the release to itself. Returns `false` if the button is already up, when
+    /// there is no press left to hand over.
+    pub fn hand_off_press(&mut self) -> bool {
+        if !self.input.down || self.input.pending() {
+            return false;
+        }
+        self.input.down = false;
+        self.active = None;
+        true
     }
     /// Returns `true` while any widget is being pressed or dragged.
     pub fn any_active(&self) -> bool {

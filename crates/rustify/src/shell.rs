@@ -311,8 +311,7 @@ impl Desk {
         let (t, s) = (self.look, ctx.screen);
         let gap = t.gap;
         self.v.library_typing = false;
-        // Only Windows draws its title strip inside the window.
-        let top = if cfg!(windows) && !self.v.fullscreen { 42. } else { gap };
+        let top = if chrome::OWN_FRAME && !self.v.fullscreen { 42. } else { gap };
         let side_open = self.v.pane != Pane::None;
         if side_open {
             self.v.last_pane = self.v.pane;

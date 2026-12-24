@@ -1292,7 +1292,7 @@ impl News {
         }
         let screen = ctx.screen;
         let layer = ctx.layer(Id::new("news-scrim"), Order::Modal);
-        let top = if cfg!(windows) { 36. } else { 0. };
+        let top = if chrome::OWN_FRAME { 36. } else { 0. };
         let body = sub(screen, 0., top, screen.width(), screen.height() - top);
         ctx.interact(Id::new("news-block"), body, screen, layer, Sense::Click);
         let blur = !ctx.theme.reduce_motion && ctx.quality != Quality::Low;

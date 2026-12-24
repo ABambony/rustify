@@ -91,6 +91,10 @@ impl Peaks {
 pub trait App {
     /// Use native window frames unless the application draws its own.
     fn decorations(&self) -> bool { true }
+    /// Corner radius of the window in points, for an application that draws its
+    /// own frame. Corners stay square when maximized, in full screen and where
+    /// the surface cannot be transparent. Read when the window is created.
+    fn corner_radius(&self) -> f32 { 0.0 }
     /// Minimum time between scheduled frames. None allows display refresh rate.
     fn frame_limit(&self) -> Option<Duration> { None }
     /// How much larger than usual the interface is drawn. It stops where the window
@@ -254,6 +258,8 @@ struct Live {
     config: wgpu::SurfaceConfiguration,
     renderer: Option<Renderer>,
     raster: Option<crate::raster::Raster>,
+    /// Radius of the window corners in points, 0 for a surface without alpha.
+    corner: f32,
     cursor: Cursor,
     access: accesskit_winit::Adapter,
     /// Caret rectangle given to the input method, `None` while no field has focus.
@@ -265,6 +271,19 @@ struct Parked {
     gpu: Gpu,
     config: wgpu::SurfaceConfiguration,
     renderer: Option<Renderer>,
+}
+
+fn round_corners(window: &Window, caps: &wgpu::SurfaceCapabilities, config: &mut wgpu::SurfaceConfiguration, radius: f32) -> f32 {
+    if radius <= 0.0 {
+        return 0.0;
+    }
+    if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+        config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+        return radius;
+    }
+    config.alpha_mode = wgpu::CompositeAlphaMode::Auto;
+    window.set_transparent(false);
+    0.0
 }
 
 /// Wayland has no way to hide a window.
@@ -399,6 +418,7 @@ impl<A: App> Host<A> {
         let o = &self.options;
         let attrs = Window::default_attributes()
             .with_decorations(self.app.decorations())
+            .with_transparent(self.app.corner_radius() > 0.0)
             .with_title(&o.title)
             .with_inner_size(LogicalSize::new(o.size.0, o.size.1))
             .with_min_inner_size(LogicalSize::new(o.min_size.0, o.min_size.1))
@@ -506,12 +526,13 @@ impl<A: App> Host<A> {
         config.present_mode =
             if o.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
         config.desired_maximum_frame_latency = 1;
+        let corner = round_corners(&window, &caps, &mut config, self.app.corner_radius());
         if !cpu { surface.configure(&gpu.device, &config); }
         let renderer = (!cpu).then(|| Renderer::new(&gpu, format));
         let raster = cpu.then(crate::raster::Raster::default);
         log::info!("rendering on {}", gpu.describe());
         self.ctx.graphics = format!("{}, {:?}, {:?}, driver {} {}", info.name, info.device_type, info.backend, info.driver, info.driver_info).trim_end().trim_end_matches(", driver").into();
-        Ok(Live { window, gpu, surface, config, renderer, raster, cursor: Cursor::Default, access, ime: None })
+        Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None })
     }
 
     fn hide(&mut self, el: &ActiveEventLoop) {
@@ -539,18 +560,20 @@ impl<A: App> Host<A> {
         let Some(mut p) = self.parked.take() else { return };
         let opened = self.open_window(el).and_then(|(window, access)| {
             let surface = p.gpu.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
-            if !surface.get_capabilities(&p.gpu.adapter).formats.contains(&p.config.format) {
+            let caps = surface.get_capabilities(&p.gpu.adapter);
+            if !caps.formats.contains(&p.config.format) {
                 return Err("the surface has another format than the one before".into());
             }
-            Ok((window, access, surface))
+            let corner = round_corners(&window, &caps, &mut p.config, self.app.corner_radius());
+            Ok((window, access, surface, corner))
         });
         match opened {
-            Ok((window, access, surface)) => {
+            Ok((window, access, surface, corner)) => {
                 // Makes the first frame configure the surface.
                 p.config.width = 0;
                 self.app.host_window(window.clone());
                 let Parked { gpu, config, renderer } = p;
-                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, cursor: Cursor::Default, access, ime: None });
+                self.live = Some(Live { window, gpu, surface, config, renderer, raster: None, corner, cursor: Cursor::Default, access, ime: None });
             }
             Err(e) => {
                 log::error!("the window stays hidden: {e}");
@@ -654,6 +677,10 @@ impl<A: App> Host<A> {
             };
             enc = Instant::now();
             let view = frame.texture.create_view(&Default::default());
+            let square = live.corner <= 0.0
+                || live.window.is_maximized()
+                || live.window.fullscreen().is_some();
+            renderer.corner = if square { 0.0 } else { live.corner * ppp };
             renderer.render(&self.ctx.paint.data, &view, width, height);
             self.info.gpu = renderer.frame_stats;
             live.window.pre_present_notify();
@@ -700,6 +727,9 @@ impl<A: App> Host<A> {
                 Cursor::Text => CursorIcon::Text,
                 Cursor::Grab => CursorIcon::Default,
                 Cursor::ResizeHorizontal => CursorIcon::EwResize,
+                Cursor::ResizeVertical => CursorIcon::NsResize,
+                Cursor::ResizeNwSe => CursorIcon::NwseResize,
+                Cursor::ResizeNeSw => CursorIcon::NeswResize,
                 Cursor::NotAllowed => CursorIcon::NotAllowed,
             });
         }

@@ -832,6 +832,9 @@ pub struct Renderer {
     scratch: Scratch,
     stats_out: Vec<(u64, f32, f32)>,
     pub frame_stats: FrameStats,
+    /// Radius of the window corners in pixels. Outside them the output is
+    /// transparent.
+    pub corner: f32,
 }
 
 impl Renderer {
@@ -958,10 +961,11 @@ impl Renderer {
                         format,
                         blend,
                         // The scene keeps no alpha; the half target needs it.
-                        write_mask: if format == HALF_FORMAT {
-                            wgpu::ColorWrites::ALL
-                        } else {
+                        // The output needs it for rounded window corners.
+                        write_mask: if format == SCENE_FORMAT {
                             wgpu::ColorWrites::COLOR
+                        } else {
+                            wgpu::ColorWrites::ALL
                         },
                     })],
                 }),
@@ -1133,6 +1137,7 @@ impl Renderer {
             quality: Quality::Auto,
             auto: AutoQuality::default(),
             frame_stats: FrameStats::default(),
+            corner: 0.0,
         };
         r.add_image(1, 1, &[255; 4]);
         r
@@ -2087,7 +2092,9 @@ impl Renderer {
             });
             rp.set_pipeline(&self.present_pipe);
             rp.set_bind_group(0, &t.present_group, &[]);
-            rp.draw(0..3, 0..1);
+            // The instance index carries the corner radius.
+            let corner = self.corner.max(0.0).round() as u32;
+            rp.draw(0..3, corner..corner + 1);
         }
 
         if let Some(tm) = time_this {

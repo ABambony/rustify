@@ -446,9 +446,15 @@ impl App for Rustify {
                 .map_or_else(|| zoom(self.stored_zoom), |d| zoom(d.extra.zoom))
     }
     fn decorations(&self) -> bool {
-        // Windows uses the custom traffic-light title strip; other desktops
-        // get their native window decorations for moving/closing the window.
-        !cfg!(windows)
+        !chrome::OWN_FRAME
+    }
+    fn corner_radius(&self) -> f32 {
+        // DWM rounds the window on Windows.
+        if cfg!(any(windows, target_os = "macos")) {
+            0.
+        } else {
+            14.
+        }
     }
     fn minimized_interval(&self) -> Option<Duration> {
         Some(Duration::from_millis(if self.desk.as_ref().is_some_and(Desk::remote_ab_active) { 125 } else { 400 }))
