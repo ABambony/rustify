@@ -1467,6 +1467,14 @@ impl Desk {
             self.extra.lyric_mode = LyricMode::ALL[mode].0;
             self.save()
         }
+        if self.setting_switch(ui, tr("Furigana above kanji"), !self.extra.no_furigana) {
+            self.extra.no_furigana ^= true;
+            self.save()
+        }
+        if self.setting_switch(ui, tr("Japanese, Korean and Chinese in Latin letters"), self.extra.lyric_latin) {
+            self.extra.lyric_latin ^= true;
+            self.save()
+        }
         let b = self.setting(ui, tr("Timing adjustment"));
         if icon(
             ui,

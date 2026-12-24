@@ -513,7 +513,7 @@ impl Desk {
                 let deck = w.min(480.);
                 self.deck(ui, sub(b, (w - deck) * 0.5, h - DECK, deck, DECK));
                 if let Some(t) = &playing {
-                    self.verse(ui, sub(b, 0., 0., w, h - DECK - 16.), t, self.audio.position_ms, false, false)
+                    self.verse(ui, sub(b, 0., 0., w, h - DECK - 16.), t, self.audio.position_ms, false)
                 }
             } else if words || w < 560. {
                 let col = if words { (w * 0.36).clamp(256., 400.) } else { w };
@@ -522,7 +522,7 @@ impl Desk {
                 self.stage_art(ui, sub(b, if words { 0. } else { (col - z) * 0.5 }, top, z, z));
                 self.deck(ui, sub(b, 0., top + z + 8., col, DECK));
                 if let (Some(t), true) = (&playing, words) {
-                    self.verse(ui, sub(b, col + gap, 0., w - col - gap, h), t, self.audio.position_ms, w >= 760., false)
+                    self.verse(ui, sub(b, col + gap, 0., w - col - gap, h), t, self.audio.position_ms, w >= 760.)
                 }
             } else {
                 let z = (w * 0.46).min(h - 24.).min(640.);

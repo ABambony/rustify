@@ -252,6 +252,52 @@ pub struct Painter<'a> {
     pub(crate) hidden: bool,
 }
 
+/// How much of a cluster has the second color of [`Painter::text_sung`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lit {
+    /// All of it, by this much.
+    Part(f32),
+    /// Up to `at`, in points from the left of the layout. The colors blend within `soft` points on
+    /// both sides of it. Where that is negative the text is sung from right to left.
+    Edge {
+        /// Middle of the blend.
+        at: f32,
+        /// Half its width.
+        soft: f32,
+    },
+}
+/// How a cluster looks while it is sung, see [`Painter::text_sung`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sung {
+    /// How much of it is sung.
+    pub lit: Lit,
+    /// How far it rises, in em.
+    pub lift: f32,
+    /// How much larger it is, around `center` on the baseline.
+    pub grow: f32,
+    /// In points from the left of the layout.
+    pub center: f32,
+    /// Light around the letters.
+    pub glow: Color,
+    /// How far that reaches, in em.
+    pub reach: f32,
+}
+impl Default for Sung {
+    fn default() -> Self {
+        Self { lit: Lit::Part(0.0), lift: 0.0, grow: 0.0, center: 0.0, glow: Color::TRANSPARENT, reach: 0.0 }
+    }
+}
+impl Sung {
+    /// The same for a layout that lies `dx` points further to the right and is `size` times as large.
+    pub fn beside(self, dx: f32, size: f32) -> Self {
+        let lit = match self.lit {
+            Lit::Edge { at, soft } => Lit::Edge { at: at - dx, soft },
+            lit => lit,
+        };
+        Self { lit, lift: self.lift / size, center: self.center - dx, ..self }
+    }
+}
+
 /// How far the edges of a mask fade out, in points. 0 is a hard edge.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Feather {
@@ -454,20 +500,19 @@ impl Painter<'_> {
         scale: f32,
         origin: Vec2,
     ) {
-        self.text_scaled_fill(position, layout, [color; 2], scale, origin, |_| (0.0, 0.0));
+        self.text_sung(position, layout, [color; 2], scale, origin, |_| Sung::default());
     }
 
-    /// Fills text downwards from the first color to the second. The callback
-    /// takes a cluster's UTF-8 byte offset and returns (fraction, lift in em).
-    /// Glyphs on each baseline share the same vertical coordinate system.
-    pub fn text_scaled_fill(
+    /// Text that turns from the first color into the second while it is sung. `look` takes the
+    /// UTF-8 offset of a cluster.
+    pub fn text_sung(
         &mut self,
         position: Vec2,
         layout: &Rc<TextLayout>,
         colors: [Color; 2],
         scale: f32,
         origin: Vec2,
-        progress: impl Fn(usize) -> (f32, f32),
+        look: impl Fn(usize) -> Sung,
     ) {
         let (pos, l, c, about) = (position, layout, colors[0], origin);
         if self.hidden || c.a.max(colors[1].a) * self.opacity <= 0.002 {
@@ -489,6 +534,27 @@ impl Painter<'_> {
             return;
         }
         let near = clip.expand(margin);
+        // From points in the layout to pixels on the screen.
+        let across = |x: f32| (about.x + (pos.x + x - about.x) * scale) * ppp;
+        // The light lies under the whole text, not on the neighbors of a letter.
+        for g in &l.glyphs {
+            let sung = look(g.start);
+            if sung.glow.a * self.opacity <= 0.004 {
+                continue;
+            }
+            // One size for all stages of a growing line, blurred text needs no more.
+            let base = l.font_size * ppp;
+            let Some(e) = self.text.glow(g, base, sung.reach * base) else { continue };
+            let at = (about + (pos + g.pos - about) * scale) * ppp;
+            let k = scale * (1.0 + sung.grow);
+            let x = across(sung.center) + (at.x - across(sung.center)) * (1.0 + sung.grow);
+            let min = vec2(x, at.y - sung.lift * want) + e.offset * 2.0 * k;
+            let mut s = self.base(Rect::default(), sung.glow);
+            s.rect = [min.x, min.y, min.x + e.size.x * 2.0 * k, min.y + e.size.y * 2.0 * k];
+            s.uv = e.uv;
+            s.kind = GLYPH;
+            self.push(s, ANY_IMAGE);
+        }
         for g in &l.glyphs {
             let at_pt = about + (pos + g.pos - about) * scale;
             if !near.contains(at_pt) {
@@ -504,22 +570,39 @@ impl Painter<'_> {
             let Some((e, o)) = self.text.glyph(g, px, at) else { continue };
             // Shift the already rasterized quad, keeping kerning, joins and
             // atlas keys unchanged as a cluster rises and settles.
-            let (fill, lift) = progress(g.start);
-            let rise = lift * want;
+            let sung = look(g.start);
             let mut min = if moving { at + (o - at + e.offset) * residual } else { o + e.offset };
-            min.y -= rise;
-            let max = min + e.size * residual;
+            let mut max = min + e.size * residual;
+            if sung.grow != 0.0 {
+                let about = vec2(across(sung.center), at.y);
+                (min, max) = (min + (min - about) * sung.grow, max + (max - about) * sung.grow);
+            }
+            min.y -= sung.lift * want;
+            max.y -= sung.lift * want;
             let mut s = self.base(Rect::default(), c);
             s.rect = [min.x, min.y, max.x, max.y];
             s.uv = e.uv;
             s.kind = if e.color { SPRITE } else { GLYPH };
-            if fill >= 1.0 {
-                s.color = colors[1].fade(self.opacity).to_array();
-            } else if fill > 0.0 && !e.color {
-                // Glyphs don't use corner radii. Store the edge and its
-                // feather in pixels so no extra text pass or mask is needed.
-                s.radius = [at.y - rise + (fill * 1.26 - 0.92) * want, (0.15 * want).max(1.0)];
-                s.color2 = colors[1].fade(self.opacity).to_array();
+            match sung.lit {
+                Lit::Part(part) if part > 0.0 => {
+                    s.color = colors[0].lerp(colors[1], part.min(1.0)).fade(self.opacity).to_array();
+                }
+                Lit::Part(_) => (),
+                Lit::Edge { at, soft } => {
+                    let (x, reach) = (across(at), (soft.abs() * scale * ppp).max(0.5));
+                    // On the left is what was sung, from right to left it is the other way round.
+                    let [left, right] = if soft < 0.0 { colors } else { [colors[1], colors[0]] };
+                    let pick = |c: Color| c.fade(self.opacity).to_array();
+                    if x - reach >= max.x || e.color && x >= (min.x + max.x) * 0.5 {
+                        s.color = pick(left);
+                    } else if x + reach <= min.x || e.color {
+                        s.color = pick(right);
+                    } else {
+                        // Glyphs don't use corner radii, so the edge and half its width go there.
+                        (s.color, s.color2) = (pick(right), pick(left));
+                        s.radius = [x, reach];
+                    }
+                }
             }
             self.push(s, ANY_IMAGE);
         }

@@ -885,7 +885,7 @@ impl Desk {
             Pane::Connect => self.connect_pane(ui),
             Pane::AudioOutput => self.devices(ui),
             _ => match self.audio.now_playing.clone() {
-                Some(t) => self.verse(ui, ui.available(), &t, self.audio.position_ms, false, false),
+                Some(t) => self.verse(ui, ui.available(), &t, self.audio.position_ms, false),
                 None => {
                     state(ui, Icon::Lyrics, tr("No lyrics yet"), tr("They appear when a song plays"), None);
                 }
