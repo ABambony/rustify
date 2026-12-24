@@ -381,7 +381,9 @@ impl MiniLyricsCache{
         self.uri_path(uri);self.requested=true;self.ready=false;
     }
     pub fn load_uri(&mut self,ctx:&mut Context,uri:Option<&str>)->LyricsPanel{
-        self.uri_path(uri);self.poll(ctx)
+        self.uri_path(uri);
+        if self.path.is_some()&&!self.requested{self.requested=true;self.ready=false;}
+        self.poll(ctx)
     }
     pub fn request_path(&mut self,path:Option<PathBuf>){
         self.set_path(path);self.requested=true;self.ready=false;
@@ -567,7 +569,7 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
             }else{tr("Lyrics unavailable")};
             let r=row(ui,24.);
             text(ui,r,title,14.,Weight::Semibold,WHITE);
-            let explanation=if snapshot.lyrics.local{tr("Add a .lrc or .txt lyrics file beside the audio file.")}
+            let explanation=if snapshot.lyrics.local{tr("Lyrics are detected automatically from .lrc, .txt, or OpenLyrics .xml files beside the audio file.")}
                 else if snapshot.lyrics.loading{""}
                 else if snapshot.lyrics.can_load{tr("Couldn't load lyrics. Check your connection and try again.")}
                 else{tr("No lyrics found for this track.")};
@@ -576,7 +578,7 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
             if snapshot.lyrics.can_load&&!snapshot.lyrics.loading {
                 let row=row(ui,34.);
                 let (key,label,icon)=if snapshot.lyrics.local{
-                    ("mini-load-local-lyrics",tr("Load local lyrics"),Icon::Mic)
+                    ("mini-load-local-lyrics",tr("Retry"),Icon::Repeat)
                 }else{
                     ("mini-retry-lyrics",tr("Retry"),Icon::Repeat)
                 };
