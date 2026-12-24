@@ -481,7 +481,7 @@ impl Desk {
         let id = ui.make_id(("mix-lane", i));
         let r = ui.interact(id, lane, Sense::Drag);
         let (pos, min, end, speed) = positions(&e.songs[i], i, b);
-        ui.ctx.focusable(id);
+        ui.focusable(id);
         ui.focus_ring(id, lane, 6.);
         if let Some(node) = ui.access(id, Role::Slider, lane) {
             node.label(&e.songs[i].title)

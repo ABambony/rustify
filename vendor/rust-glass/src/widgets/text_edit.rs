@@ -184,7 +184,7 @@ impl Widget for TextEdit<'_> {
         let w = self.width.unwrap_or_else(|| ui.available_width().clamp(80.0, 420.0));
         let mut r = ui.allocate_response(vec2(w, h), Sense::Drag);
         let id = r.id;
-        ui.ctx.focusable(id);
+        ui.focusable(id);
         let mut e: Edit = ui.ctx.get(id);
         let mut hist: History = ui.ctx.take(id.with("undo"));
         if hist.known.as_deref() != Some(self.text.as_str()) {
@@ -219,7 +219,7 @@ impl Widget for TextEdit<'_> {
             r.focused = true;
             e.blink = now;
         }
-        if let Some(v) = ui.ctx.take_access_text(id) {
+        if let Some(v) = ui.ctx.take_access_text(id).filter(|_| ui.enabled) {
             hist.record(Kind::Other, self.text, &e, now);
             *self.text = v;
             e.cursor = self.text.len();
@@ -260,6 +260,7 @@ impl Widget for TextEdit<'_> {
                     _ => None,
                 };
                 if let Some(to) = moved {
+                    hist.kind = Kind::None;
                     e.cursor = to;
                     if !m.shift {
                         e.anchor = to;
@@ -388,8 +389,9 @@ impl Widget for TextEdit<'_> {
         ui.ctx.set(id, e);
         if before != *self.text || hist.known.is_none() {
             hist.known = Some(self.text.clone());
+            // Where the edit ended. After a click elsewhere, typing starts a new step.
+            hist.caret = e.cursor;
         }
-        hist.caret = e.cursor;
         ui.ctx.set(id.with("undo"), hist);
 
         let f = ui.ctx.animate_bool(id.with("f"), r.focused, Tuning::SMOOTH);
@@ -533,6 +535,53 @@ impl Ui<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::Context;
+    use crate::input::{Event, Modifiers};
+    use crate::widgets::panel::region;
+
+    /// Runs one frame with a single field.
+    fn frame(ctx: &mut Context, text: &mut String, enabled: bool, ev: &[Event]) {
+        ctx.begin_frame(vec2(400.0, 100.0), 1.0, ctx.time + 0.1, ev);
+        region(ctx, "page", crate::geometry::rect(0.0, 0.0, 400.0, 100.0), |ui| {
+            ui.add_enabled(enabled, |ui| ui.add(TextEdit::new(text)));
+        });
+        ctx.end_frame();
+    }
+
+    #[test]
+    fn a_disabled_field_takes_no_text() {
+        let (mut ctx, mut text) = (Context::new(), String::new());
+        let typed = || [Event::Text("x".into())];
+        for (enabled, want) in [(true, "x"), (false, "x"), (true, "x")] {
+            frame(&mut ctx, &mut text, enabled, &[]);
+            if enabled && text.is_empty() {
+                frame(&mut ctx, &mut text, enabled, &[Event::Key(Key::Tab)]);
+            }
+            frame(&mut ctx, &mut text, enabled, &typed());
+            assert_eq!(text, want, "enabled: {enabled}");
+        }
+        // Tab does not reach it either.
+        frame(&mut ctx, &mut text, false, &[]);
+        frame(&mut ctx, &mut text, false, &[Event::Key(Key::Tab)]);
+        frame(&mut ctx, &mut text, true, &typed());
+        assert_eq!(text, "x");
+    }
+
+    #[test]
+    fn moving_the_caret_ends_an_undo_step() {
+        let (mut ctx, mut text) = (Context::new(), String::new());
+        frame(&mut ctx, &mut text, true, &[]);
+        frame(&mut ctx, &mut text, true, &[Event::Key(Key::Tab)]);
+        for ev in [Event::Text("a".into()), Event::Text("b".into()), Event::Key(Key::Home), Event::Text("X".into())] {
+            frame(&mut ctx, &mut text, true, &[ev]);
+        }
+        assert_eq!(text, "Xab");
+        let command = Modifiers { ctrl: true, command: true, ..Default::default() };
+        frame(&mut ctx, &mut text, true, &[Event::Modifiers(command), Event::Key(Key::Char('z'))]);
+        assert_eq!(text, "ab");
+        frame(&mut ctx, &mut text, true, &[Event::Key(Key::Char('z'))]);
+        assert_eq!(text, "", "what was typed in one go goes in one step");
+    }
 
     #[test]
     fn grapheme_and_word_steps() {

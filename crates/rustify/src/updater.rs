@@ -563,11 +563,27 @@ fn download_update(r: &UpdateRelease, progress: &DownloadProgress) -> Result<Sta
     }
 }
 
+/// A path for the `Exec` key of a desktop entry. A backslash is needed once for the quotes and once
+/// more for the value they are in.
+#[cfg(any(target_os = "linux", test))]
+fn exec_quoted(path: &str) -> String {
+    let mut out = String::from('"');
+    for c in path.chars() {
+        match c {
+            '\\' => out.push_str(r"\\\\"),
+            '"' | '`' | '$' => out.extend(['\\', '\\', c]),
+            '%' => out.push_str("%%"),
+            _ => out.push(c),
+        }
+    }
+    out + "\""
+}
+
 #[cfg(target_os = "linux")]
 fn write_user_desktop(exe: &Path) {
     let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
         .or_else(|| {
             std::env::var_os("HOME")
                 .filter(|v| !v.is_empty())
@@ -578,9 +594,9 @@ fn write_user_desktop(exe: &Path) {
     if fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let exec = exe.to_string_lossy().replace('"', "\\\"");
+    let exec = exec_quoted(&exe.to_string_lossy());
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Rustify\nComment=Independent Spotify client\nExec=\"{exec}\"\nIcon=rustify\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n"
+        "[Desktop Entry]\nType=Application\nName=Rustify\nComment=Independent Spotify client\nExec={exec}\nIcon=rustify\nTerminal=false\nCategories=AudioVideo;Audio;Player;\n"
     );
     let _ = fs::write(dir.join("rustify.desktop"), text);
 }
@@ -972,7 +988,7 @@ impl Updater {
         let mut clicked_secondary = false;
         let downloading = self.transfer.is_some();
         let ready = self.ready.is_some();
-        let failed = self.failed.is_some();
+        let failed = self.failed.is_some().then(|| self.status.clone());
         let fraction = self
             .offer
             .as_ref()
@@ -1034,8 +1050,8 @@ impl Updater {
                         "Rustify {version}  ·  Download complete",
                         &[("version", &release.version)],
                     )
-                } else if failed {
-                    tr("Couldn’t download the update").to_string()
+                } else if let Some(problem) = &failed {
+                    problem.clone()
                 } else {
                     tf(
                         "Rustify {version}  ·  {size} MB",
@@ -1061,7 +1077,7 @@ impl Updater {
                     }
                 } else if ready {
                     tr("Update & Restart")
-                } else if failed {
+                } else if failed.is_some() {
                     tr("Try Again")
                 } else {
                     tr("Update Now")
@@ -1136,7 +1152,7 @@ pub(super) fn update_primary(
     );
     let response = ui.interact(id, r, Sense::Click);
     if ui.enabled {
-        ui.ctx.focusable(id);
+        ui.focusable(id);
     }
     if let Some(n) = ui.access(id, Role::Button, r) {
         n.label(label);
@@ -1230,7 +1246,7 @@ pub(super) fn update_primary(
 pub(super) fn update_secondary(ui: &mut Ui, slot: Rect, label: &str) -> bool {
     let id = ui.make_id("update-secondary");
     let response = ui.interact(id, slot, Sense::Click);
-    ui.ctx.focusable(id);
+    ui.focusable(id);
     if let Some(n) = ui.access(id, Role::Button, slot) {
         n.label(label);
     }
@@ -1614,6 +1630,12 @@ mod tests {
         assert!(put_back(&backup, &target).unwrap_err().contains(&backup.display().to_string()));
         assert_eq!(fs::read(&backup).unwrap(), b"old");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn special_characters_in_a_desktop_entry() {
+        assert_eq!(exec_quoted("/home/me/100% new/Rustify"), r#""/home/me/100%% new/Rustify""#);
+        assert_eq!(exec_quoted(r#"/a"b$c`d\e"#), r#""/a\\"b\\$c\\`d\\\\e""#);
     }
 
     #[test]

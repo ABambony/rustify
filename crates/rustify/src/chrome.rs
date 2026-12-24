@@ -37,6 +37,10 @@ pub fn show_minimized(w: &Window) {
             unsafe {
                 let _ = ShowWindow(HWND(raw.hwnd.get() as _), SW_SHOWMINNOACTIVE);
             }
+            // The window is as it should be, and winit has to know: it hides a window that it takes
+            // for a hidden one with every change, and does not hide it when asked to.
+            w.set_minimized(true);
+            w.set_visible(true);
             return;
         }
     }
@@ -190,21 +194,18 @@ unsafe extern "system" fn test_frame(
             let y = ((lp.0 >> 16) as i16 as i32 - r.top) as f32 / scale;
             let w = (r.right - r.left) as f32 / scale;
             let h = (r.bottom - r.top) as f32 / scale;
-            if !IsZoomed(hwnd).as_bool() {
-                let edge = match (x < 7., x > w - 7., y < 7., y > h - 7.) {
-                    (true, _, true, _) => Some(HTTOPLEFT),
-                    (true, _, _, true) => Some(HTBOTTOMLEFT),
-                    (_, true, true, _) => Some(HTTOPRIGHT),
-                    (_, true, _, true) => Some(HTBOTTOMRIGHT),
-                    (true, _, _, _) => Some(HTLEFT),
-                    (_, true, _, _) => Some(HTRIGHT),
-                    (_, _, true, _) => Some(HTTOP),
-                    (_, _, _, true) => Some(HTBOTTOM),
-                    _ => None,
-                };
-                if let Some(code) = edge {
-                    return LRESULT(code as isize);
-                }
+            if let Zone::Edge(d) = zone(vec2(x, y), vec2(w, h), IsZoomed(hwnd).as_bool()) {
+                use ResizeDirection::*;
+                return LRESULT(match d {
+                    North => HTTOP,
+                    South => HTBOTTOM,
+                    West => HTLEFT,
+                    East => HTRIGHT,
+                    NorthWest => HTTOPLEFT,
+                    NorthEast => HTTOPRIGHT,
+                    SouthWest => HTBOTTOMLEFT,
+                    SouthEast => HTBOTTOMRIGHT,
+                } as isize);
             }
             let zoom = ZOOM.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.;
             if y < STRIP * zoom && x < w - CONTROLS * zoom {
@@ -629,7 +630,7 @@ mod tests {
     /// Only fails where a taskbar or a dock takes room from the work area.
     #[cfg(windows)]
     #[test]
-    #[ignore = "opens a temporary full screen Windows window"]
+    #[ignore = "opens a temporary full screen Windows window, needs a run of its own"]
     fn full_screen_covers_the_monitor_from_a_maximized_window() {
         use rust_glass::winit::{
             event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
@@ -651,6 +652,42 @@ mod tests {
             w.set_fullscreen(None);
             assert_eq!((w.inner_size(), w.is_maximized()), (before, maximized));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens a temporary Windows window, needs a run of its own"]
+    fn a_window_started_minimized_can_be_restored_maximized_and_hidden() {
+        use rust_glass::winit::{
+            event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, IsIconic, IsWindowVisible, SendMessageW, SC_RESTORE, WM_SYSCOMMAND,
+        };
+        let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
+        let attrs = Window::default_attributes()
+            .with_title("Rustify start test")
+            .with_visible(false)
+            .with_decorations(false);
+        #[allow(deprecated)]
+        let w = event_loop.create_window(attrs).unwrap();
+        native_frame(&w, true);
+        let RawWindowHandle::Win32(raw) = w.window_handle().unwrap().as_raw() else { unreachable!() };
+        let hwnd = HWND(raw.hwnd.get() as _);
+        let state = || unsafe { (IsWindowVisible(hwnd).as_bool(), IsIconic(hwnd).as_bool(), IsZoomed(hwnd).as_bool()) };
+
+        show_minimized(&w);
+        assert_eq!(state(), (true, true, false));
+        assert_ne!(unsafe { GetForegroundWindow() }, hwnd, "it does not take the focus");
+        // As a click on the taskbar does.
+        unsafe { SendMessageW(hwnd, WM_SYSCOMMAND, Some(WPARAM(SC_RESTORE as usize)), None) };
+        assert_eq!(state(), (true, false, false));
+        w.set_maximized(true);
+        assert_eq!(state(), (true, false, true));
+        w.set_visible(false);
+        assert!(!state().0, "closed to the tray");
+        w.set_visible(true);
+        assert_eq!(state(), (true, false, true));
     }
 
     struct Demo(ImageId, bool);

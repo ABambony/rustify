@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use crate::accessibility::{Action, Role};
+use crate::accessibility::Role;
 use crate::animation::Tuning;
 use crate::color::Color;
 use crate::context::{Cursor, Response, Sense};
@@ -80,14 +80,14 @@ impl Widget for Slider<'_> {
         let w = self.width.unwrap_or_else(|| ui.available_width().clamp(80.0, 420.0));
         let h = (rest.y + 8.0 * k).max(ui.ctx.theme.control_height.min(32.0));
         let mut r = ui.allocate_response(vec2(w, h), Sense::Drag);
-        ui.ctx.focusable(r.id);
+        ui.focusable(r.id);
         let (lo, hi) = (*self.range.start(), *self.range.end());
         let span = (hi - lo).max(1e-6);
         let mut d = load_thumb(ui.ctx, r.id);
         // The thumb travels inside the track. All x values are relative to it.
         let ox = r.rect.min.x;
         let x0 = rest.x * 0.5;
-        let x1 = r.rect.width() - rest.x * 0.5;
+        let x1 = (r.rect.width() - rest.x * 0.5).max(x0);
         let to_x = |v: f32| x0 + (x1 - x0) * ((v - lo) / span).clamp(0.0, 1.0);
 
         let drag = d.drag(ui.ctx, &r, ox, x0..=x1, 10.0 * k, 1.0);
@@ -110,7 +110,7 @@ impl Widget for Slider<'_> {
                 *self.value = (*self.value - s).max(lo);
             }
         }
-        if let Some(v) = ui.ctx.take_access_number(r.id) {
+        if let Some(v) = ui.ctx.take_access_number(r.id).filter(|_| ui.enabled) {
             *self.value = (v as f32).clamp(lo, hi);
         }
         if let Some(n) = ui.access(r.id, Role::Slider, r.rect) {
@@ -215,7 +215,7 @@ impl Widget for DragValue<'_> {
         let st = TextStyle::new(ui.ctx.theme.body_size).weight(Weight::Medium);
         let l = ui.layout_text(&text, &st);
         let mut r = ui.allocate_response(vec2((l.size.x + 26.0).max(64.0), 30.0), Sense::Drag);
-        ui.ctx.focusable(r.id);
+        ui.focusable(r.id);
         if r.hovered || r.held {
             ui.ctx.cursor = Cursor::ResizeHorizontal;
         }
@@ -228,7 +228,7 @@ impl Widget for DragValue<'_> {
             let d = ui.ctx.input.key(Key::Right) as i32 - ui.ctx.input.key(Key::Left) as i32;
             *self.value = (*self.value + d as f32 * self.speed).clamp(lo, hi);
         }
-        if let Some(v) = ui.ctx.take_access_number(r.id) {
+        if let Some(v) = ui.ctx.take_access_number(r.id).filter(|_| ui.enabled) {
             *self.value = (v as f32).clamp(lo, hi);
         }
         if let Some(n) = ui.access(r.id, Role::SpinButton, r.rect) {
@@ -264,19 +264,22 @@ impl Widget for Stepper<'_> {
         let rect = ui.allocate(size);
         let id = ui.next_id();
         let mut res = ui.interact(id, rect, Sense::Hover);
+        ui.focusable(id);
         let mid = rect.center().x;
         let l = Rect { min: rect.min, max: vec2(mid, rect.max.y) };
         let rr = Rect { min: vec2(mid, rect.min.y), max: rect.max };
         let a = ui.interact(id.with(0), l, Sense::Click);
         let b = ui.interact(id.with(1), rr, Sense::Click);
         let before = *self.value;
-        if a.clicked || ui.ctx.access_requested(id, &Action::Decrement) {
+        // A screen reader steps with the arrow keys as well.
+        let mut key = |k| res.focused && ui.ctx.input.take_key(k);
+        if a.clicked || key(Key::Left) || key(Key::Down) {
             *self.value -= 1;
         }
-        if b.clicked || ui.ctx.access_requested(id, &Action::Increment) {
+        if b.clicked || key(Key::Right) || key(Key::Up) {
             *self.value += 1;
         }
-        if let Some(v) = ui.ctx.take_access_number(id) {
+        if let Some(v) = ui.ctx.take_access_number(id).filter(|_| ui.enabled) {
             *self.value = v.round() as i32;
         }
         *self.value = (*self.value).clamp(*self.range.start(), *self.range.end());
@@ -327,6 +330,7 @@ impl Widget for Stepper<'_> {
             color.fade(if can.1 { 1.0 } else { 0.3 }),
         );
         p.line(vec2(mid, rect.min.y + 8.0), vec2(mid, rect.max.y - 8.0), 1.0, sep);
+        ui.focus_ring(id, bar, Corner::Capsule);
         res
     }
 }
@@ -335,5 +339,37 @@ impl Ui<'_> {
     /// Adds a slider for `value` within `range`.
     pub fn slider(&mut self, value: &mut f32, range: RangeInclusive<f32>) -> Response {
         self.add(Slider::new(value, range))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::Context;
+    use crate::input::Event;
+    use crate::widgets::panel::region;
+
+    fn frame(ctx: &mut Context, ev: &[Event], w: impl Widget) {
+        ctx.begin_frame(vec2(200.0, 100.0), 1.0, ctx.time + 1.0 / 60.0, ev);
+        region(ctx, "page", crate::geometry::rect(0.0, 0.0, 200.0, 100.0), |ui| ui.add(w));
+        ctx.end_frame();
+    }
+
+    #[test]
+    fn a_slider_narrower_than_its_thumb_does_not_panic() {
+        let (mut ctx, mut value) = (Context::new(), 0.5);
+        for ev in [Event::PointerMoved(vec2(10.0, 15.0)), Event::PointerDown, Event::PointerMoved(vec2(25.0, 15.0)), Event::PointerUp] {
+            frame(&mut ctx, &[ev], Slider::new(&mut value, 0.0..=1.0).width(30.0));
+        }
+        assert!((0.0..=1.0).contains(&value));
+    }
+
+    #[test]
+    fn a_stepper_works_with_the_keyboard() {
+        let (mut ctx, mut value) = (Context::new(), 1);
+        for (key, want) in [(Key::Right, 1), (Key::Tab, 1), (Key::Right, 2), (Key::Up, 3), (Key::Up, 3), (Key::Left, 2), (Key::Down, 1)] {
+            frame(&mut ctx, &[Event::Key(key)], Stepper::new(&mut value, 0..=3));
+            assert_eq!(value, want, "{key:?}");
+        }
     }
 }

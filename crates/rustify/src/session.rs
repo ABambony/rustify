@@ -1424,9 +1424,18 @@ impl Desk {
         self.player.play_track(t.clone())
     }
     pub fn choose_playlist_cover(&mut self, ctx: &mut Context, uri: &str) {
-        if let Some(path) = native::pick_image() {
-            self.set_playlist_cover(ctx, uri, Some(&path));
+        if self.can_pick(ctx) {
+            self.jobs.pick_cover(uri.into())
         }
+    }
+
+    /// Says what is missing when there is no file dialog.
+    pub fn can_pick(&self, ctx: &mut Context) -> bool {
+        let can = native::can_pick();
+        if !can {
+            ctx.toast(Some(Icon::Warning), tr("Install zenity or kdialog to choose files."))
+        }
+        can
     }
 
     pub fn set_playlist_cover(&mut self, ctx: &mut Context, uri: &str, source: Option<&str>) {
@@ -1991,6 +2000,11 @@ impl Desk {
                 }
                 Event::ExportDone(id, outcome) => {
                     self.export_done(ctx, id, outcome);
+                }
+                Event::PickedCover(playlist, path) => {
+                    if path.is_some() {
+                        self.set_playlist_cover(ctx, &playlist, path.as_deref())
+                    }
                 }
                 Event::PickedDownloadFolder(path) => {
                     self.picked_download_folder(ctx, path);

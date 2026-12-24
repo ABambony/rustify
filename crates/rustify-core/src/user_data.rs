@@ -36,7 +36,8 @@ pub fn data_dir() -> PathBuf {
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            if !xdg.is_empty() {
+            // The specification has a relative path ignored.
+            if Path::new(&xdg).is_absolute() {
                 return PathBuf::from(xdg).join("rustify");
             }
         }
@@ -151,9 +152,11 @@ impl Preferences {
         if cfg!(any(windows, target_os = "macos")) { a.eq_ignore_ascii_case(b) } else { a == b }
     }
 
-    /// Notes one audio file. `false` when it is known, or a folder has it anyway.
+    /// Notes one audio file. `false` when it is known, or a folder has it anyway. The scan of a
+    /// folder passes over links.
     pub fn add_local_file(&mut self, path: &Path) -> bool {
-        let known = self.local_folders.iter().any(|f| path.starts_with(f)) || self.local_files.iter().any(|f| Path::new(f) == path);
+        let known = !path.is_symlink() && self.local_folders.iter().any(|f| path.starts_with(f))
+            || self.local_files.iter().any(|f| Path::new(f) == path);
         if !known {
             self.local_files.push(path.to_string_lossy().into_owned())
         }
@@ -162,7 +165,7 @@ impl Preferences {
 
     /// Notes a folder, which takes over the single files in it.
     pub fn add_local_folder(&mut self, path: String) -> bool {
-        self.local_files.retain(|f| !Path::new(f).starts_with(&path));
+        self.local_files.retain(|f| !Path::new(f).starts_with(&path) || Path::new(f).is_symlink());
         let known = self.local_folders.iter().any(|x| Self::same_folder(x, &path));
         if !known {
             self.local_folders.push(path)
@@ -256,6 +259,23 @@ mod tests {
         assert_eq!(prefs.local_files, ["/others/c.mp3"]);
         assert!(!prefs.add_local_folder("/other".into()));
         assert_eq!(prefs.local_folders, ["/music", "/other"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_does_not_take_over_a_link() {
+        let dir = std::env::temp_dir().join(format!("rustify-link-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("a.wav");
+        std::os::unix::fs::symlink("/elsewhere/a.wav", &link).unwrap();
+        let mut prefs = Preferences::default();
+        assert!(prefs.add_local_file(&link));
+        assert!(prefs.add_local_folder(dir.to_string_lossy().into()));
+        assert_eq!(prefs.local_files.len(), 1);
+        prefs.local_files.clear();
+        assert!(prefs.add_local_file(&link));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

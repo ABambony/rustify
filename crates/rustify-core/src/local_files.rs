@@ -256,13 +256,31 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Scanned, Sp
     let mut unread: Vec<PathBuf> = Vec::new();
     let mut missed: Option<SpotifyError> = None;
     let mut read = false;
+    // A folder may be called "Live.flac". One that is gone is still known by its files.
+    let single = |p: &Path| is_audio_file(p) && !p.is_dir() && !existing.iter().any(|f| f.path != p && f.path.starts_with(p));
     // A single file that is gone is no reason to fail. On a disconnected drive it stays known.
     let folders: Vec<&PathBuf> = folders
         .iter()
-        .filter(|p| !is_audio_file(p) || p.exists() || p.parent().is_some_and(Path::exists))
+        .filter(|p| {
+            !single(p)
+                || p.exists()
+                || p.parent().is_some_and(Path::exists)
+                || cfg!(windows) && p.ancestors().last().is_some_and(Path::exists)
+        })
         .collect();
-    for &folder in &folders {
-        if is_audio_file(folder) && !folder.is_dir() {
+    // Windows finds "C:\Music" as "c:\music" too. What is inside another folder comes with it.
+    let real: Vec<_> = folders.iter().map(|p| p.canonicalize().ok()).collect();
+    let covered = |i: usize| {
+        real.iter().enumerate().any(|(j, other)| match (&real[i], other) {
+            (Some(path), Some(other)) if i != j => path.starts_with(other) && (path != other || j < i),
+            _ => false,
+        })
+    };
+    for (i, &folder) in folders.iter().enumerate() {
+        if covered(i) {
+            continue;
+        }
+        if single(folder) {
             if folder.is_file() {
                 paths.push(folder.clone())
             }
@@ -284,7 +302,7 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Scanned, Sp
     }
     paths.sort();
     paths.dedup();
-    let mut known: HashMap<PathBuf, String> = existing.iter().map(|f| (f.path.clone(), f.uri.clone())).collect();
+    let mut known: HashMap<PathBuf, LocalFile> = existing.iter().map(|f| (f.path.clone(), f.clone())).collect();
     // Remove old entries that belong to the rescanned folders.
     existing.retain(|f| {
         paths.binary_search(&f.path).is_err()
@@ -294,12 +312,16 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Scanned, Sp
     let mut ids: HashSet<_> = existing.iter().map(|f| f.uri.clone()).collect();
     // Known files keep their uri, also when a new one with the same tags sorts before them.
     for path in &paths {
-        if known.get(path).is_some_and(|uri| !ids.insert(uri.clone())) {
+        if known.get(path).is_some_and(|f| !ids.insert(f.uri.clone())) {
             known.remove(path);
         }
     }
     for path in paths {
-        let entry = local_file_from_path(&path, known.get(&path), &ids);
+        let entry = match known.get(&path) {
+            // While another program holds it, its tags are what they were.
+            Some(old) if fs::File::open(&path).is_err() => old.clone(),
+            old => local_file_from_path(&path, old.map(|f| &f.uri), &ids),
+        };
         ids.insert(entry.uri.clone());
         existing.push(entry);
     }
@@ -446,7 +468,11 @@ mod tests {
         fs::remove_file(&single).unwrap();
         assert_eq!(paths(&scan(found.clone(), &wanted).unwrap()), [inside.clone()]);
         // With its whole drive gone it stays known.
-        let away = LocalFile { path: dir.join("away").join("x.mp3"), ..found[0].clone() };
+        let drive = match cfg!(windows) {
+            true => ('A'..='Z').map(|c| PathBuf::from(format!("{c}:\\"))).find(|p| !p.exists()).unwrap(),
+            false => dir.join("away"),
+        };
+        let away = LocalFile { path: drive.join("x.mp3"), ..found[0].clone() };
         let kept = scan(vec![away.clone()], &[away.path.clone()]).unwrap();
         assert_eq!(paths(&kept), [away.path]);
         assert!(scan(vec![], &[dir.join("missing")]).is_err());
@@ -473,6 +499,69 @@ mod tests {
         all.sort();
         assert_eq!(all, [gone.join("One.mp3"), here.join("One.mp3"), here.join("Two.mp3")]);
         assert!(missed.is_some(), "and the user hears of it");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_folder_with_the_name_of_a_file_keeps_its_files() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-named-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let [concert, away] = [dir.join("Concert.flac"), dir.join("Renamed")];
+        fs::create_dir_all(&concert).unwrap();
+        fs::write(concert.join("One.mp3"), b"").unwrap();
+        let (found, _) = scan(vec![], &[concert.clone()]).unwrap();
+        assert_eq!(found.len(), 1);
+        fs::rename(&concert, &away).unwrap();
+        fs::create_dir(dir.join("Other")).unwrap();
+        let (found, missed) = scan(found, &[concert, dir.join("Other")]).unwrap();
+        assert!(found.len() == 1 && missed.is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_keeps_its_tags() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Someone - Something.mp3");
+        fs::write(&path, b"").unwrap();
+        let (mut found, _) = scan(vec![], &[dir.clone()]).unwrap();
+        (found[0].title, found[0].duration_ms) = ("From its tags".into(), 1234);
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap()
+        };
+        // Nothing is locked for root.
+        if fs::File::open(&path).is_err() {
+            let (again, _) = scan(found, &[dir.clone()]).unwrap();
+            assert_eq!((again[0].title.as_str(), again[0].duration_ms), ("From its tags", 1234));
+        }
+        #[cfg(windows)]
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn one_file_under_two_spellings_comes_once() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-case-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let folder = dir.join("Music");
+        fs::create_dir_all(folder.join("Sub")).unwrap();
+        fs::write(folder.join("One.mp3"), b"").unwrap();
+        fs::write(folder.join("Sub").join("Two.mp3"), b"").unwrap();
+        let other = dir.join("music");
+        // Where the case counts, these are different folders.
+        let same = other.exists();
+        let (found, missed) = scan(vec![], &[other.join("sub"), folder.clone(), other.join("one.mp3")]).unwrap();
+        assert_eq!((found.len(), missed.is_none()), (2, same));
+        assert!(found.iter().all(|f| f.path.starts_with(&folder)));
         let _ = fs::remove_dir_all(&dir);
     }
 

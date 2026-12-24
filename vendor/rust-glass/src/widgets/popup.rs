@@ -110,7 +110,11 @@ pub fn popup_at(ctx: &mut Context, id: Id, anchor: Rect, at: Option<Vec2>, width
         ui.opacity = show;
         ui.surface = a.surface();
         ui.spacing = 2.0;
+        // One that is closing is only a picture.
+        let ghost = ui.ctx.ghost;
+        ui.ctx.ghost |= !open;
         f(&mut ui);
+        ui.ctx.ghost = ghost;
         used = vec2(width, ui.used().height() + 16.0);
     }
     // The content comes into focus as the bubble opens. The blur fades with

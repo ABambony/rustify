@@ -38,6 +38,12 @@ install -m 755 "$COMMON/usr/bin/Rustify" "$OUT/Rustify-${VERSION}-linux-x86_64"
 install -m 644 "$ROOT/assets/rustify_logo.png" "$COMMON/usr/share/icons/hicolor/512x512/apps/io.github.davidonchik.Rustify.png"
 install -m 644 "$ROOT/packaging/linux/io.github.davidonchik.Rustify.desktop" "$COMMON/usr/share/applications/io.github.davidonchik.Rustify.desktop"
 install -m 644 "$ROOT/packaging/linux/io.github.davidonchik.Rustify.metainfo.xml" "$COMMON/usr/share/metainfo/io.github.davidonchik.Rustify.metainfo.xml"
+KIND=""
+if [[ "$VERSION" == *-* ]]; then
+    KIND=' type="development"'
+fi
+sed -i -E "s|<release version=\"[^\"]*\" date=\"[^\"]*\"( type=\"[^\"]*\")?|<release version=\"$VERSION\" date=\"$(date -u +%F)\"$KIND|" \
+    "$COMMON/usr/share/metainfo/io.github.davidonchik.Rustify.metainfo.xml"
 install -m 644 "$ROOT/README.md" "$COMMON/usr/share/doc/rustify/README.md"
 install -m 644 "$ROOT/LINUX.md" "$COMMON/usr/share/doc/rustify/LINUX.md"
 install -m 644 "$ROOT/LICENSE" "$COMMON/usr/share/doc/rustify/LICENSE"
@@ -137,7 +143,12 @@ set -eu
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PREFIX="${PREFIX:-$HOME/.local}"
 BIN="$PREFIX/bin"
-DATA="${XDG_DATA_HOME:-$PREFIX/share}"
+case "${XDG_DATA_HOME:-}" in
+    /*) DATA="$XDG_DATA_HOME" ;;
+    *) DATA="$PREFIX/share" ;;
+esac
+# A backslash is needed once for the quotes of Exec and once more for the value they are in.
+EXEC="$(printf '%s' "$BIN/Rustify" | sed -e 's/\\/\\\\\\\\/g' -e 's/["`$]/\\\\&/g' -e 's/%/%%/g')"
 mkdir -p "$BIN" "$DATA/applications" "$DATA/metainfo" "$DATA/icons/hicolor/512x512/apps"
 install -m 755 "$DIR/Rustify" "$BIN/Rustify"
 install -m 755 "$DIR/rustify-cli" "$BIN/rustify-cli"
@@ -149,7 +160,7 @@ Type=Application
 Name=Rustify
 GenericName=Music Player
 Comment=Independent Spotify client
-Exec="$BIN/Rustify"
+Exec="$EXEC"
 Icon=io.github.davidonchik.Rustify
 Terminal=false
 Categories=AudioVideo;Audio;Player;

@@ -90,17 +90,20 @@ pub fn choose(ctx: &mut Context) -> Option<Skin> {
 }
 /// Remembers the choice of somebody who has not signed in yet. Afterwards [`Desk::save`] does.
 pub fn store(skin: Skin) {
-    let path = user_data::data_dir().join("interface.json");
-    let old = user_data::read_settings(&path);
+    store_to(&user_data::data_dir().join("interface.json"), skin)
+}
+
+fn store_to(path: &std::path::Path, skin: Skin) {
+    let old = user_data::read_settings(path);
     let mut all = old.as_ref().and_then(|b| serde_json::from_slice::<serde_json::Map<_, _>>(b).ok()).unwrap_or_else(|| {
         // What cannot be read is kept, like [`Desk::new`] does.
         if old.is_some() {
-            let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+            let _ = std::fs::copy(path, path.with_extension("json.bak"));
         }
         Default::default()
     });
     all.insert("skin".into(), serde_json::json!(skin));
-    let _ = user_data::write_settings(&path, serde_json::Value::Object(all).to_string().as_bytes());
+    let _ = user_data::write_settings(path, serde_json::Value::Object(all).to_string().as_bytes());
 }
 
 impl Desk {
@@ -127,8 +130,22 @@ impl Desk {
 
 #[test]
 fn a_choice_before_signing_in_keeps_the_other_settings() {
-    let before = serde_json::json!({ "skin": Skin::Spotify, "zoom": 1 });
-    let extra: Extras = serde_json::from_value(before).unwrap();
+    let dir = std::env::temp_dir().join(format!("rustify-skin-test-{}", std::process::id()));
+    let path = dir.join("interface.json");
+    let _ = std::fs::remove_dir_all(&dir);
+    let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+
+    store_to(&path, Skin::Glass);
+    assert_eq!(read(), serde_json::json!({ "skin": Skin::Glass }));
+    std::fs::write(&path, r#"{ "zoom": 1, "of a later version": [2] }"#).unwrap();
+    store_to(&path, Skin::Spotify);
+    assert_eq!(read(), serde_json::json!({ "skin": Skin::Spotify, "zoom": 1, "of a later version": [2] }));
+    let extra: Extras = serde_json::from_value(read()).unwrap();
     assert_eq!((extra.skin, extra.zoom, extra.lyric_size), (Some(Skin::Spotify), 1, 1));
     assert_eq!(serde_json::from_str::<Extras>("{}").unwrap().skin, None, "older settings ask once");
+
+    std::fs::write(&path, "{ damaged").unwrap();
+    store_to(&path, Skin::Glass);
+    assert_eq!(std::fs::read(path.with_extension("json.bak")).unwrap(), b"{ damaged");
+    let _ = std::fs::remove_dir_all(&dir);
 }

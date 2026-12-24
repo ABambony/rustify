@@ -109,18 +109,38 @@ fn apartment() -> Result<Apartment> {
     Ok(Apartment)
 }
 
+fn link_target(path: &Path) -> Result<PathBuf> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.cast::<IPersistFile>()?.Load(&HSTRING::from(path.as_os_str()), STGM_READ)?;
+        let mut buf = [0; 32768];
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0)?;
+        let len = buf.iter().position(|&n| n == 0).unwrap_or(buf.len());
+        Ok(String::from_utf16(&buf[..len])?.into())
+    }
+}
+
+/// Takes the shortcut of a copy that is gone out of the way, and returns it for a failed setup.
+fn take_dead_link(path: &Path) -> Result<Option<Vec<u8>>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let target = link_target(path)?;
+    if target.exists() || !target.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Rustify.exe")) {
+        return Ok(None);
+    }
+    let link = fs::read(path)?;
+    fs::remove_file(path)?;
+    Ok(Some(link))
+}
+
 fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let file: IPersistFile = link.cast()?;
         let name = HSTRING::from(path.as_os_str());
         if path.try_exists()? {
-            file.Load(&name, STGM_READ)?;
-            let mut buf = [0; 32768];
-            link.GetPath(&mut buf, std::ptr::null_mut(), 0)?;
-            let len = buf.iter().position(|&n| n == 0).unwrap_or(buf.len());
-            let path_text = String::from_utf16(&buf[..len])?;
-            let ours = same_target(Path::new(&path_text), exe);
+            let ours = same_target(&link_target(path)?, exe);
             if create && !ours {
                 return Err(
                     tr("A different Rustify shortcut already exists. Rename it first.").into(),
@@ -171,7 +191,10 @@ impl Locations {
             .create()
             .transaction(&txn)
             .open(&self.key)?;
-        let previous = key.get_string("InstallLocation").ok();
+        let registered = key.get_string("InstallLocation").ok();
+        // Its drive or folder is gone: nothing there can be replaced or uninstalled.
+        let lost = registered.as_ref().is_some_and(|old| Path::new(old) != dir && !Path::new(old).is_dir());
+        let previous = registered.filter(|_| !lost);
         if let Some(old) = &previous {
             if Path::new(old) != dir {
                 return Err(tr("Uninstall the existing copy before changing folders.").into());
@@ -205,8 +228,11 @@ impl Locations {
             fs::rename(&stage, &exe)?;
             placed = true;
             for link in std::iter::once(&self.menu).chain(self.desktop.iter()) {
-                if shortcut(link, &exe, true)? {
-                    created.push(link);
+                if let Some(old) = if lost { take_dead_link(link)? } else { None } {
+                    created.push((link, Some(old)));
+                    shortcut(link, &exe, true)?;
+                } else if shortcut(link, &exe, true)? {
+                    created.push((link, None));
                 }
             }
             key.set_string("DisplayName", "Rustify")?;
@@ -228,8 +254,11 @@ impl Locations {
         })();
         if let Err(e) = &result {
             let error = e.to_string();
-            for link in created {
-                let _ = fs::remove_file(link);
+            for (link, old) in created {
+                let _ = match old {
+                    Some(old) => fs::write(link, old),
+                    None => fs::remove_file(link),
+                };
             }
             let _ = fs::remove_file(stage);
             if placed {
@@ -384,9 +413,29 @@ mod tests {
             locations.install(&setup, &dir)?;
             assert_eq!(fs::read(&exe)?, payload);
             assert!(desktop.is_file());
+            {
+                let _apt = apartment()?;
+                shortcut(&desktop, &setup, false)?;
+                assert!(desktop.exists());
+            }
+
+            // Another folder is refused, until the drive with the old copy is gone.
+            let moved = tmp.join("Moved");
+            assert!(locations.install(&setup, &moved).is_err());
+            assert!(!moved.exists());
+            fs::rename(&dir, tmp.join("Unplugged"))?;
+            let before = fs::read(&locations.menu)?;
+            fs::write(&desktop, "foreign shortcut")?;
+            assert!(locations.install(&setup, &moved).is_err());
+            assert_eq!(fs::read(&locations.menu)?, before, "a failed setup changes nothing");
+            assert_eq!(fs::read(&desktop)?, b"foreign shortcut");
+            fs::remove_file(&desktop)?;
+            locations.install(&setup, &moved)?;
+            let exe = moved.join("Rustify.exe");
+            assert_eq!(fs::read(&exe)?, payload);
+            assert_eq!(fs::read(tmp.join("Unplugged").join("Rustify.exe"))?, payload, "the old copy is left alone");
             let _apt = apartment()?;
-            shortcut(&desktop, &setup, false)?;
-            assert!(desktop.exists());
+            assert!(same_target(&link_target(&locations.menu)?, &exe));
             shortcut(&desktop, &exe, false)?;
             shortcut(&locations.menu, &exe, false)?;
             assert!(!desktop.exists() && !locations.menu.exists());

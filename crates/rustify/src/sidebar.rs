@@ -172,7 +172,7 @@ impl Desk {
         if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Slider, a) {
             n.label(tr("Panel width")).numeric(side.width().into(), NARROWEST.into(), WIDTH.into(), None);
         }
-        ui.ctx.focusable(id)
+        ui.focusable(id)
     }
     /// What is open next to the page: the song that plays, the queue, or devices.
     pub fn side_panel(&mut self, ui: &mut Ui) {

@@ -29,7 +29,7 @@ impl Widget for Checkbox<'_> {
         let st = TextStyle::new(ui.ctx.theme.body_size);
         let l = ui.layout_text(self.label, &st);
         let mut r = ui.allocate_response(vec2(b + 9.0 + l.size.x, 28.0), Sense::Click);
-        ui.ctx.focusable(r.id);
+        ui.focusable(r.id);
         if r.clicked {
             *self.on = !*self.on;
             r.changed = true;
@@ -113,7 +113,7 @@ impl Widget for Radio<'_> {
         let st = TextStyle::new(ui.ctx.theme.body_size);
         let l = ui.layout_text(self.label, &st);
         let r = ui.allocate_response(vec2(b + 9.0 + l.size.x, 28.0), Sense::Click);
-        ui.ctx.focusable(r.id);
+        ui.focusable(r.id);
         if let Some(n) = ui.access(r.id, Role::RadioButton, r.rect) {
             n.label(self.label).toggled(self.selected);
         }

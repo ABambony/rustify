@@ -737,7 +737,7 @@ impl Desk {
         let b = Rect { min: vec2(a.left() + info, a.top()), max: a.max };
         let id = ui.make_id(("lane", which));
         let r = ui.interact(id, b, Sense::Drag);
-        ui.ctx.focusable(id);
+        ui.focusable(id);
         if r.pressed {
             ui.ctx.set_focus(Some(id))
         }

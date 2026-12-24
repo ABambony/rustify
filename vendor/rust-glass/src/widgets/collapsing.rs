@@ -38,7 +38,7 @@ impl<'a> Collapsing<'a> {
         let w = ui.available_width();
         let rect = ui.allocate(vec2(w, 30.0));
         let r = ui.interact(id, rect, Sense::Click);
-        ui.ctx.focusable(id);
+        ui.focusable(id);
         if r.clicked {
             s.open = !s.open;
         }

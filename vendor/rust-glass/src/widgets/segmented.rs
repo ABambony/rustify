@@ -79,7 +79,7 @@ impl Widget for Segmented<'_> {
             widths.push(w);
         }
         let mut r = ui.allocate_response(vec2(w, h), Sense::Drag);
-        ui.ctx.focusable(r.id);
+        ui.focusable(r.id);
         let rect = r.rect;
         let mut x = rect.min.x;
         let cells: Vec<Rect> = widths

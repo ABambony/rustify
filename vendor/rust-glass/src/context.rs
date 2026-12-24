@@ -517,9 +517,13 @@ impl Context {
             self.drag = None;
             self.active = None;
         }
-        if self.input.take_key(Key::Tab) {
-            self.move_focus(if self.input.modifiers.shift { -1 } else { 1 });
+        // Each with the Shift it was pressed with, which may be up again by now.
+        for (key, m) in self.input.keys.clone() {
+            if key == Key::Tab {
+                self.move_focus(if m.shift { -1 } else { 1 });
+            }
         }
+        self.input.take_key(Key::Tab);
         self.focus_list.clear();
         self.focus_seen = false;
 
@@ -1441,6 +1445,30 @@ mod tests {
         run(&mut c, &[Event::PointerDown]);
         run(&mut c, &[Event::PointerUp]);
         assert_eq!(got, (false, true));
+    }
+
+    #[test]
+    fn every_tab_moves_the_focus_its_own_way() {
+        let shift = |on| Event::Modifiers(crate::input::Modifiers { shift: on, ..Default::default() });
+        let tab = Event::Key(Key::Tab);
+        for (events, want) in [
+            (vec![tab.clone(), tab.clone()], "c"),
+            (vec![shift(true), tab.clone(), shift(false)], "c"),
+            (vec![tab.clone(), shift(true), tab.clone(), shift(false)], "a"),
+        ] {
+            let mut c = Context::new();
+            c.set_focus(Some(Id::new("a")));
+            let mut run = |ev: &[Event]| {
+                frame(&mut c, ev, |c| {
+                    for id in ["a", "b", "c"] {
+                        c.focusable(Id::new(id));
+                    }
+                });
+            };
+            run(&[]);
+            run(&events);
+            assert_eq!(c.focus, Some(Id::new(want)), "{events:?}");
+        }
     }
 
     #[test]

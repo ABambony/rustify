@@ -1167,16 +1167,12 @@ fn open_url(u: &str) {
     }
     #[cfg(target_os = "windows")]
     let r = open_url_windows(u);
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open")
+    // Something has to wait for the program, or it stays in the process list until this one ends.
+    #[cfg(not(target_os = "windows"))]
+    let r = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
         .arg(u)
         .spawn()
-        .map(|_| ());
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open")
-        .arg(u)
-        .spawn()
-        .map(|_| ());
+        .map(|mut child| drop(std::thread::spawn(move || child.wait())));
     if let Err(e) = r {
         log::warn!("could not open {u}: {e}");
     }

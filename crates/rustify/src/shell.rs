@@ -487,7 +487,7 @@ impl Desk {
         if let Some(n) = ui.access(r.id, rust_glass::accessibility::Role::Slider, a) {
             n.label(tr("Library width")).numeric(shelf.width().into(), RAIL.into(), room.into(), None);
         }
-        ui.ctx.focusable(r.id)
+        ui.focusable(r.id)
     }
     /// Menus, dialogs and the DJ, above whatever the layout has drawn.
     fn overlays(&mut self, ctx: &mut Context, show_news: bool) {
