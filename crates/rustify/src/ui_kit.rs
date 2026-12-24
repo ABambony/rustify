@@ -1755,6 +1755,7 @@ mod tests {
             tx: mpsc::channel().0,
             limit: Arc::new(tokio::sync::Semaphore::new(0)),
             tracks: Default::default(),
+            show_sort: Default::default(),
         };
         let (mut ctx, mut art, set) = (Context::new(), Art::default(), album());
         let (small, large, best) = (set.pick(300).unwrap(), set.pick(640).unwrap(), set.best_url().unwrap());
@@ -1804,7 +1805,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cover_is_loaded_in_full_once_it_is_shown_large() {
-        let jobs = Jobs { api: ApiClient::new(""), user: String::new(), tx: mpsc::channel().0, limit: Arc::new(tokio::sync::Semaphore::new(0)), tracks: Default::default() };
+        let jobs = Jobs { api: ApiClient::new(""), user: String::new(), tx: mpsc::channel().0, limit: Arc::new(tokio::sync::Semaphore::new(0)), tracks: Default::default(), show_sort: Default::default() };
         let (mut ctx, mut art, set) = (Context::new(), Art::default(), listed(&[("b273", Some(640))]));
         let url = set.pick(640).unwrap();
         let (quality, side) = (ArtworkQuality::Default, COVER_PX as f32);

@@ -387,6 +387,23 @@ pub const PLAYLIST_SORTS: [PlaylistSort; 6] = [
     PlaylistSort::Added,
     PlaylistSort::Duration,
 ];
+/// Order of a podcast's episodes. Oldest first unless the listener picks otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EpisodeSort {
+    #[default]
+    Oldest,
+    Newest,
+}
+impl EpisodeSort {
+    pub const ALL: [Self; 2] = [Self::Oldest, Self::Newest];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Oldest => tr("Oldest first"),
+            Self::Newest => tr("Newest first"),
+        }
+    }
+}
 pub const LIKED_SORTS: [PlaylistSort; 5] = [
     PlaylistSort::Added,
     PlaylistSort::Title,
@@ -519,6 +536,9 @@ pub struct Extras {
     pub eq_name: Option<String>,
     #[serde(default)]
     pub playlist_sort: HashMap<String, PlaylistSortSetting>,
+    /// Episode order picked per podcast. Missing means oldest first.
+    #[serde(default)]
+    pub show_sort: HashMap<String, EpisodeSort>,
     /// Playlists whose songs go over into each other, by URI.
     pub mixes: HashMap<String, mixer::Mix>,
     /// Whether the new Mix effects and looping controls were opted into.
@@ -1197,6 +1217,14 @@ mod tests {
             Some(std::time::Duration::from_micros(11_111))
         );
         assert_eq!(FpsLimit::Adaptive.interval(), None);
+    }
+    #[test]
+    fn podcast_order_defaults_to_oldest_and_persists_per_show() {
+        let extras: Extras = serde_json::from_str(r#"{"show_sort":{"spotify:show:x":"newest"}}"#).unwrap();
+        assert_eq!(extras.show_sort.get("spotify:show:x"), Some(&EpisodeSort::Newest));
+        let None = extras.show_sort.get("spotify:show:other") else { panic!("unexpected order") };
+        assert_eq!(EpisodeSort::default(), EpisodeSort::Oldest);
+        assert_eq!(EpisodeSort::ALL.map(EpisodeSort::label), ["Oldest first", "Newest first"]);
     }
     #[test]
     fn history() {
