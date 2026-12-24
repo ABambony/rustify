@@ -15,7 +15,10 @@ concurrency:
 jobs:
   iphone:
     name: iPhone simulator tests and unsigned device build
-    runs-on: macos-26
+    # Use the Intel pool after the ARM runner-acquisition cancellation.
+    runs-on: macos-15-intel
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
     timeout-minutes: 45
     defaults:
       run:
