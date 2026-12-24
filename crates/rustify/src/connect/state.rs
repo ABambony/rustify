@@ -146,6 +146,9 @@ fn playback_quality(
     }
 }
 
+/// How long Spotify sees a pause when a private session begins.
+const SWITCH_PAUSE: Duration = Duration::from_millis(1500);
+
 pub(super) struct Publisher {
     pub request: PutStateRequest,
     previous: Arc<PlayerState>,
@@ -155,6 +158,11 @@ pub(super) struct Publisher {
     pub yielding: bool,
     revision: i64,
     needs_state_updates: bool,
+    /// Whether Spotify keeps what plays to itself.
+    pub private: Arc<AtomicBool>,
+    switching: Option<Instant>,
+    /// Send the song as a new playback.
+    restart: bool,
 }
 
 impl Publisher {
@@ -168,7 +176,27 @@ impl Publisher {
             yielding: false,
             revision: 0,
             needs_state_updates: false,
+            private: Arc::new(AtomicBool::new(true)),
+            switching: None,
+            restart: false,
         }
+    }
+
+    /// The first message of a connection.
+    pub fn registration(&mut self, volume: f32) -> PutStateRequest {
+        if !self.request.is_active {
+            self.set_private(self.private.load(Ordering::Relaxed));
+        }
+        let info = &self.request.device.device_info;
+        let mut r = initial(&info.device_id, volume);
+        let dev = r.device.mut_or_insert_default();
+        dev.device_info.mut_or_insert_default().is_private_session = info.is_private_session;
+        r
+    }
+
+    fn set_private(&mut self, on: bool) {
+        let dev = self.request.device.mut_or_insert_default();
+        dev.device_info.mut_or_insert_default().is_private_session = on;
     }
 
     pub fn acknowledge(&mut self, from: String, message: u32) {
@@ -214,7 +242,32 @@ impl Publisher {
         false
     }
 
+    /// Spotify tells Discord nothing about a private session, not even that one has begun. So the
+    /// song has to pause first, or it stays in Discord until it ends. The other way round Discord
+    /// takes notice of a new playback only, and the song that plays becomes one.
     pub fn update(&mut self, s: Arc<PlayerState>) -> bool {
+        let private = self.private.load(Ordering::Relaxed);
+        if self.switching.is_some_and(|at| at.elapsed() < SWITCH_PAUSE) {
+            return false;
+        }
+        let paused = self.switching.take().is_some();
+        if paused || self.request.device.device_info.is_private_session != private {
+            self.dirty = true;
+            if private && !paused && self.request.is_active && !self.yielding && s.is_playing() {
+                self.switching = Some(Instant::now());
+                return self.publish(Arc::new(PlayerState {
+                    playing: false,
+                    paused: true,
+                    ..(*s).clone()
+                }));
+            }
+            self.set_private(private);
+            self.restart = !private;
+        }
+        self.publish(s)
+    }
+
+    fn publish(&mut self, s: Arc<PlayerState>) -> bool {
         let old = &self.previous;
         let was_active = self.request.is_active;
         if self.yielding && active(&s) {
@@ -235,6 +288,7 @@ impl Publisher {
             != s.now_playing.as_ref().map(|t| &t.uri)
             || old.finished_serial != s.finished_serial
             || old.context_index != s.context_index;
+        let new_playback = std::mem::take(&mut self.restart) || changed_track;
         let changed_queue = !Arc::ptr_eq(&old.upcoming, &s.upcoming);
         let changed = changed_track
             || changed_queue
@@ -272,12 +326,12 @@ impl Publisher {
             if !was_active || old.context_uri != s.context_uri {
                 p.session_id = Uuid::new_v4().to_string();
             }
-            if !was_active || changed_track {
+            if !was_active || new_playback {
                 p.playback_id = Uuid::new_v4().simple().to_string();
                 p.logical_playback_identifier = p.playback_id.clone();
                 r.started_playing_at = r.client_side_timestamp;
             }
-            if !was_active || changed_track {
+            if !was_active || new_playback {
                 r.has_been_playing_for_ms = 0;
             } else if old.is_playing() {
                 r.has_been_playing_for_ms = r.has_been_playing_for_ms.saturating_add(elapsed);
@@ -411,6 +465,83 @@ mod tests {
         s.playing = false;
         s.paused = true;
         assert!(state.update(Arc::new(s)));
+        assert!(state.request.is_active);
+    }
+
+    #[test]
+    fn a_change_of_the_private_session_is_sent_once() {
+        let s = Arc::new(PlayerState::default());
+        let mut state = Publisher::new("desk", s.clone());
+        assert!(state.registration(0.5).device.device_info.is_private_session);
+        assert!(!state.update(s.clone()));
+        state.private.store(false, Ordering::Relaxed);
+        assert!(state.update(s.clone()));
+        assert!(!state.request.device.device_info.is_private_session);
+        assert!(!state.update(s.clone()));
+        let hello = state.registration(0.5);
+        assert!(!hello.device.device_info.is_private_session);
+        assert_eq!(hello.device.device_info.device_id, "desk");
+        assert_eq!(hello.device.device_info.volume, 32768);
+    }
+
+    #[test]
+    fn discord_follows_a_switch_in_the_middle_of_a_song() {
+        let mut s = PlayerState {
+            now_playing: Some(Track {
+                uri: "spotify:track:3zOYmiNOuyDL0ClxJcEJ0T".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut state = Publisher::new("desk", Arc::new(s.clone()));
+        s.playing = true;
+        assert!(state.update(Arc::new(s.clone())));
+        let sent = |state: &Publisher| {
+            let dev = &state.request.device;
+            (dev.device_info.is_private_session, dev.player_state.is_paused)
+        };
+        let playback = |state: &Publisher| state.request.device.player_state.playback_id.clone();
+        assert_eq!(sent(&state), (true, false));
+
+        let hidden = playback(&state);
+        state.private.store(false, Ordering::Relaxed);
+        assert!(state.update(Arc::new(s.clone())));
+        assert_eq!(sent(&state), (false, false));
+        assert_ne!(playback(&state), hidden, "Discord ignores a playback that was private");
+        assert!(!state.update(Arc::new(s.clone())));
+
+        let shown = playback(&state);
+        for private in [true, false] {
+            // The second time the listener changes their mind during the pause.
+            state.private.store(true, Ordering::Relaxed);
+            assert!(state.update(Arc::new(s.clone())));
+            assert_eq!(sent(&state), (false, true), "Discord hears of the pause");
+            assert!(!state.update(Arc::new(s.clone())));
+            // A new connection does not cut the pause short.
+            assert!(!state.registration(0.5).device.device_info.is_private_session);
+            state.private.store(private, Ordering::Relaxed);
+            state.switching = Instant::now().checked_sub(SWITCH_PAUSE);
+            assert!(state.update(Arc::new(s.clone())));
+            assert_eq!(sent(&state), (private, false));
+            assert_eq!(playback(&state) == shown, private);
+            assert!(!state.update(Arc::new(s.clone())));
+            state.private.store(false, Ordering::Relaxed);
+            state.update(Arc::new(s.clone()));
+        }
+
+        // While paused there is nothing to take back, but the song has to show up once it goes on.
+        s.playing = false;
+        s.paused = true;
+        assert!(state.update(Arc::new(s.clone())));
+        state.private.store(true, Ordering::Relaxed);
+        assert!(state.update(Arc::new(s.clone())));
+        assert_eq!(sent(&state), (true, true));
+        let hidden = playback(&state);
+        state.private.store(false, Ordering::Relaxed);
+        assert!(state.update(Arc::new(s.clone())));
+        assert_eq!(sent(&state), (false, true));
+        assert_ne!(playback(&state), hidden);
+        assert!(!state.update(Arc::new(s)));
         assert!(state.request.is_active);
     }
 

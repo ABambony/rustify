@@ -325,6 +325,7 @@ impl Desk {
                 player.clone(),
                 extra.connect_id.clone(),
                 !extra.no_connect && !cfg!(test),
+                extra.private_session(),
             ),
             media: None,
             hotkeys: None,
@@ -365,7 +366,7 @@ impl Desk {
         if !cfg!(test) {
             d.jobs.dj_access();
         }
-        if d.extra.discord && !cfg!(test) {
+        if d.extra.own_presence() && !cfg!(test) {
             d.presence = discord::spawn()
         }
         for r in [
@@ -1338,10 +1339,20 @@ impl Desk {
         }
         self.scan()
     }
-    pub fn sync_discord(&mut self) {
-        if !self.extra.discord {
-            return;
+    /// Applies a change of the Discord settings.
+    pub fn discord_changed(&mut self) {
+        if !self.extra.own_presence() {
+            if let Some(p) = self.presence.take() {
+                p.clear()
+            }
+        } else if self.presence.is_none() {
+            self.presence = discord::spawn()
         }
+        self.v.last_presence = None;
+        self.connect.set_private(self.extra.private_session());
+        self.save();
+    }
+    pub fn sync_discord(&mut self) {
         let Some(p) = &self.presence else { return };
         let a = &self.audio;
         // Discord can show an elapsed timer even for a timestamp-free Listening activity.

@@ -1979,6 +1979,27 @@ async fn covers_and_debug_info_in_settings() {
     assert!(text.starts_with(&format!("**Rustify** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
 }
 
+/// Never goes back to Rustify's activity: that would connect to Discord.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn discord_activity_in_settings() {
+    for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
+        let mut w = Walk::playing(size).await;
+        w.desk().extra.discord = true;
+        w.go(Route::Settings).await;
+        w.scroll_to("Share listening activity", 200.).await;
+        w.save(&format!("98-{tag}-discord-rustify"));
+        w.click("Spotify");
+        w.wait().await;
+        assert_eq!(w.desk().extra.discord_source, DiscordSource::Spotify);
+        assert!(w.desk().presence.is_none());
+        w.save(&format!("98-{tag}-discord-spotify"));
+        w.desk().extra.no_connect = true;
+        w.wait().await;
+        w.save(&format!("98-{tag}-discord-no-connect"));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn mix_editor_visuals() {

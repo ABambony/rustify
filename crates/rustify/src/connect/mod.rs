@@ -12,6 +12,7 @@ use protobuf::{Message, MessageField};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::{
@@ -90,7 +91,7 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
         can_play: true,
         // A private session keeps playback out of Spotify's own Discord card
         // (which would duplicate Rustify's activity); our event sender still
-        // reports listening history and stats.
+        // reports listening history and stats. `Publisher::private` lifts it.
         is_private_session: true,
         client_id: "65b708073fc0480ea92a077233ca87bd".into(),
         brand: "spotify".into(),
@@ -820,6 +821,7 @@ enum Request {
 
 pub struct Receiver {
     enabled: watch::Sender<bool>,
+    private: Arc<AtomicBool>,
     commands: tokio::sync::mpsc::UnboundedSender<Request>,
     state: watch::Receiver<ConnectState>,
     seen: bool,
@@ -924,8 +926,17 @@ fn optimistic_volume(tx: &watch::Sender<ConnectState>, target: &str, raw: u32) {
 }
 
 impl Receiver {
-    pub fn spawn(session: AuthSession, jobs: Jobs, player: Player, id: String, on: bool) -> Self {
+    pub fn spawn(
+        session: AuthSession,
+        jobs: Jobs,
+        player: Player,
+        id: String,
+        on: bool,
+        private: bool,
+    ) -> Self {
         let (enabled, mut flag) = watch::channel(on);
+        let private = Arc::new(AtomicBool::new(private));
+        let shared = private.clone();
         let initial = ConnectState {
             local_id: id.clone(),
             enabled: on,
@@ -950,6 +961,7 @@ impl Receiver {
                 }
                 let mut delay = 1;
                 let mut publisher = state::Publisher::new(&id, player.snapshot());
+                publisher.private = shared.clone();
                 while *flag.borrow() {
                     tx.send_modify(|s| {
                         s.enabled = true;
@@ -1020,6 +1032,7 @@ impl Receiver {
         });
         Self {
             enabled,
+            private,
             commands,
             state,
             seen: false,
@@ -1028,6 +1041,10 @@ impl Receiver {
 
     pub fn enable(&self, on: bool) {
         self.enabled.send_replace(on);
+    }
+    /// The next state sent to Spotify carries the change, a moment later.
+    pub fn set_private(&self, on: bool) {
+        self.private.store(on, Ordering::Relaxed);
     }
     pub fn close(&self) {
         if !*self.enabled.borrow() {
@@ -1168,7 +1185,7 @@ impl Link {
         commands_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Request>,
     ) -> Result<()> {
         let id = self.client.id.clone();
-        let cluster = self.put(&initial(&id, player.snapshot().volume)).await?;
+        let cluster = self.put(&state.registration(player.snapshot().volume)).await?;
         if cluster.device.get(&id).is_none_or(|d| d.is_offline) {
             return Err("Device registration failed");
         }

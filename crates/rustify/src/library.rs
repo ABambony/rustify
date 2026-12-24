@@ -1544,10 +1544,12 @@ impl Desk {
         }
         if !self.extra.no_connect {
             note(ui, tr(&self.connect.status()));
-            note(
-                ui,
-                tr("Connect uses a private Spotify session, so Discord shows only Rustify."),
-            );
+            if self.extra.private_session() {
+                note(
+                    ui,
+                    tr("Connect uses a private Spotify session, so Discord shows only Rustify."),
+                );
+            }
         }
         if !searching { group(ui, tr("Appearance")); }
         if !searching || settings_hit_any(&q, &["Appearance", "skin", "Spotify", "Liquid Glass", "interface"]) {
@@ -1728,13 +1730,15 @@ impl Desk {
         if !searching { group(ui, tr("Discord Rich Presence")); }
         if self.setting_switch(ui, tr("Share listening activity"), self.extra.discord) {
             self.extra.discord ^= true;
-            if self.extra.discord {
-                self.presence = discord::spawn()
-            } else if let Some(p) = self.presence.take() {
-                p.clear()
+            self.discord_changed();
+        }
+        if self.extra.discord {
+            let b = self.setting(ui, tr("Show in Discord as"));
+            let mut source = self.extra.discord_source as usize;
+            if ui.in_rect("discord-source", b, |ui| ui.add(Segmented::new(&mut source, &["Rustify", "Spotify"]).width(b.width()))).changed() {
+                self.extra.discord_source = [DiscordSource::Rustify, DiscordSource::Spotify][source];
+                self.discord_changed();
             }
-            self.v.last_presence = None;
-            self.save();
         }
         note(
             ui,
@@ -1746,16 +1750,22 @@ impl Desk {
                 } else {
                     tr("Waiting for the Discord desktop app.")
                 }
-            } else if self.extra.discord {
+            } else if self.extra.own_presence() {
                 tr("Waiting for the Discord desktop app.")
-            } else {
+            } else if !self.extra.discord {
                 tr("Sharing is off.")
+            } else if self.extra.no_connect {
+                tr("Turn on Spotify Connect (beta) so that Discord can see what you play.")
+            } else {
+                tr("Discord shows your usual Spotify activity. Link Spotify in Discord under Connections and turn on showing it as your status there.")
             },
         );
-        note(
-            ui,
-            tr("Uses the Rustify Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile."),
-        );
+        if self.extra.own_presence() {
+            note(
+                ui,
+                tr("Uses the Rustify Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile."),
+            );
+        }
         if !searching { group(ui, tr("Storage")); }
         let a = self.setting(ui, tr("Cache limit after restart"));
         let limits = [128, 256, 512, 1024, 2048];

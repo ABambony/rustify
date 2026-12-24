@@ -321,6 +321,15 @@ pub enum CloseBehavior {
     MinimizeToTray,
     Quit,
 }
+/// Whose activity Discord shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DiscordSource {
+    /// Rustify's own, sent to the Discord app on this computer.
+    #[default]
+    Rustify,
+    /// The one Discord gets from the Spotify account. Services like Lanyard read it too.
+    Spotify,
+}
 /// How the library column shows what is saved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LibraryView {
@@ -482,6 +491,7 @@ pub struct Extras {
     pub played: Vec<RecentItem>,
     pub discord: bool,
     pub discord_migrated: bool,
+    pub discord_source: DiscordSource,
     pub canvas: bool,
     pub reduce: bool,
     /// The library is folded to covers.
@@ -610,6 +620,14 @@ impl Extras {
     /// Rich Presence is on by default now that Rustify ships a built-in Discord
     /// application. Existing configs predate the marker and migrate once;
     /// turning the toggle off afterwards is preserved.
+    /// Whether Rustify sends its own activity to Discord.
+    pub fn own_presence(&self) -> bool {
+        self.discord && self.discord_source == DiscordSource::Rustify
+    }
+    /// Spotify passes on what plays to Discord unless the session is private.
+    pub fn private_session(&self) -> bool {
+        !self.discord || self.discord_source == DiscordSource::Rustify
+    }
     pub fn migrate_discord_default(&mut self) -> bool {
         if self.discord_migrated {
             return false;
@@ -1234,6 +1252,17 @@ mod tests {
         let mut legacy: Extras = serde_json::from_str("{\"discord\":false}").unwrap();
         assert!(legacy.migrate_discord_default());
         assert!(legacy.discord);
+    }
+    #[test]
+    fn discord_shows_one_activity_at_a_time() {
+        let mut e: Extras = serde_json::from_str("{\"discord\":true}").unwrap();
+        assert_eq!(e.discord_source, DiscordSource::Rustify);
+        assert!(e.own_presence() && e.private_session());
+        e.discord_source = DiscordSource::Spotify;
+        let mut e: Extras = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+        assert!(!e.own_presence() && !e.private_session());
+        e.discord = false;
+        assert!(!e.own_presence() && e.private_session());
     }
     #[test]
     fn links() {
