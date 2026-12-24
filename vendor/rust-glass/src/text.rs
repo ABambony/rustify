@@ -187,34 +187,6 @@ impl TextLayout {
     }
 }
 
-/// A mask blurred with a Gaussian of `sigma` pixels, and by how many pixels it grew on every side.
-fn blurred(data: &[u8], w: usize, h: usize, sigma: f32) -> (Vec<u8>, usize) {
-    let pad = (sigma * 2.6).ceil().max(1.0) as usize;
-    let kernel: Vec<f32> = (0..=2 * pad).map(|i| (-0.5 * ((i as f32 - pad as f32) / sigma).powi(2)).exp()).collect();
-    let sum: f32 = kernel.iter().sum();
-    let (wide, tall) = (w + 2 * pad, h + 2 * pad);
-    let mut rows = vec![0f32; wide * h];
-    for y in 0..h {
-        for x in 0..w {
-            let v = data[y * w + x] as f32;
-            if v > 0.0 {
-                for (i, k) in kernel.iter().enumerate() {
-                    rows[y * wide + x + i] += v * k / sum;
-                }
-            }
-        }
-    }
-    let mut out = vec![0f32; wide * tall];
-    for y in 0..h {
-        for (i, k) in kernel.iter().enumerate() {
-            for x in 0..wide {
-                out[(y + i) * wide + x] += rows[y * wide + x] * k / sum;
-            }
-        }
-    }
-    (out.into_iter().map(|v| v.round().min(255.0) as u8).collect(), pad)
-}
-
 /// Where a rasterized glyph lives in its atlas.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AtlasEntry {
@@ -263,8 +235,6 @@ impl Shelf {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
     Glyph(CacheKey),
-    /// Its light, by the reach in tenths of a pixel.
-    Glow(CacheKey, u32),
     Icon(Icon, u32),
 }
 
@@ -547,27 +517,6 @@ impl TextEngine {
         entry.map(|e| (e, origin))
     }
 
-    /// The light around a glyph that is `px` tall, reaching `reach` pixels far. It is drawn at half
-    /// that size: there is no detail in it.
-    pub(crate) fn glow(&mut self, g: &Glyph, px: f32, reach: f32) -> Option<AtlasEntry> {
-        let (key, ..) = CacheKey::new(g.font, g.glyph, px * 0.5, (0.0, 0.0), g.weight, g.flags);
-        let k = Key::Glow(key, (reach * 10.0) as u32);
-        if let Some(e) = self.atlas.get(&k) {
-            return *e;
-        }
-        let entry = self.swash.get_image_uncached(&mut self.fonts, key).and_then(|img| {
-            let p = img.placement;
-            if p.width == 0 || p.height == 0 || !matches!(img.content, SwashContent::Mask) {
-                return None;
-            }
-            let (data, pad) = blurred(&img.data, p.width as usize, p.height as usize, reach * 0.25);
-            let (w, h) = (p.width + 2 * pad as u32, p.height + 2 * pad as u32);
-            self.insert(false, w, h, &data, vec2((p.left - pad as i32) as f32, (-p.top - pad as i32) as f32))
-        });
-        self.atlas.insert(k, entry);
-        entry
-    }
-
     /// Icon rasterized at `px` by `px` pixels.
     pub(crate) fn icon(&mut self, icon: Icon, px: u32) -> Option<AtlasEntry> {
         let k = Key::Icon(icon, px);
@@ -639,17 +588,6 @@ impl TextEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_blur_spreads_evenly_and_keeps_the_light() {
-        let (out, pad) = blurred(&[255; 9], 3, 3, 2.0);
-        let side = 3 + 2 * pad;
-        assert_eq!(out.len(), side * side);
-        let total: u32 = out.iter().map(|v| *v as u32).sum();
-        assert!((total as f32 / (9.0 * 255.0) - 1.0).abs() < 0.12, "{total}");
-        assert_eq!(out[side * (side / 2)], out[side * (side / 2) + side - 1]);
-        assert!(out[side * (side / 2) + side / 2] > out[0]);
-    }
 
     #[test]
     #[ignore = "requires a graphics adapter"]

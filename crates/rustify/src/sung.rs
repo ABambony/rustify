@@ -118,7 +118,7 @@ fn moment(w: &Word, x: f32, place: impl Fn(usize) -> f32) -> f32 {
 }
 /// How the parts of a line look at `now`, by the byte they begin with.
 /// `whole` lights words at once instead of from one end to the other.
-pub fn looks(words: &[Word], text: &str, l: &TextLayout, now: u64, rtl: bool, whole: bool, glow: Color) -> Vec<(usize, Sung)> {
+pub fn looks(words: &[Word], text: &str, l: &TextLayout, now: u64, rtl: bool, whole: bool) -> Vec<(usize, Sung)> {
     let mut out = Vec::with_capacity(words.len() + 8);
     let em = l.font_size;
     for w in words {
@@ -149,7 +149,7 @@ pub fn looks(words: &[Word], text: &str, l: &TextLayout, now: u64, rtl: bool, wh
         if !held {
             // Words that fly by would only tremble.
             let up = (since / time * std::f32::consts::PI).sin().max(0.) * (time / 260.).min(1.);
-            out.push((w.start, Sung { lit, lift: 0.1 * up, grow: 0.018 * up, center: (left + right) * 0.5, glow: glow.fade(0.5 * up), reach: 0.26 }));
+            out.push((w.start, Sung { lit, lift: 0.1 * up, grow: 0.018 * up, center: (left + right) * 0.5 }));
             continue;
         }
         for (at, c) in text[w.start..w.end].char_indices() {
@@ -160,7 +160,7 @@ pub fn looks(words: &[Word], text: &str, l: &TextLayout, now: u64, rtl: bool, wh
             let t = moment(w, x, place);
             let rise = smooth((now as f32 - (t - 180.).max(w.from as f32)) / 260.);
             let up = rise * (1. - smooth((now as f32 - t - 120.) / (SETTLE as f32 - 120.)));
-            out.push((at, Sung { lit, lift: 0.12 * up, grow: 0.03 * up, center, glow: glow.fade(0.8 * up), reach: 0.36 }))
+            out.push((at, Sung { lit, lift: 0.12 * up, grow: 0.03 * up, center }))
         }
     }
     out

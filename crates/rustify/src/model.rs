@@ -490,6 +490,8 @@ pub struct Extras {
     pub library_sort: LibrarySort,
     /// Width the listener gave the library. 0 is the usual one.
     pub library_width: f32,
+    /// Width the listener gave the panel on the right of the Spotify version. 0 is the usual one.
+    pub side_width: f32,
     /// Steps larger or smaller than usual, for [`zoom`].
     pub zoom: i8,
     pub eco: bool,
@@ -747,6 +749,9 @@ pub struct View {
     pub pane_seen: Option<Pane>,
     pub pane_prev: Option<Pane>,
     pub pane_at: f64,
+    /// The pointer is on the strip that opens the song, and how far a drag has pulled the panel.
+    pub side_peek: bool,
+    pub side_pull: f32,
     /// 0 for the queue, 1 for what was played before.
     pub queue_tab: u8,
     pub queue_tab_at: f64,
@@ -970,6 +975,8 @@ pub fn friendly(e: &str) -> &'static str {
         || e.contains("no access token")
     {
         tr("Session expired. Sign in again from Settings.")
+    } else if e.contains("http status 5") {
+        tr("Spotify’s server has a problem right now. Try again later. Songs saved on this computer still play.")
     } else if e.contains("output") {
         tr("Check your audio output device and try again.")
     } else if e.contains("local file") {

@@ -193,6 +193,8 @@ pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
 const BPM_SIZE: f32 = 11.;
 const TEMPO_GAP: f32 = 16.;
 const CHIP_HEIGHT: f32 = 17.;
+/// Between the tempo and the key under it.
+const CHIP_GAP: f32 = 3.;
 const MIN_TRACK_TEXT: f32 = 44.;
 fn bpm_text(bpm: f32) -> Option<String> {
     (bpm.is_finite() && bpm > 0.).then(|| format!("{:.0} BPM", bpm))
@@ -221,21 +223,17 @@ impl TempoBlock {
             width,
         })
     }
-    /// BPM above the key chip, centred as a block and on the same vertical axis.
+    /// BPM above the key chip. Both end at `right`.
     fn rects(&self, outer: Rect, right: f32) -> (Option<Rect>, Option<Rect>) {
-        let mid = right - self.width * 0.5;
+        let mid = outer.center().y;
+        let place = |w: f32, y: f32, h: f32| rect(right - w, y, w, h);
         match (self.bpm.is_some(), self.key.is_some()) {
             (true, true) => {
-                let top = outer.center().y - (14. + CHIP_HEIGHT) * 0.5;
-                let bpm_y = top;
-                let chip_y = top + 14.;
-                (
-                    Some(rect(mid - self.bpm_w * 0.5, bpm_y, self.bpm_w, 14.)),
-                    Some(rect(mid - self.chip_w * 0.5, chip_y, self.chip_w, CHIP_HEIGHT)),
-                )
+                let top = mid - (14. + CHIP_GAP + CHIP_HEIGHT) * 0.5;
+                (Some(place(self.bpm_w, top, 14.)), Some(place(self.chip_w, top + 14. + CHIP_GAP, CHIP_HEIGHT)))
             }
-            (true, false) => (Some(rect(mid - self.bpm_w * 0.5, outer.center().y - 10., self.bpm_w, 20.)), None),
-            (false, true) => (None, Some(rect(mid - self.chip_w * 0.5, outer.center().y - CHIP_HEIGHT * 0.5, self.chip_w, CHIP_HEIGHT))),
+            (true, false) => (Some(place(self.bpm_w, mid - 10., 20.)), None),
+            (false, true) => (None, Some(place(self.chip_w, mid - CHIP_HEIGHT * 0.5, CHIP_HEIGHT))),
             (false, false) => (None, None),
         }
     }
@@ -813,6 +811,10 @@ impl Desk {
                 }
             }
             for (i, label, pane) in [(Icon::TrackDetails, "Song details", Pane::Details), (Icon::Connect, "Devices", Pane::Connect), (Icon::Volume, "Audio output", Pane::AudioOutput)] {
+                // In the Spotify version the edge of the window opens the song.
+                if pane == Pane::Details && css::spotify() {
+                    continue;
+                }
                 if ui.add(MenuItem::new(tr(label)).icon(i).checked(self.v.pane == pane)).clicked() {
                     self.flip(pane);
                     close = true
@@ -1211,14 +1213,10 @@ mod tests {
         let right = 80. + 120. + TEMPO_GAP + block.width;
         let (bpm, key) = block.rects(outer, right);
         let (bpm, key) = (bpm.unwrap(), key.unwrap());
-        let mid = right - block.width * 0.5;
-        assert!((bpm.center().x - key.center().x).abs() < 0.01, "BPM and key share a centre");
-        assert!((bpm.center().x - mid).abs() < 0.01, "the pair sits centred in its slot");
-        assert!(bpm.right() <= right && key.right() <= right);
+        assert_eq!((bpm.right(), key.right()), (right, right), "BPM and key end together");
         assert!(bpm.left() >= outer.left() && key.left() >= outer.left());
-        assert!((bpm.center().y - (outer.center().y - 8.5)).abs() < 0.01);
-        assert!((key.center().y - (outer.center().y + 7.)).abs() < 0.01);
-        assert!(bpm.bottom() <= key.top());
+        assert!((bpm.top() + key.bottom() - 2. * outer.center().y).abs() < 0.01, "the pair is centred on the bar");
+        assert_eq!(key.top() - bpm.bottom(), CHIP_GAP);
         assert!(key.top() >= outer.top() && bpm.top() >= outer.top());
         assert!(key.bottom() <= outer.bottom() && bpm.bottom() <= outer.bottom());
 

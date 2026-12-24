@@ -629,7 +629,14 @@ impl Desk {
         // Between the library and the page a cover flies over the glass, not under it.
         let over = self.v.cover_morph.as_ref().is_some_and(|m| [m.from, m.to].iter().any(|r| r.width() > 1. && r.left() < body.left() - GUTTER));
         region(ctx, "content", body, |ui| {
-            let clip = if css::spotify() { body.expand2(vec2(spotify::SIDE, 0.)) } else { body.expand(42.) };
+            let clip = if !css::spotify() {
+                body.expand(42.)
+            } else if matches!(&self.route, Route::Search(q) if !q.is_empty()) {
+                // Only the results of a search leave a margin on the page.
+                body.expand2(vec2(spotify::SIDE, 0.))
+            } else {
+                body
+            };
             ui.clip = clip;
             if let Some((_, _, inn, _)) = slide {
                 if old_a > 0.001 {
