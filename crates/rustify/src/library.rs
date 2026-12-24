@@ -1295,6 +1295,19 @@ impl Desk {
                 },
             )
         }
+        if cfg!(windows) {
+            if self.setting_switch(ui, tr("Shortcuts in other windows"), self.extra.hotkeys) {
+                self.extra.hotkeys ^= true;
+                self.save()
+            }
+            if self.extra.hotkeys {
+                let taken = self.hotkeys.as_ref().map(|h| h.taken.join(", ")).filter(|keys| !keys.is_empty());
+                match taken {
+                    Some(keys) => para(ui, &tf("Used by another program: {keys}", &[("keys", &keys)])),
+                    None => para(ui, tr("Ctrl+Alt+Shift with Space plays or pauses, with ← and → changes the track, with ↑ and ↓ the volume")),
+                }
+            }
+        }
         if self.setting_switch(ui, tr("Spotify Connect (beta)"), !self.extra.no_connect) {
             self.extra.no_connect ^= true;
             self.connect.enable(!self.extra.no_connect);

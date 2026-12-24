@@ -692,5 +692,7 @@
  "Couldn't create the download folder: {error}": "Не удалось создать папку для скачивания: {error}",
  "Cancel": "Отмена",
  "Downloads": "Загрузки",
- "Some tracks can't be downloaded on your account.": "Некоторые треки нельзя скачать на вашем аккаунте."
+ "Some tracks can't be downloaded on your account.": "Некоторые треки нельзя скачать на вашем аккаунте.",
+ "Shortcuts in other windows": "Горячие клавиши в других окнах",
+ "Used by another program: {keys}": "Заняты другой программой: {keys}"
 }

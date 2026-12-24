@@ -692,5 +692,7 @@
  "Couldn't create the download folder: {error}": "No se pudo crear la carpeta de descargas: {error}",
  "Cancel": "Cancelar",
  "Downloads": "Descargas",
- "Some tracks can't be downloaded on your account.": "Algunas pistas no se pueden descargar con tu cuenta."
+ "Some tracks can't be downloaded on your account.": "Algunas pistas no se pueden descargar con tu cuenta.",
+ "Shortcuts in other windows": "Atajos en otras ventanas",
+ "Used by another program: {keys}": "En uso por otro programa: {keys}"
 }

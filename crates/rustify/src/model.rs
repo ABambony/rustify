@@ -475,6 +475,9 @@ pub struct Extras {
     #[serde(default)]
     pub language: Option<Language>,
     pub no_keys: bool,
+    /// Shortcuts that work in other windows too.
+    #[serde(default)]
+    pub hotkeys: bool,
     pub no_connect: bool,
     pub custom_css: bool,
     pub skip_dj_speech: bool,
@@ -743,6 +746,7 @@ pub struct View {
     pub outputs: Option<Vec<(String, String)>>,
     pub fullscreen: bool,
     pub media_tried: bool,
+    pub hotkeys_tried: bool,
     pub media_error: bool,
     pub stage: stage::Stage,
     pub loading_done: Option<f64>,

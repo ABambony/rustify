@@ -10,6 +10,7 @@ mod css;
 mod debug_info;
 mod dj;
 mod equalizer;
+mod hotkeys;
 mod i18n;
 mod instance;
 #[cfg(feature = "lab")]
@@ -159,6 +160,9 @@ impl Rustify {
                 }
             }
         }
+        if let Some(d) = self.desk.as_mut() {
+            d.pump_hotkeys(ctx)
+        }
         if quit {
             ctx.host_commands.push(HostCommand::Close);
         } else if show {
@@ -189,6 +193,7 @@ impl Rustify {
                 r.clear()
             }
             d.media = None;
+            d.hotkeys = None;
         }
         tray::shutdown();
     }
@@ -542,6 +547,9 @@ impl App for Rustify {
         }
         self.sync_tray_visibility();
         self.poll_auth();
+        if let Some(d) = self.desk.as_mut() {
+            d.pump_hotkeys(ctx);
+        }
         self.css
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
         self.css.poll();
@@ -808,6 +816,7 @@ struct Desk {
     dj_access: Option<bool>,
     connect: connect::Receiver,
     media: Option<media::Media>,
+    hotkeys: Option<hotkeys::Hotkeys>,
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,
     player: Player,

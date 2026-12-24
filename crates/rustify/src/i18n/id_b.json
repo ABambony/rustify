@@ -699,5 +699,7 @@
  "Couldn't download this track. Check your connection and try again.": "Tidak dapat mengunduh lagu ini. Periksa koneksi Anda dan coba lagi.",
  "Couldn't create the download folder: {error}": "Tidak dapat membuat folder unduhan: {error}",
  "Downloads": "Unduhan",
- "Some tracks can't be downloaded on your account.": "Beberapa lagu tidak dapat diunduh di akun Anda."
+ "Some tracks can't be downloaded on your account.": "Beberapa lagu tidak dapat diunduh di akun Anda.",
+ "Shortcuts in other windows": "Pintasan di jendela lain",
+ "Used by another program: {keys}": "Digunakan oleh program lain: {keys}"
 }

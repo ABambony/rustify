@@ -692,5 +692,7 @@
  "Couldn't create the download folder: {error}": "Nie udało się utworzyć folderu pobierania: {error}",
  "Cancel": "Anuluj",
  "Downloads": "Pobrane",
- "Some tracks can't be downloaded on your account.": "Niektórych utworów nie można pobrać na Twoim koncie."
+ "Some tracks can't be downloaded on your account.": "Niektórych utworów nie można pobrać na Twoim koncie.",
+ "Shortcuts in other windows": "Skróty w innych oknach",
+ "Used by another program: {keys}": "Używane przez inny program: {keys}"
 }

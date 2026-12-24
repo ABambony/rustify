@@ -692,5 +692,7 @@
  "Couldn't create the download folder: {error}": "Download-Ordner konnte nicht erstellt werden: {error}",
  "Cancel": "Abbrechen",
  "Downloads": "Downloads",
- "Some tracks can't be downloaded on your account.": "Einige Titel können mit deinem Konto nicht heruntergeladen werden."
+ "Some tracks can't be downloaded on your account.": "Einige Titel können mit deinem Konto nicht heruntergeladen werden.",
+ "Shortcuts in other windows": "Tastenkürzel in anderen Fenstern",
+ "Used by another program: {keys}": "Von einem anderen Programm belegt: {keys}"
 }
