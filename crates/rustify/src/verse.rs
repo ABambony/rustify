@@ -14,24 +14,25 @@ fn interval(l: &lyrics::Lyrics, n: usize, duration: u64) -> u64 {
         .saturating_sub(x.start_ms)
         .max(1)
 }
-/// The transfer between colors always runs downwards. Without granular
-/// timestamps every glyph of the phrase shares the same advancing edge.
+/// Lights the active glyphs from left to right. Without granular timestamps
+/// every glyph of the phrase shares the same advancing edge; with them the
+/// current syllable moves at its own pace.
 fn fill_at(line: &lyrics::LyricLine, now: u64, length: u64) -> impl Fn(usize) -> (f32, f32) {
     let end = line.start_ms.saturating_add(length);
     let cues = &line.syllables;
     let n = cues.partition_point(|cue| cue.start_ms <= now);
     let timed = cues.last().is_some_and(|c| c.start_ms < end);
     let (start, stop, from, until) = if !timed {
-        (0, usize::MAX, line.start_ms, end)
+        (0, line.words.len(), line.start_ms, end)
     } else if n == 0 {
-        (0, usize::MAX, line.start_ms, line.start_ms)
+        (0, line.words.len(), line.start_ms, line.start_ms)
     } else {
         let cue = &cues[n - 1];
         let next = cues.get(n);
         let limit = next.map_or(end, |s| s.start_ms);
         (
             cue.start,
-            next.map_or(usize::MAX, |s| s.start),
+            next.map_or(line.words.len(), |s| s.start).min(line.words.len()),
             cue.start_ms,
             cue.end_ms.unwrap_or(limit).min(limit),
         )
@@ -44,7 +45,7 @@ fn fill_at(line: &lyrics::LyricLine, now: u64, length: u64) -> impl Fn(usize) ->
     } else {
         (now.saturating_sub(from) as f32 / (duration.min(6000) as f32 * 0.9)).min(1.)
     };
-    let amount = fraction * (1. + 0.34 * fraction * (1. - fraction));
+    let edge = start as f32 + fraction * stop.saturating_sub(start) as f32;
     // Both endpoints are at rest, including short syllables and seek jumps.
     let envelope = (4. * fraction * (1. - fraction)).powi(2);
     let lift = if timed { 0.095 } else { 0.048 } * envelope;
@@ -53,8 +54,10 @@ fn fill_at(line: &lyrics::LyricLine, now: u64, length: u64) -> impl Fn(usize) ->
             (1., 0.)
         } else if byte >= stop {
             (0., 0.)
+        } else if (byte as f32) < edge {
+            (1., lift)
         } else {
-            (amount, lift)
+            (0., lift)
         }
     }
 }
@@ -326,7 +329,7 @@ fn interval_uses_server_end_and_bounds() {
 }
 
 #[test]
-fn untimed_letters_share_a_soft_downward_fill() {
+fn untimed_letters_light_left_to_right() {
     let line = lyrics::LyricLine {
         start_ms: 100,
         words: "Air".into(),
@@ -334,10 +337,10 @@ fn untimed_letters_share_a_soft_downward_fill() {
     };
     assert_eq!(fill_at(&line, 100, 1000)(1), (0., 0.));
     let middle = fill_at(&line, 550, 1000);
-    assert!((0.4..0.6).contains(&middle(0).0));
+    assert_eq!((middle(0).0, middle(1).0, middle(2).0), (1., 1., 0.));
     assert!(middle(0).1 > 0.);
-    assert_eq!(middle(0), middle(2));
-    assert_eq!(fill_at(&line, 1010, 1000)(0), (1., 0.));
+    let end = fill_at(&line, 1010, 1000);
+    assert_eq!((end(0), end(2)), ((1., 0.), (1., 0.)));
 }
 
 #[test]
@@ -361,8 +364,9 @@ fn timed_clusters_respect_gaps_seeks_and_utf8() {
     };
     let late = fill_at(&line, 680, 900);
     assert_eq!(late(0), (1., 0.));
-    assert!(late(4).0 > 0. && late(4).0 < 1.);
+    assert_eq!(late(4).0, 1.);
     assert!(late(4).1 > 0.07);
+    assert_eq!(late(6).0, 0.);
     let gap = fill_at(&line, 400, 900);
     assert_eq!(gap(2), (1., 0.));
     assert_eq!(gap(4), (0., 0.));
