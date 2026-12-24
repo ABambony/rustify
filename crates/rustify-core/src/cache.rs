@@ -3,6 +3,7 @@
 use crate::error::SpotifyError;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 const DEFAULT_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -129,6 +130,30 @@ impl AudioCache {
         Ok(())
     }
 
+    /// Starts an entry that is filled while it is being played. It only shows
+    /// up in the cache after [`CacheEntry::commit`].
+    pub fn begin(&self, uri: &str, format: u32) -> Result<CacheEntry, SpotifyError> {
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        fs::create_dir_all(&self.dir)?;
+        let data = self.data_path(uri);
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let tmp = data.with_extension(format!("{}-{serial}.tmp", std::process::id()));
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        Ok(CacheEntry {
+            cache: self.clone(),
+            file,
+            tmp,
+            data,
+            info: self.format_path(uri),
+            format,
+        })
+    }
+
     pub fn remove(&self, uri: &str) {
         let _ = fs::remove_file(self.data_path(uri));
         let _ = fs::remove_file(self.format_path(uri));
@@ -236,6 +261,41 @@ impl AudioCache {
     }
 }
 
+/// A cache file being written. Dropping it without a commit deletes it.
+pub struct CacheEntry {
+    cache: AudioCache,
+    file: fs::File,
+    tmp: PathBuf,
+    data: PathBuf,
+    info: PathBuf,
+    format: u32,
+}
+
+impl CacheEntry {
+    /// Another handle to the unfinished file. It stays valid after the commit.
+    pub fn file(&self) -> std::io::Result<fs::File> {
+        self.file.try_clone()
+    }
+
+    pub fn commit(self) -> Result<(), SpotifyError> {
+        // The format goes first: a crash in between leaves a harmless note, not
+        // audio labelled with the wrong format.
+        let info = self.tmp.with_extension("fmt.tmp");
+        fs::write(&info, self.format.to_string())?;
+        fs::rename(&info, &self.info)?;
+        fs::rename(&self.tmp, &self.data)?;
+        self.cache.prune();
+        Ok(())
+    }
+}
+
+impl Drop for CacheEntry {
+    fn drop(&mut self) {
+        // Already renamed after a commit, and the name is never reused.
+        let _ = fs::remove_file(&self.tmp);
+    }
+}
+
 #[allow(dead_code)]
 pub fn cache_age(path: &Path) -> Option<Duration> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
@@ -315,6 +375,27 @@ mod tests {
         assert!(cache.is_pinned("spotify:track:keep"));
         assert!(!cache.is_pinned("spotify:track:drop"));
         assert!(cache.put_pinned("spotify:track:short", 1, &[0u8; 8]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unfinished_entries_are_hidden_until_committed() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustify-cache-begin-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = AudioCache::new(&dir, 1000);
+        let entry = cache.begin("spotify:track:streamed", 22).unwrap();
+        assert!(cache.open("spotify:track:streamed").is_none());
+        let file = entry.file().unwrap();
+        std::io::Write::write_all(&mut &file, &[5u8; 100]).unwrap();
+        entry.commit().unwrap();
+        assert_eq!(cache.get("spotify:track:streamed"), Some((22, vec![5u8; 100])));
+
+        drop(cache.begin("spotify:track:abandoned", 1).unwrap());
+        assert!(cache.open("spotify:track:abandoned").is_none());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 }
