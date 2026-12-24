@@ -329,6 +329,8 @@
  "update download stopped": "téléchargement de la mise à jour arrêté",
  "Added to playlist": "Ajouté à la playlist",
  "Ascending": "Croissant",
+ "Newest first": "Plus récents en premier",
+ "Oldest first": "Plus anciens en premier",
  "Custom order": "Ordre personnalisé",
  "Descending": "Décroissant",
  "Duration": "Durée",
