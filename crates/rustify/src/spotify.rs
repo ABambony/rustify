@@ -163,7 +163,7 @@ impl Desk {
                 // The divider and the strip peek travel over the page edge; clip
                 // the page visually to its new rounded edge without reflowing it.
                 let page_right = s.right() - closed - gap;
-                let layer = ctx.layer(Id::new("side-strip-gap"), Order::Bar);
+                let layer = ctx.layer(Id::new("side-strip-gap"), Order::Content);
                 let shade = css::active().bg_top.unwrap_or(BLACK).fade((1. - expand).clamp(0., 1.));
                 let mut p = ctx.painter(layer, s);
                 let page_area = Rect { min: vec2(main.left(), top), max: vec2(page_right, bottom) };
