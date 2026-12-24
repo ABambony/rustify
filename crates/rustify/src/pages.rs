@@ -357,7 +357,15 @@ impl Desk {
         }
         let own = h.own;
         match p {
-            Page::Show(s, tracks) => self.episodes(ui, s, tracks),
+            Page::Show(s, tracks) => {
+                if s.show.is_podcast {
+                    self.episode_sort_control(ui, &s.show.uri);
+                    if !css::spotify() {
+                        ui.space(8.)
+                    }
+                }
+                self.episodes(ui, s, tracks)
+            }
             Page::Artist(a) => {
                 if !h.rows.tracks.is_empty() {
                     section_title(ui, tr("Popular"));
@@ -454,6 +462,30 @@ impl Desk {
             self.save();
         }
         next
+    }
+    /// Oldest or newest episode first, in the same place as a playlist's order.
+    fn episode_sort_control(&mut self, ui: &mut Ui, uri: &str) {
+        let current = self.episode_sort_for(uri);
+        let choices = EpisodeSort::ALL;
+        let labels: Vec<&str> = choices.iter().map(|k| k.label()).collect();
+        let mut idx = choices.iter().position(|k| *k == current).unwrap_or(0);
+        let flat = css::spotify();
+        let a = if flat { self.v.head_actions } else { row(ui, 38.) };
+        self.v.head_actions = a;
+        let w = if flat { 176. } else { (a.width() * 0.4).clamp(150., 240.) };
+        let combo = if flat { sub(a, a.width() - w, 11., w, 34.) } else { sub(a, 0., 2., w, 34.) };
+        let picked = ui.in_rect(("episode-sort", uri), combo, |ui| {
+            ComboBox::new(&mut idx, &labels)
+                .width(combo.width())
+                .show(ui)
+        });
+        if picked {
+            if let Some(&next) = choices.get(idx) {
+                if next != current {
+                    self.set_episode_sort(uri, next);
+                }
+            }
+        }
     }
     /// One song makes a short page, so it is shown among the rest of its album.
     fn song(&mut self, ui: &mut Ui, t: &Track, alone: Rows) {
@@ -805,7 +837,36 @@ impl Desk {
                 self.popup(ui.ctx, Menu::track(t.clone(), None))
             }
         }
-        self.paging(ui, s.next_offset, 40)
+        self.episode_paging(ui, s, 40)
+    }
+    /// Podcasts start with the oldest episode. Their route offset counts from
+    /// there, so "newer" is the way forward and "older" is the way back.
+    fn episode_paging(&mut self, ui: &mut Ui, s: &ShowPage, size: u64) {
+        if !s.show.is_podcast || self.episode_sort_for(&s.show.uri) == EpisodeSort::Newest {
+            return self.paging(ui, s.next_offset, size);
+        }
+        let Route::Item(uri, at) = self.route.clone() else {
+            return;
+        };
+        let older = (at > 0).then(|| at.saturating_sub(size));
+        let newer = s.next_offset.filter(|n| *n > at);
+        if older.is_none() && newer.is_none() {
+            return;
+        }
+        ui.space(24.);
+        let a = row(ui, 32.);
+        let mut x = 0.;
+        if let Some(n) = older {
+            if chip(ui, "older", sub(a, x, 0., 88., 32.), tr("Older"), 13., false) {
+                self.go(Route::Item(uri.clone(), n));
+            }
+            x += 96.;
+        }
+        if let Some(n) = newer {
+            if chip(ui, "newer", sub(a, x, 0., 88., 32.), tr("Newer"), 13., false) {
+                self.go(Route::Item(uri, n));
+            }
+        }
     }
     fn episode_facts(&self, e: &podcast::Episode) -> String {
         let video = if e.is_video { tr("plays as audio") } else { "" };

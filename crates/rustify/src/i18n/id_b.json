@@ -320,6 +320,8 @@
  "update download stopped": "unduhan pembaruan berhenti",
  "Added to playlist": "Ditambahkan ke playlist",
  "Ascending": "Naik",
+ "Newest first": "Terbaru dulu",
+ "Oldest first": "Terlama dulu",
  "Custom order": "Urutan kustom",
  "Descending": "Turun",
  "Duration": "Durasi",
