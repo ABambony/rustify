@@ -932,11 +932,15 @@ impl Desk {
             text(ui, title, name, size, weight, if on { accent_color() } else { WHITE });
             let mut on_artist = false;
             if artists {
-                let artists_x = if t.explicit {
-                    text_x + explicit_badge(ui, sub(b, text_x, y, 17., 18.))
-                } else {
-                    text_x
-                };
+                let mut artists_x = text_x;
+                if self.downloads.has_track(&t.uri) {
+                    let mut p = ui.painter();
+                    download_glyph(&mut p, vec2(artists_x + 7., y + 9.), 7., SPOTIFY_GREEN, text_color());
+                    artists_x += 20.;
+                }
+                if t.explicit {
+                    artists_x += explicit_badge(ui, sub(b, artists_x, y, 17., 18.));
+                }
                 let artists_w = (title_w - (artists_x - text_x)).max(10.);
                 on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, artists_w, 18.), t, 12.2);
             }

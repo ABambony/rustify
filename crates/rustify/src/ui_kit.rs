@@ -655,6 +655,22 @@ pub fn download_ring(p: &mut Painter<'_>, center: Vec2, radius: f32, width: f32,
         p.arc(center, radius, width, start, sweep, color.lerp(Color::WHITE, 0.12), color);
     }
 }
+/// Solid download circle with a down arrow, centered at `center`.
+pub fn download_glyph(p: &mut Painter<'_>, center: Vec2, radius: f32, fill: Color, arrow: Color) {
+    let (cx, cy) = (center.x, center.y);
+    p.fill(
+        Rect::from_center_size(center, Vec2::splat(radius * 2.)),
+        Corner::Capsule,
+        fill,
+    );
+    let top = cy - radius * 0.42;
+    let bottom = cy + radius * 0.40;
+    let (dx, dy, width) = (radius * 0.34, radius * 0.34, radius * 0.194);
+    p.line(vec2(cx, top), vec2(cx, bottom), width, arrow);
+    p.line(vec2(cx - dx, bottom - dy), vec2(cx, bottom), width, arrow);
+    p.line(vec2(cx + dx, bottom - dy), vec2(cx, bottom), width, arrow);
+}
+
 /// Draws Spotify's round download button in `a`. Returns whether it was pressed.
 pub fn download_button(ui: &mut Ui, key: impl Hash, a: Rect, state: DownloadButton) -> bool {
     let (label, tip) = state.labels();
@@ -701,18 +717,7 @@ pub fn download_button(ui: &mut Ui, key: impl Hash, a: Rect, state: DownloadButt
         }
         DownloadButton::Done => {
             let radius = side * 0.30 * scale;
-            p.fill(
-                Rect::from_center_size(mid, Vec2::splat(radius * 2.)),
-                Corner::Capsule,
-                SPOTIFY_GREEN.lerp(Color::WHITE, 0.12 * h),
-            );
-            let (cx, cy) = (mid.x, mid.y);
-            let top = cy - radius * 0.42;
-            let bottom = cy + radius * 0.40;
-            let (dx, dy, width) = (radius * 0.34, radius * 0.34, side * 0.058);
-            p.line(vec2(cx, top), vec2(cx, bottom), width, ink);
-            p.line(vec2(cx - dx, bottom - dy), vec2(cx, bottom), width, ink);
-            p.line(vec2(cx + dx, bottom - dy), vec2(cx, bottom), width, ink);
+            download_glyph(&mut p, mid, radius, SPOTIFY_GREEN.lerp(Color::WHITE, 0.12 * h), ink);
         }
     }
     r.clicked()

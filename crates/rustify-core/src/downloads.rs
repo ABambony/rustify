@@ -135,11 +135,7 @@ impl OfflinePlaylist {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for t in &self.tracks {
-            if !t.playable
-                || t.uri.is_empty()
-                || !t.uri.starts_with("spotify:")
-                || crate::local_files::is_local_uri(&t.uri)
-            {
+            if !can_download_track(t) {
                 continue;
             }
             if seen.insert(t.uri.clone()) {
@@ -187,6 +183,13 @@ pub fn playable_ogg(data: &[u8]) -> &[u8] {
         off = next;
     }
     data
+}
+
+fn can_download_track(t: &Track) -> bool {
+    t.playable
+        && !t.uri.is_empty()
+        && t.uri.starts_with("spotify:")
+        && !crate::local_files::is_local_uri(&t.uri)
 }
 
 /// File extension of decrypted Spotify audio for an export.
@@ -307,6 +310,13 @@ impl OfflineManifest {
         self.playlists
             .get(&key)
             .or_else(|| self.playlists.get(uri))
+    }
+
+    /// Whether a saved playlist or album includes this downloadable track.
+    pub fn has_track(&self, uri: &str) -> bool {
+        self.playlists
+            .values()
+            .any(|p| p.tracks.iter().any(|t| t.uri == uri && can_download_track(t)))
     }
 
     pub fn insert(&mut self, mut playlist: OfflinePlaylist) {
@@ -502,6 +512,9 @@ mod tests {
         assert_eq!(library.items[0].name, "Road");
         assert_eq!(library.items[0].kind, LibraryKind::Playlist);
         assert!(library.items[0].pinned);
+        assert!(loaded.has_track("spotify:track:a"));
+        assert!(!loaded.has_track("spotify:track:missing"));
+        assert!(!loaded.has_track(""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
