@@ -7,7 +7,15 @@ use rust_glass::geometry::lerp;
 use spotify::{PANEL, RAISED};
 use std::hash::Hash;
 
-pub const WIDTH: f32 = 378.;
+const WIDTH: f32 = 378.;
+const NARROWEST: f32 = 252.;
+/// What is left of the panel when it is closed, and that under the pointer.
+pub const STRIP: f32 = 36.;
+pub const PEEK: f32 = 46.8;
+/// How much of the song shows through there.
+const PEEK_SHOWN: f32 = 0.16;
+/// How long the song takes to its place when the panel opens.
+const OPENS: f64 = 0.2;
 /// From the edge of the panel to its cards. Scroll bars lie on the edge itself.
 const PAD: f32 = 14.4;
 /// Rows reach this much further out than their covers.
@@ -110,19 +118,78 @@ impl Desk {
             draw(self, &mut u, view)
         }
     }
+    /// Width of the panel when it is open.
+    pub fn side_width(&self) -> f32 {
+        if self.extra.side_width > 0. { self.extra.side_width.clamp(NARROWEST, WIDTH) } else { WIDTH }
+    }
+    /// The closed panel. The song shines through it under the pointer, and a press opens it.
+    pub fn side_strip(&mut self, ui: &mut Ui, a: Rect, peek: f32) {
+        if peek > 0.005 {
+            let b = rect(a.left(), a.top(), self.side_width(), a.height());
+            self.side_views(ui, b, [Some((3, PEEK_SHOWN * peek.min(1.))), None], |d, ui, _| d.side_view(ui, Pane::Details))
+        }
+        let (r, h) = hit(ui, "show", a, tr("Show Now Playing view"));
+        ui.painter().icon(a.center(), 16., Icon::ChevronLeft, muted_color().lerp(text_color(), h));
+        self.v.side_peek = r.hovered;
+        if r.clicked() {
+            self.v.side_peek = false;
+            self.flip(Pane::Details)
+        }
+    }
+    /// The gap between the page and the panel. It shows a line while it can be dragged.
+    pub fn side_edge(&mut self, ctx: &mut Context, side: Rect) {
+        let gap = self.look.gap;
+        let id = Id::new("side-edge");
+        let a = rect(side.left() - gap, side.top(), gap, side.height());
+        let layer = ctx.layer(id, Order::Bar);
+        let r = ctx.interact(id, a, ctx.screen, layer, Sense::Drag);
+        let mut to = ctx.take_access_number(id).map(|w| w as f32);
+        if r.pressed {
+            self.v.side_pull = side.width()
+        } else if r.held && r.delta.x != 0. {
+            self.v.side_pull -= r.delta.x;
+            to = Some(self.v.side_pull)
+        } else if r.focused && ctx.input.take_key(Key::Left) {
+            to = Some(side.width() + 20.)
+        } else if r.focused && ctx.input.take_key(Key::Right) {
+            to = Some(side.width() - 20.)
+        }
+        if let Some(w) = to {
+            self.extra.side_width = w.round().clamp(NARROWEST, WIDTH);
+            ctx.request_repaint()
+        }
+        if r.released || to.is_some() && !r.held {
+            self.save()
+        }
+        if r.hovered || r.held {
+            ctx.cursor = rust_glass::context::Cursor::ResizeHorizontal
+        }
+        let mut ui = Ui::new(ctx, layer, id, a);
+        let t = ui.ctx.animate_bool(id.with("hover"), r.hovered || r.held, Tuning::SNAP);
+        let line = Rect::from_center_size(a.center(), vec2(1., a.height()));
+        ui.painter().fill(line, 0., Color::white(0.49 * t));
+        ui.focus_ring(id, line, 4.);
+        if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Slider, a) {
+            n.label(tr("Panel width")).numeric(side.width().into(), NARROWEST.into(), WIDTH.into(), None);
+        }
+        ui.ctx.focusable(id)
+    }
     /// What is open next to the page: the song that plays, the queue, or devices.
     pub fn side_panel(&mut self, ui: &mut Ui) {
         const PANES: [Pane; 4] = [Pane::Queue, Pane::Connect, Pane::AudioOutput, Pane::Details];
         let code = |p: Pane| PANES.iter().position(|x| *x == p).unwrap_or(3) as u8;
         let now = ui.ctx.time;
-        // Lyrics take the place of the page. The panel slides away with what it showed.
-        let open = Some(self.v.pane).filter(|p| PANES.contains(p));
-        if open != self.v.pane_seen {
-            self.v.pane_prev = self.v.pane_seen.filter(|_| open.is_some());
+        if self.v.pane_seen != Some(self.v.pane) {
+            self.v.pane_prev = self.v.pane_seen;
             self.v.pane_at = now;
-            self.v.pane_seen = open
+            self.v.pane_seen = Some(self.v.pane)
         }
-        let t = if self.extra.reduce { 1. } else { ((now - self.v.pane_at) / 0.2).clamp(0., 1.) as f32 };
+        let t = if self.extra.reduce { 1. } else { ((now - self.v.pane_at) / OPENS).clamp(0., 1.) as f32 };
+        let mut a = ui.available();
+        if self.v.pane_prev.is_none() {
+            // It comes from where the strip was.
+            a = a.translate(vec2((a.width() - PEEK) * (1. - t) * (1. - t), 0.))
+        }
         if t >= 1. {
             self.v.pane_prev = None
         } else {
@@ -131,9 +198,7 @@ impl Desk {
         let t = t * t * (3. - 2. * t);
         let old = self.v.pane_prev.map(|p| (code(p), 1. - t));
         let shown = if old.is_some() { t } else { 1. };
-        let pane = open.unwrap_or(self.v.last_pane);
-        let a = ui.available();
-        self.side_views(ui, a, [old, Some((code(pane), shown))], |d, ui, n| d.side_view(ui, PANES[n as usize]))
+        self.side_views(ui, a, [old, Some((code(self.v.pane), shown))], |d, ui, n| d.side_view(ui, PANES[n as usize]))
     }
     fn side_view(&mut self, ui: &mut Ui, pane: Pane) {
         let a = ui.available();
@@ -308,7 +373,7 @@ impl Desk {
         }
         let before = ui.opacity;
         ui.opacity *= h;
-        if icon(ui, "hide", place(a.left() + 21.), Icon::Sidebar, tr("Close panel"), false) {
+        if icon(ui, "hide", place(a.left() + 21.), Icon::Sidebar, tr("Hide Now Playing view"), false) {
             self.v.pane = Pane::None
         }
         if self.audio.now_playing.is_some() {
@@ -392,7 +457,13 @@ impl Desk {
         let photo = (w * 0.665).round();
         let bio = strip_html(&p.bio);
         let bio = (!bio.is_empty()).then(|| clamp(ui, &bio, SMALL, Weight::Regular, w - 2. * PAD, 3));
-        let a = row(ui, photo + 81. + bio.as_ref().map_or(0., |l| l.size.y + 20.));
+        let on = self.saved(&p.uri);
+        let button = ui.ctx.measure(if on { tr("Following") } else { tr("Follow") }, SMALL, Weight::Bold).x + 28.8;
+        let listeners = tf("{count} monthly listeners", &[("count", &format_count(p.monthly_listeners))]);
+        // In a narrow panel this takes more than one line.
+        let listeners = clamp(ui, &listeners, TEXT, Weight::Regular, w - 2. * PAD - button - 10., 3);
+        let more = (listeners.size.y - 20.).max(0.);
+        let a = row(ui, photo + 81. + more + bio.as_ref().map_or(0., |l| l.size.y + 20.));
         ui.painter().fill(a, 7.2, RAISED);
         let pic = sub(a, 0., 0., w, photo);
         // Only its upper corners are round. The lower ones lie outside of the clip.
@@ -406,9 +477,7 @@ impl Desk {
             self.open_artist_modal(&p.uri, ui.ctx.time)
         }
         let b = sub(a, PAD, photo, w - 2. * PAD, 81.);
-        let on = self.saved(&p.uri);
-        let (size, pressed) = follow_button(ui, "follow", b.right(), b.top() + 55.7, on);
-        if pressed {
+        if follow_button(ui, "follow", b.right(), b.top() + 55.7 + more * 0.5, on).1 {
             self.follow(ui.ctx, p, !on)
         }
         let name = ui.ctx.measure(&p.name, TEXT, Weight::Bold).x.min(b.width() - 24.);
@@ -419,10 +488,9 @@ impl Desk {
         if p.verified {
             verified_badge(ui, vec2(b.left() + name + 12., b.top() + 24.4), 14.)
         }
-        let listeners = tf("{count} monthly listeners", &[("count", &format_count(p.monthly_listeners))]);
-        text(ui, sub(b, 0., 45.7, b.width() - size - 10., 20.), &listeners, TEXT, Weight::Regular, MUTED);
+        ui.painter().text(vec2(b.left(), (b.top() + 55.7 + more * 0.5 - listeners.size.y * 0.5).round()), &listeners, muted_color());
         if let Some(l) = bio {
-            ui.painter().text(vec2(b.left(), b.top() + 82.), &l, muted_color())
+            ui.painter().text(vec2(b.left(), b.top() + 82. + more), &l, muted_color())
         }
     }
     fn follow(&mut self, ctx: &mut Context, p: &ArtistPage, on: bool) {

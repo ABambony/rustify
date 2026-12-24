@@ -42,19 +42,23 @@ impl Desk {
         if pane_mode {
             self.v.last_pane = self.v.pane;
         }
-        let (edge, room) = self.fit_library(ctx, s.width() - 3. * gap - PAGE_MIN, pane_mode || mix_editor);
+        // The song that plays leaves a strip at the edge of the window when it is closed.
+        let strip_mode = song.is_some() && !pane_mode && !mix_editor;
+        let peek = ctx.animate_bool(Id::new("side-peek"), strip_mode && self.v.side_peek, Tuning::SMOOTH).max(0.);
+        let closed = if strip_mode { lerp(sidebar::STRIP, sidebar::PEEK, peek) } else { 0. };
+        let most = s.width() - 3. * gap - PAGE_MIN - if song.is_some() { sidebar::STRIP } else { 0. };
+        let (edge, room) = self.fit_library(ctx, most, pane_mode || mix_editor);
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
-        let pane = slide(ctx, "inspector", pane_mode);
         let expand = slide(ctx, "expand", self.v.expanded);
 
         let (top, bottom) = (strip + TOP, s.bottom() - BAR);
         let h = bottom - top;
         let shelf = rect(gap, top, lerp(self.library_width(room), RAIL, fold), h);
         // Without room for a page next to it the side panel lies on top of the page.
-        let covers = s.width() - RAIL - sidebar::WIDTH - 4. * gap < PAGE_MIN;
-        let side_top = lerp(top, strip + gap, expand);
-        let side = Rect { min: vec2(s.right() - (sidebar::WIDTH + gap) * pane, side_top), max: vec2(s.right() - (sidebar::WIDTH + gap) * pane + sidebar::WIDTH, lerp(bottom, s.bottom() - gap, expand)) };
+        let side_w = self.side_width();
+        let covers = s.width() - RAIL - side_w - 4. * gap < PAGE_MIN;
+        let side = Rect { min: vec2(s.right() - gap - side_w, lerp(top, strip + gap, expand)), max: vec2(s.right() - gap, lerp(bottom, s.bottom() - gap, expand)) };
         let max_mix = (s.width() - shelf.right() - 3. * gap - 310.).clamp(296., 560.);
         let panel_w = self.mixer.panel_width.unwrap_or(s.width() * 0.23).clamp(296., max_mix);
         let base_mix = Rect {
@@ -72,10 +76,10 @@ impl Desk {
             s.right()
         } else if mix_editor {
             base_mix.left()
-        } else if covers {
-            s.right()
-        } else {
+        } else if pane_mode && !covers {
             side.left()
+        } else {
+            s.right() - closed
         };
         let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) };
         self.v.floating = [Rect { min: vec2(0., bottom), max: s.max }, if covers && pane_mode && !mix_editor { side } else { Rect::default() }];
@@ -143,8 +147,20 @@ impl Desk {
             let right = if pane_mode { side.left() } else { s.right() };
             self.stage(ctx, Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) }, expand)
         }
-        if pane > 0.001 && !mix_editor {
+        if pane_mode {
             slab("inspector", side).show(ctx, |ui| self.side_panel(ui));
+            if !covers && expand < 0.001 {
+                self.side_edge(ctx, side)
+            }
+        } else {
+            self.v.pane_seen = None;
+            if strip_mode && expand < 0.5 {
+                // It goes on beyond the window, so only its left corners are round.
+                let a = Rect { min: vec2(s.right() - closed, top), max: vec2(s.right(), bottom) };
+                slab("inspector", Rect { max: a.max + vec2(24., 0.), ..a }).presence(1. - expand).show(ctx, |ui| self.side_strip(ui, a, peek));
+            } else {
+                self.v.side_peek = false
+            }
         }
         self.recent_searches(ctx);
         self.library_menu(ctx);
@@ -391,7 +407,7 @@ impl Desk {
             x -= 134.;
             self.volume(ui, sub(a, x, 23., 128., 34.))
         }
-        for (i, label, pane) in [(Icon::Connect, "Devices", Pane::Connect), (Icon::MusicQueue, "Queue", Pane::Queue), (Icon::Lyrics, "Lyrics", Pane::Lyrics), (Icon::TrackDetails, "Song details", Pane::Details)] {
+        for (i, label, pane) in [(Icon::Connect, "Devices", Pane::Connect), (Icon::MusicQueue, "Queue", Pane::Queue), (Icon::Lyrics, "Lyrics", Pane::Lyrics)] {
             x -= 34.;
             if icon(ui, label, sub(a, x, 23., 34., 34.), i, tr(label), self.v.pane == pane) {
                 if self.editing_mix() {

@@ -277,14 +277,10 @@ pub struct Sung {
     pub grow: f32,
     /// In points from the left of the layout.
     pub center: f32,
-    /// Light around the letters.
-    pub glow: Color,
-    /// How far that reaches, in em.
-    pub reach: f32,
 }
 impl Default for Sung {
     fn default() -> Self {
-        Self { lit: Lit::Part(0.0), lift: 0.0, grow: 0.0, center: 0.0, glow: Color::TRANSPARENT, reach: 0.0 }
+        Self { lit: Lit::Part(0.0), lift: 0.0, grow: 0.0, center: 0.0 }
     }
 }
 impl Sung {
@@ -294,7 +290,7 @@ impl Sung {
             Lit::Edge { at, soft } => Lit::Edge { at: at - dx, soft },
             lit => lit,
         };
-        Self { lit, lift: self.lift / size, center: self.center - dx, ..self }
+        Self { lit, lift: self.lift / size, center: self.center - dx, grow: self.grow }
     }
 }
 
@@ -536,25 +532,6 @@ impl Painter<'_> {
         let near = clip.expand(margin);
         // From points in the layout to pixels on the screen.
         let across = |x: f32| (about.x + (pos.x + x - about.x) * scale) * ppp;
-        // The light lies under the whole text, not on the neighbors of a letter.
-        for g in &l.glyphs {
-            let sung = look(g.start);
-            if sung.glow.a * self.opacity <= 0.004 {
-                continue;
-            }
-            // One size for all stages of a growing line, blurred text needs no more.
-            let base = l.font_size * ppp;
-            let Some(e) = self.text.glow(g, base, sung.reach * base) else { continue };
-            let at = (about + (pos + g.pos - about) * scale) * ppp;
-            let k = scale * (1.0 + sung.grow);
-            let x = across(sung.center) + (at.x - across(sung.center)) * (1.0 + sung.grow);
-            let min = vec2(x, at.y - sung.lift * want) + e.offset * 2.0 * k;
-            let mut s = self.base(Rect::default(), sung.glow);
-            s.rect = [min.x, min.y, min.x + e.size.x * 2.0 * k, min.y + e.size.y * 2.0 * k];
-            s.uv = e.uv;
-            s.kind = GLYPH;
-            self.push(s, ANY_IMAGE);
-        }
         for g in &l.glyphs {
             let at_pt = about + (pos + g.pos - about) * scale;
             if !near.contains(at_pt) {

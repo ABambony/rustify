@@ -563,7 +563,7 @@ async fn spotify_sidebar() {
     w.at(art);
     w.frames(40);
     w.save("sb-2-song-hover");
-    for name in ["Share", "Song options", "Close panel", "Open queue", "Show all"] {
+    for name in ["Share", "Song options", "Hide Now Playing view", "Open queue", "Show all"] {
         assert!(w.find(name).is_some(), "{name} is missing");
     }
     w.events(&[E::Scroll(vec2(0., -2000.))]);
@@ -596,13 +596,11 @@ async fn spotify_sidebar() {
     assert_eq!(titles, [&*next[0], &*next[1], &*next[0]]);
     w.wait().await;
     w.save("sb-7-played-here");
-    // It slides away with what it showed, not with something else.
+    // Lyrics take the place of the page, and the panel closes at once.
     w.desk().v.pane = Pane::Lyrics;
-    w.frames(4);
-    assert!(w.find("Recently played").is_some(), "the closing panel changed");
-    w.save("sb-8-to-lyrics");
+    w.frames(2);
+    assert!(w.find("Recently played").is_none() && w.find("Show Now Playing view").is_some());
     w.wait().await;
-    assert!(w.find("Recently played").is_none());
     w.save("sb-9-lyrics");
 }
 /// Lyrics with held and quick words, a pause, and lines that not everybody can read.
@@ -740,6 +738,66 @@ async fn spotify_version_at_every_size() {
         let outside: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role.clickable() && !screen.expand(1.).contains(n.rect.max) && n.rect.top() < screen.bottom() && n.rect.right() > screen.right() + 1.).map(|n| n.label.clone()).collect();
         assert!(outside.is_empty(), "{tag}: {outside:?} are cut off");
     }
+}
+/// The song closes to a strip at the edge of the window, looks out of it under the pointer, comes
+/// back with a press, and is as wide as it is pulled.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn the_song_closes_to_a_strip() {
+    let mut w = Walk::scaled((2560, 1440), 1.112).await;
+    w.host.ctx.theme.scroll_bars = true;
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+    w.play("water", 1, 74_000, true).await;
+    w.go(list("m_road")).await;
+    let screen = w.host.ctx.screen;
+    let show = "Show Now Playing view";
+    let strip = w.node(show).expect("the strip").rect;
+    assert!((strip.width() - sidebar::STRIP).abs() < 0.5 && strip.right() == screen.right(), "{strip:?}");
+    assert!(w.find("Song details").is_none(), "the bar has no button for it");
+    w.save("np-1-strip");
+    w.at(strip.center());
+    w.frames(60);
+    let peek = w.node(show).unwrap().rect;
+    assert!((peek.width() - sidebar::PEEK).abs() < 0.5, "{peek:?}");
+    w.save("np-2-peek");
+    w.events(&[E::PointerDown]);
+    w.events(&[E::PointerUp]);
+    w.frames(5);
+    assert!(w.desk().v.pane == Pane::Details);
+    w.save("np-3-opening");
+    w.frames(40);
+    w.save("np-4-open");
+    assert!(w.find(show).is_none());
+    let edge = w.node("Panel width").expect("an edge to pull").rect.center();
+    let usual = w.desk().side_width();
+    w.at(edge);
+    w.events(&[E::PointerDown]);
+    w.at(edge + vec2(60., 0.));
+    w.frames(3);
+    assert!((w.desk().side_width() - (usual - 60.)).abs() < 1.5, "it follows the pointer: {}", w.desk().side_width());
+    w.at(edge + vec2(300., 0.));
+    w.frames(3);
+    w.events(&[E::PointerUp]);
+    w.wait().await;
+    w.save("np-5-narrow");
+    assert!(w.desk().side_width() > 250. && w.desk().side_width() < 254.);
+    w.desk().v.pane = Pane::Queue;
+    w.wait().await;
+    w.save("np-6-narrow-queue");
+    w.desk().v.pane = Pane::Connect;
+    w.wait().await;
+    w.save("np-7-narrow-devices");
+    w.desk().v.pane = Pane::Details;
+    w.wait().await;
+    w.click("Hide Now Playing view");
+    w.frames(1);
+    assert!(w.desk().v.pane == Pane::None && w.find(show).is_some(), "it is gone at once");
+    // Without a song there is nothing to show.
+    w.desk().extra.side_width = 0.;
+    w.click("More controls");
+    w.wait().await;
+    assert!(w.find("Song details").is_none() && w.find("Devices").is_some());
+    w.save("np-8-menu");
 }
 /// The Spotify bar shows the tempo and key right after the song, and leaves no gap without one.
 #[tokio::test(flavor = "multi_thread")]

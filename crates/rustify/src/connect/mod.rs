@@ -39,8 +39,8 @@ fn timestamp() -> u64 {
 
 pub(crate) fn ab_clock_ms() -> u64 { timestamp() }
 
-// Only static labels and numbers. Transport errors may contain the access token.
-fn diagnostic(event: &'static str, detail: u64) {
+// Only labels, `commands::shape` and numbers. Transport errors may contain the access token.
+fn diagnostic(event: &str, detail: u64) {
     use std::io::Write;
     if cfg!(test) {
         return;
@@ -1329,6 +1329,7 @@ impl Link {
                             let start =
                                 matches!(cmd["endpoint"].as_str(), Some("transfer" | "play"));
                             let cluster = view.borrow().cluster.clone();
+                            let began = Instant::now();
                             if (start || (state.request.is_active && !state.yielding))
                                 && timeout(
                                     Duration::from_secs(8),
@@ -1351,6 +1352,10 @@ impl Link {
                                 }
                                 last_key = key.into();
                                 success = true;
+                            }
+                            if start || !success {
+                                let event = format!("{} {}", if success { "Command" } else { "Refused" }, commands::shape(cmd));
+                                diagnostic(&event, began.elapsed().as_millis() as u64);
                             }
                         }
                     }

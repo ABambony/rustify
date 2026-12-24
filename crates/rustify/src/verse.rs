@@ -273,8 +273,7 @@ impl Desk {
                     let bright = dim.lerp(WHITE, if on { 1. } else { lit.max(if flat { 0. } else { h * 0.5 }) });
                     // The last letters settle while the next line begins.
                     if synced && mode != LyricMode::Line && (on || lit > 0.01) {
-                        let glow = WHITE.fade(if on { 1. } else { lit });
-                        let mut looks = looks(&line.words, words, &main, now, l.is_rtl, mode == LyricMode::Word, glow);
+                        let mut looks = looks(&line.words, words, &main, now, l.is_rtl, mode == LyricMode::Word);
                         if !on {
                             for l in &mut looks {
                                 (l.1.lift, l.1.grow) = (l.1.lift * lit, l.1.grow * lit)
@@ -361,7 +360,7 @@ fn render_lyric_progress() {
                 let layout = ui.layout_text(&line.words, &TextStyle::new(44.).weight(Weight::Bold));
                 for (i, ms) in [0, 250, 500, 2000].into_iter().enumerate() {
                     let p = vec2(236., 92. + 65. * i as f32);
-                    let looks = looks(&words, &line.words, &layout, ms, false, false, WHITE);
+                    let looks = looks(&words, &line.words, &layout, ms, false, false);
                     ui.painter().text_sung(p - layout.size * 0.5, &layout, [WHITE.fade(0.39), WHITE], 1., p, |byte| look_of(&looks, byte));
                 }
             });
