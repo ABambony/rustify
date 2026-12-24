@@ -595,6 +595,7 @@ impl Desk {
     }
     fn head_title(&mut self, ui: &mut Ui, a: Rect, title: &str, size: f32, verified: bool) {
         let name = sub(a, 0., 0., a.width() - if verified { 32. } else { 0. }, a.height());
+        mark_heading(ui, name, title);
         text(ui, name, title, size, Weight::Bold, WHITE);
         let full = ui.ctx.measure(title, size, Weight::Bold).x;
         if verified {
@@ -955,10 +956,8 @@ impl Desk {
             return;
         };
         let cols = columns(ui);
-        let n = first.cards.len();
-        let n = if n > cols { n - n % cols } else { n };
         let cells_h = if css::spotify() { 58. } else { ENTRY };
-        for (i, b) in cells(ui, n, cols, vec2(12., 8.), cells_h) {
+        for (i, b) in cells(ui, first.cards.len(), cols, vec2(12., 8.), cells_h) {
             let c = &first.cards[i];
             self.entry(ui, i, b, c, self.audio.is_context_active(&c.uri))
         }
@@ -1273,12 +1272,10 @@ impl Desk {
             section_title(ui, tr(label));
             ui.space(8.);
         }
-        self.v.search_list = Some((ListKind::Cards, ui.next_pos().y));
-        let w = ui.available_width();
-        let gap = self.look.space;
-        let cols = ((w + gap) / (self.look.card + gap)).round().max(2.) as usize;
-        let z = (w + gap) / cols as f32 - gap;
-        for (i, b) in cells(ui, cards.len(), cols, vec2(gap, gap + 2.), z + 46.) {
+        let (wish, gap) = (self.look.card, self.look.space);
+        self.v.search_list = Some((ListKind::Cards { wish, gap }, ui.next_pos().y));
+        let (cols, _, h) = model::tiles(ui.available_width(), wish, gap);
+        for (i, b) in cells(ui, cards.len(), cols, vec2(gap, gap + 2.), h) {
             self.tile(
                 ui,
                 (key, "tile", i),
@@ -1625,6 +1622,7 @@ impl Desk {
     fn cards_page(&mut self, ui: &mut Ui, p: &CardPage) {
         ui.spacing = 0.;
         let title = row(ui, 36.);
+        mark_heading(ui, title, &p.title);
         text(ui, title, &p.title, section_size(), Weight::Bold, WHITE);
         if !p.subtitle.is_empty() {
             let sub = row(ui, 22.);

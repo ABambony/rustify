@@ -901,25 +901,27 @@ pub struct View {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ListKind {
     Tracks,
-    Cards,
+    /// Covers close to `wish` wide, `gap` apart.
+    Cards { wish: f32, gap: f32 },
 }
 impl ListKind {
     /// Items in a row and the height of a row, in a list this wide.
     pub fn rows(self, width: f32) -> (usize, f32) {
         match self {
             Self::Tracks => (1, 60.),
-            Self::Cards => {
-                let (count, gap, w) = card_columns(width);
-                (count, w + 59. + gap)
+            Self::Cards { wish, gap } => {
+                let (count, _, h) = tiles(width, wish, gap);
+                (count, h + gap + 2.)
             }
         }
     }
 }
-/// Number of cards in a row of this width, the gap and the width of a card.
-pub fn card_columns(width: f32) -> (usize, f32, f32) {
-    let count = (width / 166.).floor().clamp(3., 10.) as usize;
-    let gap = 18.;
-    (count, gap, (width + gap) / count as f32 - gap)
+/// Covers about `wish` wide with their names below, as many in a row as fit: their number, the
+/// width of one, and its height with the name.
+pub fn tiles(width: f32, wish: f32, gap: f32) -> (usize, f32, f32) {
+    let count = ((width + gap) / (wish + gap)).round().max(2.) as usize;
+    let size = (width + gap) / count as f32 - gap;
+    (count, size, size + 46.)
 }
 /// A scroll position that stays at the same item when the width changes, and
 /// with it the number of cards in a row.
@@ -1177,7 +1179,10 @@ mod tests {
     use super::*;
     #[test]
     fn a_place_stays_at_its_item_through_widths() {
-        let list = Some((ListKind::Cards, 57.));
+        let cards = ListKind::Cards { wish: 168., gap: 18. };
+        let (count, height) = cards.rows(1000.);
+        assert!(count == 5 && (height - 251.6).abs() < 0.01, "as the page draws them: {count}, {height}");
+        let list = Some((cards, 57.));
         let mut p = Place::default();
         p.scrolled(4000.);
         p.laid_out(list, 1076.);
@@ -1188,7 +1193,7 @@ mod tests {
             p.resized(w as f32);
             p.scrolled(p.y);
             p.laid_out(list, w as f32);
-            let (count, height) = ListKind::Cards.rows(w as f32);
+            let (count, height) = cards.rows(w as f32);
             let top = 57. + (item / count) as f32 * height;
             assert!((p.y - top).abs() <= height * 0.51, "width {w}");
             assert_eq!(p.item, Some(item));

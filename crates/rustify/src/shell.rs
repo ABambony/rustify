@@ -277,9 +277,11 @@ impl Desk {
                 Some(Page::Artist(a)) => Some(&a.art),
                 Some(Page::Album(a)) => Some(&a.art),
                 Some(Page::List(a)) => Some(&a.art),
-                Some(Page::User(p)) if !p.image.sources.is_empty() => Some(&p.image),
+                Some(Page::User(p)) => Some(&p.image),
                 _ => None,
-            });
+            })
+            // Without a picture there is nothing to wait for, so the last one must not stay.
+            .filter(|a| !a.sources.is_empty());
         self.art.wallpaper(
             ctx,
             wall.filter(|_| !self.extra.plain),
@@ -288,13 +290,18 @@ impl Desk {
             self.look.light,
         );
     }
+    /// The look of the version, and what the listener's own style changes about it. The first part
+    /// takes back what a style no longer says, so the two belong together.
+    pub fn apply_look(&self, ctx: &mut Context) {
+        css::set_skin(self.extra.skin.unwrap_or_default());
+        self.look.apply(ctx);
+        css::apply_to_context(ctx, ACCENT);
+    }
     pub fn shell(&mut self, ctx: &mut Context, g: ImageId) {
         #[cfg(feature = "lab")]
         self.lab_keys(ctx);
         let show_news = self.begin(ctx);
-        css::set_skin(self.extra.skin.unwrap_or_default());
-        self.look.apply(ctx);
-        css::apply_to_context(ctx, ACCENT);
+        self.apply_look(ctx);
         if css::spotify() {
             let all = ctx.screen;
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
@@ -317,7 +324,7 @@ impl Desk {
             self.v.last_pane = self.v.pane;
         }
         let most = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN;
-        let (edge, room) = self.fit_library(ctx, most, side_open);
+        let (edge, room) = self.fit_library(ctx, most, side_open.then_some(t.side + gap));
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
         let pane = slide(ctx, "inspector", side_open);
@@ -407,9 +414,10 @@ impl Desk {
         self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar_w })
     }
     /// Folds the library where the window has no room for it. `most` is what it may take while no
-    /// side panel is open. Returns its edge, unless that is stuck, and the room there is for it.
-    pub fn fit_library(&mut self, ctx: &mut Context, most: f32, side_open: bool) -> (Option<Response>, f32) {
-        let room = most - if side_open { self.look.side + self.look.gap } else { 0. };
+    /// side panel is open, and `side` what an open one takes away from that. Returns its edge,
+    /// unless that is stuck, and the room there is for it.
+    pub fn fit_library(&mut self, ctx: &mut Context, most: f32, side: Option<f32>) -> (Option<Response>, f32) {
+        let (room, side_open) = (most - side.unwrap_or(0.), side.is_some());
         // Zoom leaves the smallest window a hair short of its size.
         let fits = room > SHELF_MIN - 0.5;
         self.v.library_stuck = most <= SHELF_MIN - 0.5;

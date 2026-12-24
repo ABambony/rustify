@@ -882,7 +882,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         match ev.window_event {
             W::InitialTreeRequested => self.ctx.set_accessibility(true),
             W::ActionRequested(req) => {
-                if let Some((id, a)) = crate::accessibility::from_accesskit(&req) {
+                if let Some((id, a)) = crate::accessibility::from_accesskit(&req, self.ctx.access_nodes()) {
                     self.events.push(Event::Access(id, a));
                 }
             }

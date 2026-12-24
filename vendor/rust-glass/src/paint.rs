@@ -232,7 +232,7 @@ impl Paint {
 }
 
 /// Marks a shape that does not care which image is bound.
-const ANY_IMAGE: ImageId = ImageId(u32::MAX);
+pub(crate) const ANY_IMAGE: ImageId = ImageId(u32::MAX);
 
 /// Draws shapes, text, images and glass into one layer. Get one from
 /// [`Ui::painter`](crate::Ui::painter) or

@@ -5,7 +5,7 @@
 use super::*;
 use rustify_player::{EqBlend, FilterBlend, VolumeBlend};
 use fixture::{BAD_EMPTY, BAD_ENDLESS, BAD_FIELDS, BAD_HUGE, BAD_OFFLINE};
-use rust_glass::{accessibility::Node, headless::Headless, input::{Event as E, Modifiers}};
+use rust_glass::{accessibility::{Node, Role}, headless::Headless, input::{Event as E, Modifiers}};
 
 const NORMAL: (u32, u32) = (1340, 844);
 const SMALL: (u32, u32) = (760, 540);
@@ -114,7 +114,7 @@ impl Walk {
         }
     }
     fn node(&self, label: &str) -> Option<&Node> {
-        self.host.ctx.access_nodes().iter().rev().find(|n| n.label == label && self.host.ctx.screen.contains(n.rect.center()))
+        self.host.ctx.access_nodes().iter().rev().find(|n| n.label == label && n.role != Role::Heading && self.host.ctx.screen.contains(n.rect.center()))
     }
     /// Center of the topmost widget with this accessible name. The player is drawn after the page.
     fn find(&self, label: &str) -> Option<Vec2> {
@@ -122,7 +122,7 @@ impl Walk {
     }
     /// Center of the uppermost widget with this name.
     fn top(&self, label: &str) -> Vec2 {
-        let all = self.host.ctx.access_nodes().iter().filter(|n| n.label == label);
+        let all = self.host.ctx.access_nodes().iter().filter(|n| n.label == label && n.role != Role::Heading);
         all.map(|n| n.rect.center()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap_or_else(|| panic!("no widget named {label:?}"))
     }
     fn at(&mut self, p: Vec2) {
@@ -798,6 +798,24 @@ async fn the_song_closes_to_a_strip() {
     w.wait().await;
     assert!(w.find("Song details").is_none() && w.find("Devices").is_some());
     w.save("np-8-menu");
+}
+/// The page keeps its smallest width next to a wide library and the open panel.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn the_page_keeps_its_width_between_two_panels() {
+    for width in [1140, 1200, 1340] {
+        let mut w = Walk::playing((width, 844)).await;
+        w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+        w.desk().extra.library_width = 700.;
+        w.desk().v.library_open = true;
+        w.desk().v.pane = Pane::Details;
+        w.wait().await;
+        let library = w.desk().v.library_edge;
+        let panel = w.node("Panel width").expect("the edge of the panel").rect;
+        w.save(&format!("np-9-{width}-between"));
+        assert!(!w.desk().v.rail && library.left() >= 279.);
+        assert!((panel.left() - library.right() - shell::PAGE_MIN).abs() < 1.5, "{width}: {library:?} {panel:?}");
+    }
 }
 /// The Spotify bar shows the tempo and key right after the song, and leaves no gap without one.
 #[tokio::test(flavor = "multi_thread")]
@@ -1979,6 +1997,43 @@ async fn covers_and_debug_info_in_settings() {
     assert!(text.starts_with(&format!("**Rustify** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
 }
 
+/// Lines that the search hides leave nothing behind for Tab, pages have titles for screen readers,
+/// a folder in a folder keeps its name, and local files open on their own tab.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn what_the_keyboard_and_screen_readers_find() {
+    let mut w = Walk::new(NORMAL).await;
+    let titles = |w: &Walk| -> Vec<String> { w.host.ctx.access_nodes().iter().filter(|n| n.role == Role::Heading).map(|n| n.label.clone()).collect() };
+    w.go(Route::Settings).await;
+    assert!(titles(&w).iter().any(|t| t == "Settings") && titles(&w).iter().any(|t| t == "Playback"), "{:?}", titles(&w));
+    assert!(w.host.ctx.access_nodes().iter().any(|n| n.label == "Reduce motion"));
+    for query in ["zoom", "proxy", "language", "nothing like this"] {
+        w.desk().v.settings_query = query.into();
+        w.wait().await;
+        w.save(&format!("99-search-{}", query.split(' ').next().unwrap()));
+        let nodes = w.host.ctx.access_nodes();
+        let away: Vec<_> = nodes.iter().filter(|n| n.rect.left() < -1000. && n.focusable).map(|n| &n.label).collect();
+        assert!(away.is_empty(), "{query}: {away:?} are out of sight");
+        assert!(nodes.iter().all(|n| n.label != "Reduce motion"));
+    }
+    w.desk().v.settings_query.clear();
+
+    let (outer, inner) = (Route::Library("spotify:user:mira:folder:trips".into()), Route::Library("spotify:user:mira:folder:drafts".into()));
+    w.go(outer.clone()).await;
+    let inside = w.desk().pages[&outer].clone();
+    w.desk().pages.insert(inner.clone(), inside);
+    if let Page::Library(l) = Arc::make_mut(w.desk().pages.get_mut(&outer).unwrap()) {
+        l.items.push(LibraryItem { uri: inner.uri().into(), name: "Черновики".into(), kind: LibraryKind::Folder, ..Default::default() });
+    }
+    w.go(inner).await;
+    w.save("99-folder-in-a-folder");
+    assert!(titles(&w).iter().any(|t| t == "Черновики"), "{:?}", titles(&w));
+
+    w.desk().v.files_tab = 1;
+    w.desk().visit(Route::Files);
+    w.wait().await;
+    assert!(titles(&w).iter().any(|t| t == "Local files"), "{:?}", titles(&w));
+}
 /// Never goes back to Rustify's activity: that would connect to Discord.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]

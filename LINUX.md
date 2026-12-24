@@ -131,7 +131,8 @@ manual:
    ```
 
    and opening a PR with the updated manifest, `cargo-sources.json`, desktop
-   entry, and metainfo XML.
+   entry, and metainfo XML. Without `--source-sha256` the AUR `PKGBUILD` keeps
+   its version, because its checksum belongs to that archive.
 
 Flatpak permissions in the manifest cover network, Wayland/X11, PulseAudio,
 GPU (`dri`), MPRIS, read-only `xdg-music`, and the Discord IPC socket. The

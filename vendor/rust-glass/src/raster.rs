@@ -170,10 +170,11 @@ fn paint(
     let [l, t, r, b] = s.rect;
     let [cl, ct, cr, cb] = s.clip;
     let pad = 1. + 2.5 * s.soft + if s.kind == 5 { s.stroke } else { 0. };
-    let x0 = (l.min(r) - pad).max(cl).floor() as usize;
-    let x1 = ((l.max(r) + pad).min(cr).ceil() as usize).min(w);
-    let y0 = (t.min(b) - pad).max(ct).floor() as usize;
-    let y1 = ((t.max(b) + pad).min(cb).ceil() as usize).min(h);
+    // A clip cuts at the middle of a pixel, as in common.wgsl.
+    let from = |edge: f32, clip: f32| (edge - pad).floor().max((clip - 0.5).ceil()) as usize;
+    let to = |edge: f32, clip: f32| (edge + pad).ceil().min((clip + 0.5).floor()) as usize;
+    let (x0, x1) = (from(l.min(r), cl), to(l.max(r), cr).min(w));
+    let (y0, y1) = (from(t.min(b), ct), to(t.max(b), cb).min(h));
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -185,20 +186,13 @@ fn paint(
     for j in y0..y1 {
         let y = j as f32 + 0.5;
         let v = (y - t) * ih;
-        // Same smooth vertical front as shape.wgsl, constant across this row.
-        let glyph_mix = if s.kind == 1 && s.radius[1] > 0. {
-            let f = (0.5 + (s.radius[0] - y) / (2. * s.radius[1])).clamp(0., 1.);
-            f * f * (3. - 2. * f)
-        } else {
-            0.
-        };
         let row = &mut dst[(j * w + x0) * 4..(j * w + x1) * 4];
         for (i, p) in row.chunks_exact_mut(4).enumerate() {
             let x = (x0 + i) as f32 + 0.5;
             let u = (x - l) * iw;
             let mut a = 1.0;
             let mut c = base;
-            let mut mix = glyph_mix;
+            let mut mix = 0.;
             match s.kind {
                 1..=3 => {
                     let Some(tex) = texture else { continue };
@@ -210,9 +204,20 @@ fn paint(
                     let k = ty.min(tex.h - 1) * tex.w + tx.min(tex.w - 1);
                     if s.kind == 1 {
                         a *= tex.data[k] as f32 / 255.;
+                        // The edge of what was sung, as in shape.wgsl.
+                        if s.radius[1] > 0. {
+                            let f = (0.5 + (s.radius[0] - x) / (2. * s.radius[1])).clamp(0., 1.);
+                            mix = f * f * (3. - 2. * f);
+                        }
                     } else {
                         let src = &tex.data[k * 4..k * 4 + 4];
                         c = [src[2], src[1], src[0], 255];
+                        // Images take a tint, emoji keep their colors.
+                        if s.kind == 3 && s.color[..3] != [1.; 3] {
+                            for k in 0..3 {
+                                c[k] = (c[k] as f32 * s.color[2 - k] + 0.5) as u8;
+                            }
+                        }
                         a *= src[3] as f32 / 255.;
                         if s.kind == 3 && s.radius != [0.; 2] {
                             a *= edge(distance(s.rect, s.radius, x, y));
@@ -281,6 +286,58 @@ fn paint(
                 p[3] = 255;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytemuck::Zeroable;
+
+    /// Paints `s` on black and returns the rows of the picture in BGRA.
+    fn painted(w: usize, h: usize, s: ShapeInst, texture: Option<&Texture>) -> Vec<Vec<[u8; 4]>> {
+        let mut px = vec![0; w * h * 4];
+        paint(&mut px, w, h, &s, &[], texture);
+        let row = |r: &[u8]| r.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
+        px.chunks_exact(w * 4).map(row).collect()
+    }
+
+    fn shape(kind: u32, rect: [f32; 4]) -> ShapeInst {
+        let (uv, clip) = ([0., 0., 1., 1.], [-1e6, -1e6, 1e6, 1e6]);
+        ShapeInst { rect, uv, clip, kind, color: [1.; 4], color2: [1.; 4], ..Zeroable::zeroed() }
+    }
+
+    #[test]
+    fn a_lit_glyph_changes_color_from_left_to_right() {
+        let mut s = shape(1, [0., 0., 8., 8.]);
+        (s.color, s.color2, s.radius) = ([0., 0., 1., 1.], [1., 0., 0., 1.], [4., 1.]);
+        let glyph = Texture { w: 1, h: 1, data: vec![255] };
+        let rows = painted(8, 8, s, Some(&glyph));
+        assert!(rows.iter().all(|r| *r == rows[0]), "the same in every row");
+        assert_eq!((rows[0][0], rows[0][7]), ([0, 0, 255, 255], [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn an_image_takes_a_tint_and_an_emoji_does_not() {
+        let white = Texture { w: 1, h: 1, data: vec![255; 4] };
+        for (kind, want) in [(3, [0, 0, 255, 255]), (2, [255; 4])] {
+            let s = ShapeInst { color: [1., 0., 0., 1.], color2: [1., 0., 0., 1.], ..shape(kind, [0., 0., 4., 4.]) };
+            assert_eq!(painted(4, 4, s, Some(&white))[1][1], want);
+        }
+    }
+
+    #[test]
+    fn a_clip_between_pixels_cuts_at_their_middle() {
+        let s = |clip| ShapeInst { clip, ..shape(0, [0., 0., 20., 20.]) };
+        let lit = |clip: [f32; 4]| {
+            let rows = painted(20, 20, s(clip), None);
+            let on = |p: &[u8; 4]| p[0] > 0;
+            let (xs, ys) = (&rows[8], rows.iter().map(|r| r[8]).collect::<Vec<_>>());
+            [xs.iter().position(on), xs.iter().rposition(on), ys.iter().position(on), ys.iter().rposition(on)].map(Option::unwrap)
+        };
+        assert_eq!(lit([4.8, 5.2, 15.2, 14.8]), [5, 14, 5, 14]);
+        assert_eq!(lit([4.5, 5.5, 14.5, 15.4]), [4, 14, 5, 14]);
+        assert_eq!(lit([0., 0., 20., 20.]), [0, 19, 0, 19]);
     }
 }
 

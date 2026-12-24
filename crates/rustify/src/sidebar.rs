@@ -4,7 +4,7 @@ use super::*;
 use changes::Change;
 use menus::Menu;
 use rust_glass::geometry::lerp;
-use spotify::{PANEL, RAISED};
+use spotify::{card_color, panel_color};
 use std::hash::Hash;
 
 const WIDTH: f32 = 378.;
@@ -80,8 +80,9 @@ fn sliding_text(ui: &mut Ui, key: &str, a: Rect, s: &str, size: f32) {
     ui.painter().text(vec2(a.left() - x, y), &l, text_color());
     let edge = |x| rect(x, a.top(), 16., a.height());
     let left = (x / 16.).min(1.);
-    ui.painter().gradient(edge(a.right() - 16.), 0., PANEL.fade(0.), PANEL, vec2(1., 0.));
-    ui.painter().gradient(edge(a.left()), 0., PANEL.fade(left), PANEL.fade(0.), vec2(1., 0.));
+    let panel = panel_color();
+    ui.painter().gradient(edge(a.right() - 16.), 0., panel.fade(0.), panel, vec2(1., 0.));
+    ui.painter().gradient(edge(a.left()), 0., panel.fade(left), panel.fade(0.), vec2(1., 0.));
     ui.clip = clip
 }
 /// The outlined button for an artist, `right` aligned. Returns its width and whether it was pressed.
@@ -450,7 +451,7 @@ impl Desk {
     }
     /// The title of a card and the link on its right. Returns whether that was pressed.
     fn card_head(&mut self, ui: &mut Ui, a: Rect, title: &str, link: Option<&str>) -> bool {
-        ui.painter().fill(a, 7.2, RAISED);
+        ui.painter().fill(a, 7.2, card_color());
         let line = sub(a, PAD, 17.4, a.width() - 2. * PAD, 22.);
         let size = link.map_or(0., |l| ui.ctx.measure(l, SMALL, Weight::Bold).x + 1.);
         text(ui, sub(line, 0., 0., line.width() - size - 8., 22.), title, TEXT, Weight::Bold, WHITE);
@@ -468,7 +469,7 @@ impl Desk {
         let listeners = clamp(ui, &listeners, TEXT, Weight::Regular, w - 2. * PAD - button - 10., 3);
         let more = (listeners.size.y - 20.).max(0.);
         let a = row(ui, photo + 81. + more + bio.as_ref().map_or(0., |l| l.size.y + 20.));
-        ui.painter().fill(a, 7.2, RAISED);
+        ui.painter().fill(a, 7.2, card_color());
         let pic = sub(a, 0., 0., w, photo);
         // Only its upper corners are round. The lower ones lie outside of the clip.
         let clip = ui.clip;

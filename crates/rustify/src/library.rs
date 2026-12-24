@@ -261,7 +261,15 @@ impl Desk {
             (Icon::Folder, "Local files", Route::Files, self.route == Route::Files),
         ]
     }
+    /// The page with the listener's own files, not the downloads it shares a place with.
+    pub fn go_local(&mut self) {
+        self.v.files_tab = 0;
+        self.go(Route::Files)
+    }
     pub fn visit(&mut self, route: Route) {
+        if route == Route::Files {
+            self.v.files_tab = 0;
+        }
         let index = sidebar_index(&route).unwrap_or_default();
         self.navigate_side(route, index)
     }
@@ -649,7 +657,12 @@ impl Desk {
     pub fn library_page(&mut self, ui: &mut Ui, route: &Route) {
         ui.spacing = 0.;
         let root = route.uri().is_empty();
-        let name = self.library().iter().find(|i| i.uri == route.uri()).map_or_else(|| tr("Library").to_string(), |i| item_title(&i.uri, &i.name).to_string());
+        // A folder in a folder is only named on the page it was opened from.
+        let folder = self.pages.iter().find_map(|(r, p)| match (r, p.as_ref()) {
+            (Route::Library(_), Page::Library(l)) => l.items.iter().find(|i| i.uri == route.uri()),
+            _ => None,
+        });
+        let name = folder.map_or_else(|| tr("Library").to_string(), |i| item_title(&i.uri, &i.name).to_string());
         page_title(ui, &name);
         ui.space(12.);
         if root && self.v.rail {
@@ -676,11 +689,9 @@ impl Desk {
     }
     /// Covers about `wish` wide with their names below, as many in a line as fit.
     fn covers(&mut self, ui: &mut Ui, items: &[LibraryItem], wish: f32) {
-        let w = ui.available_width();
         let gap = self.look.space;
-        let cols = ((w + gap) / (wish + gap)).round().max(2.) as usize;
-        let z = (w + gap) / cols as f32 - gap;
-        for (n, b) in cells(ui, items.len(), cols, vec2(gap, gap + 2.), z + 46.) {
+        let (cols, z, h) = model::tiles(ui.available_width(), wish, gap);
+        for (n, b) in cells(ui, items.len(), cols, vec2(gap, gap + 2.), h) {
             let i = &items[n];
             if i.kind != LibraryKind::Folder {
                 self.tile(ui, ("tile", &i.uri), b, &item_card(i), Menu::library_item(i));
@@ -1253,30 +1264,31 @@ impl Desk {
             }
         };
         ui.space(4.);
-        let b = self.setting(ui, tr("Language"));
-        let current = self.extra.language.unwrap_or_else(i18n::current);
-        let mut selected = current.index();
-        let names: Vec<&str> = Language::ALL.iter().map(|l| l.native_name()).collect();
-        let picked = ui.in_rect("language", b, |ui| {
-            ComboBox::new(&mut selected, &names)
-                .width(b.width())
-                .max_height(220.)
-                .show(ui)
-        });
-        if picked {
-            let next = Language::from_index(selected);
-            if next != current {
-                self.extra.language = Some(next);
-                i18n::set(next);
-                self.v.lang_at = ui.ctx.time.max(0.001);
-                self.save();
-                crate::tray::refresh_language();
-                // Spotify's own titles are in the old language.
-                self.pages.retain(|r, _| matches!(r, Route::Profile | Route::Library(_)));
-                self.loading.clear();
-                self.errors.clear();
-                self.reload(Route::library());
-                ui.ctx.request_repaint();
+        if let Some(b) = self.setting(ui, tr("Language")) {
+            let current = self.extra.language.unwrap_or_else(i18n::current);
+            let mut selected = current.index();
+            let names: Vec<&str> = Language::ALL.iter().map(|l| l.native_name()).collect();
+            let picked = ui.in_rect("language", b, |ui| {
+                ComboBox::new(&mut selected, &names)
+                    .width(b.width())
+                    .max_height(220.)
+                    .show(ui)
+            });
+            if picked {
+                let next = Language::from_index(selected);
+                if next != current {
+                    self.extra.language = Some(next);
+                    i18n::set(next);
+                    self.v.lang_at = ui.ctx.time.max(0.001);
+                    self.save();
+                    crate::tray::refresh_language();
+                    // Spotify's own titles are in the old language.
+                    self.pages.retain(|r, _| matches!(r, Route::Profile | Route::Library(_)));
+                    self.loading.clear();
+                    self.errors.clear();
+                    self.reload(Route::library());
+                    ui.ctx.request_repaint();
+                }
             }
         }
         if !searching {
@@ -1337,30 +1349,33 @@ impl Desk {
             }
         }
         if !searching { group(ui, tr("Playback")); }
-        let a = self.setting(ui, tr("Volume"));
-        self.volume(ui, a);
-        let b = self.setting(ui, tr("Audio output"));
-        if pill(ui, "output", b, tr("Choose device"), Some(Icon::Devices), false) {
-            self.v.pane = Pane::AudioOutput;
-            self.jobs.outputs()
+        if let Some(a) = self.setting(ui, tr("Volume")) {
+            self.volume(ui, a);
+        }
+        if let Some(b) = self.setting(ui, tr("Audio output")) {
+            if pill(ui, "output", b, tr("Choose device"), Some(Icon::Devices), false) {
+                self.v.pane = Pane::AudioOutput;
+                self.jobs.outputs()
+            }
         }
         let labels: Vec<&str> = AudioQuality::ALL.iter().map(|q| tr(q.label())).collect();
-        let b = self.setting(ui, tr("Streaming quality"));
-        let mut quality = self.extra.audio_quality.index();
-        let picked = ui.in_rect("streaming-quality", b, |ui| {
-            ComboBox::new(&mut quality, &labels)
-                .width(b.width())
-                .max_height(260.)
-                .show(ui)
-        });
-        if picked {
-            let next = AudioQuality::from_index(quality);
-            if next != self.extra.audio_quality {
-                self.extra.audio_quality = next;
-                rustify_core::spclient::set_audio_quality(next);
-                self.save();
-                if self.remote_target().is_none() && self.audio.now_playing.is_some() {
-                    self.player.reload_audio();
+        if let Some(b) = self.setting(ui, tr("Streaming quality")) {
+            let mut quality = self.extra.audio_quality.index();
+            let picked = ui.in_rect("streaming-quality", b, |ui| {
+                ComboBox::new(&mut quality, &labels)
+                    .width(b.width())
+                    .max_height(260.)
+                    .show(ui)
+            });
+            if picked {
+                let next = AudioQuality::from_index(quality);
+                if next != self.extra.audio_quality {
+                    self.extra.audio_quality = next;
+                    rustify_core::spclient::set_audio_quality(next);
+                    self.save();
+                    if self.remote_target().is_none() && self.audio.now_playing.is_some() {
+                        self.player.reload_audio();
+                    }
                 }
             }
         }
@@ -1423,22 +1438,24 @@ impl Desk {
             draw_note(ui, &self.v.stream_note, if self.v.stream_note_at > 0. { ease } else { 1. });
         }
         if !searching { group(ui, tr("Downloads")); }
-        let b = self.setting(ui, tr("Download quality"));
-        let mut quality = self.extra.download_quality.index();
-        let picked = ui.in_rect("download-quality", b, |ui| {
-            ComboBox::new(&mut quality, &labels)
-                .width(b.width())
-                .max_height(260.)
-                .show(ui)
-        });
-        if picked {
-            self.extra.download_quality = AudioQuality::from_index(quality);
-            self.save();
+        if let Some(b) = self.setting(ui, tr("Download quality")) {
+            let mut quality = self.extra.download_quality.index();
+            let picked = ui.in_rect("download-quality", b, |ui| {
+                ComboBox::new(&mut quality, &labels)
+                    .width(b.width())
+                    .max_height(260.)
+                    .show(ui)
+            });
+            if picked {
+                self.extra.download_quality = AudioQuality::from_index(quality);
+                self.save();
+            }
         }
         note(ui, tr(self.extra.download_quality.detail()));
-        let a = self.setting(ui, tr("Download folder"));
-        if pill(ui, "download-folder", a, tr("Change…"), Some(Icon::Folder), false) {
-            self.pick_download_folder(ui.ctx, None);
+        if let Some(a) = self.setting(ui, tr("Download folder")) {
+            if pill(ui, "download-folder", a, tr("Change…"), Some(Icon::Folder), false) {
+                self.pick_download_folder(ui.ctx, None);
+            }
         }
         if !searching {
             let folder = self.download_dir().display().to_string();
@@ -1487,17 +1504,18 @@ impl Desk {
             RepeatMode::Context => 1,
             RepeatMode::Track => 2,
         };
-        let b = self.setting(ui, tr("Repeat"));
-        let repeat_labels = [tr("Off"), tr("All"), tr("One")];
-        if ui
-            .in_rect("rep", b, |ui| {
-                ui.add(Segmented::new(&mut mode, &repeat_labels).width(b.width()))
-            })
-            .changed()
-        {
-            self.set_repeat_active(
-                [RepeatMode::Off, RepeatMode::Context, RepeatMode::Track][mode],
-            )
+        if let Some(b) = self.setting(ui, tr("Repeat")) {
+            let repeat_labels = [tr("Off"), tr("All"), tr("One")];
+            if ui
+                .in_rect("rep", b, |ui| {
+                    ui.add(Segmented::new(&mut mode, &repeat_labels).width(b.width()))
+                })
+                .changed()
+            {
+                self.set_repeat_active(
+                    [RepeatMode::Off, RepeatMode::Context, RepeatMode::Track][mode],
+                )
+            }
         }
         if self.setting_switch(ui, tr("Shuffle"), self.audio.shuffle) {
             self.toggle_shuffle_active()
@@ -1572,11 +1590,12 @@ impl Desk {
             self.extra.plain ^= true;
             self.save()
         }
-        let b = self.setting(ui, tr("Artwork quality"));
-        let mut quality = self.extra.artwork as usize;
-        let labels = ArtworkQuality::ALL.map(|q| tr(q.label()));
-        if ui.in_rect("artwork-quality", b, |ui| ui.add(Segmented::new(&mut quality, &labels).width(b.width()))).changed() {
-            self.set_artwork(ui.ctx, ArtworkQuality::ALL[quality])
+        if let Some(b) = self.setting(ui, tr("Artwork quality")) {
+            let mut quality = self.extra.artwork as usize;
+            let labels = ArtworkQuality::ALL.map(|q| tr(q.label()));
+            if ui.in_rect("artwork-quality", b, |ui| ui.add(Segmented::new(&mut quality, &labels).width(b.width()))).changed() {
+                self.set_artwork(ui.ctx, ArtworkQuality::ALL[quality])
+            }
         }
         note(
             ui,
@@ -1586,25 +1605,26 @@ impl Desk {
                 ArtworkQuality::Highest => tr("Loads the original of large covers, up to 700 KB each."),
             },
         );
-        let b = self.setting(ui, tr("Frame rate limit"));
-        let mut limit = match self.extra.fps_limit {
-            FpsLimit::Fps60 => 0,
-            FpsLimit::Fps90 => 1,
-            FpsLimit::Adaptive => 2,
-        };
-        let fps_labels = [tr("60 fps"), tr("90 fps"), tr("Adaptive")];
-        if ui
-            .in_rect("fps-limit", b, |ui| {
-                ui.add(Segmented::new(&mut limit, &fps_labels).width(b.width()))
-            })
-            .changed()
-        {
-            self.extra.fps_limit = match limit {
-                0 => FpsLimit::Fps60,
-                1 => FpsLimit::Fps90,
-                _ => FpsLimit::Adaptive,
+        if let Some(b) = self.setting(ui, tr("Frame rate limit")) {
+            let mut limit = match self.extra.fps_limit {
+                FpsLimit::Fps60 => 0,
+                FpsLimit::Fps90 => 1,
+                FpsLimit::Adaptive => 2,
             };
-            self.save();
+            let fps_labels = [tr("60 fps"), tr("90 fps"), tr("Adaptive")];
+            if ui
+                .in_rect("fps-limit", b, |ui| {
+                    ui.add(Segmented::new(&mut limit, &fps_labels).width(b.width()))
+                })
+                .changed()
+            {
+                self.extra.fps_limit = match limit {
+                    0 => FpsLimit::Fps60,
+                    1 => FpsLimit::Fps90,
+                    _ => FpsLimit::Adaptive,
+                };
+                self.save();
+            }
         }
         note(ui, tr("Adaptive follows the display refresh rate."));
         if self.setting_switch(ui, tr("Energy saver, 30 fps"), self.extra.eco) {
@@ -1665,25 +1685,27 @@ impl Desk {
             },
         );
         if !searching { group(ui, tr("Lyrics")); }
-        let b = self.setting(ui, tr("Text size"));
-        let lyric_sizes = [tr("Small"), tr("Normal"), tr("Large")];
-        if ui
-            .in_rect("text-size", b, |ui| {
-                ui.add(
-                    Segmented::new(&mut self.extra.lyric_size, &lyric_sizes)
-                        .width(b.width()),
-                )
-            })
-            .changed()
-        {
-            self.save()
+        if let Some(b) = self.setting(ui, tr("Text size")) {
+            let lyric_sizes = [tr("Small"), tr("Normal"), tr("Large")];
+            if ui
+                .in_rect("text-size", b, |ui| {
+                    ui.add(
+                        Segmented::new(&mut self.extra.lyric_size, &lyric_sizes)
+                            .width(b.width()),
+                    )
+                })
+                .changed()
+            {
+                self.save()
+            }
         }
-        let b = self.setting(ui, tr("Highlight"));
-        let mut mode = self.extra.lyric_mode as usize;
-        let modes = LyricMode::ALL.map(|(_, label)| tr(label));
-        if ui.in_rect("lyric-mode", b, |ui| ui.add(Segmented::new(&mut mode, &modes).width(b.width()))).changed() {
-            self.extra.lyric_mode = LyricMode::ALL[mode].0;
-            self.save()
+        if let Some(b) = self.setting(ui, tr("Highlight")) {
+            let mut mode = self.extra.lyric_mode as usize;
+            let modes = LyricMode::ALL.map(|(_, label)| tr(label));
+            if ui.in_rect("lyric-mode", b, |ui| ui.add(Segmented::new(&mut mode, &modes).width(b.width()))).changed() {
+                self.extra.lyric_mode = LyricMode::ALL[mode].0;
+                self.save()
+            }
         }
         if self.setting_switch(ui, tr("Furigana above kanji"), !self.extra.no_furigana) {
             self.extra.no_furigana ^= true;
@@ -1693,39 +1715,40 @@ impl Desk {
             self.extra.lyric_latin ^= true;
             self.save()
         }
-        let b = self.setting(ui, tr("Timing adjustment"));
-        if icon(
-            ui,
-            "earlier",
-            sub(b, 0., 0., 34., 34.),
-            Icon::Minus,
-            tr("Delay by 100 ms"),
-            false,
-        ) {
-            self.extra.offset = (self.extra.offset - 100).max(-5000);
-            self.save()
-        }
-        if icon(
-            ui,
-            "later",
-            sub(b, b.width() - 34., 0., 34., 34.),
-            Icon::Plus,
-            tr("Advance by 100 ms"),
-            false,
-        ) {
-            self.extra.offset = (self.extra.offset + 100).min(5000);
-            self.save()
-        }
-        if pill(
-            ui,
-            "offset-reset",
-            b.shrink2(vec2(42., 0.)),
-            &format!("{:+} ms", self.extra.offset),
-            None,
-            false,
-        ) {
-            self.extra.offset = 0;
-            self.save()
+        if let Some(b) = self.setting(ui, tr("Timing adjustment")) {
+            if icon(
+                ui,
+                "earlier",
+                sub(b, 0., 0., 34., 34.),
+                Icon::Minus,
+                tr("Delay by 100 ms"),
+                false,
+            ) {
+                self.extra.offset = (self.extra.offset - 100).max(-5000);
+                self.save()
+            }
+            if icon(
+                ui,
+                "later",
+                sub(b, b.width() - 34., 0., 34., 34.),
+                Icon::Plus,
+                tr("Advance by 100 ms"),
+                false,
+            ) {
+                self.extra.offset = (self.extra.offset + 100).min(5000);
+                self.save()
+            }
+            if pill(
+                ui,
+                "offset-reset",
+                b.shrink2(vec2(42., 0.)),
+                &format!("{:+} ms", self.extra.offset),
+                None,
+                false,
+            ) {
+                self.extra.offset = 0;
+                self.save()
+            }
         }
         if !searching { group(ui, tr("Discord Rich Presence")); }
         if self.setting_switch(ui, tr("Share listening activity"), self.extra.discord) {
@@ -1733,11 +1756,12 @@ impl Desk {
             self.discord_changed();
         }
         if self.extra.discord {
-            let b = self.setting(ui, tr("Show in Discord as"));
-            let mut source = self.extra.discord_source as usize;
-            if ui.in_rect("discord-source", b, |ui| ui.add(Segmented::new(&mut source, &["Rustify", "Spotify"]).width(b.width()))).changed() {
-                self.extra.discord_source = [DiscordSource::Rustify, DiscordSource::Spotify][source];
-                self.discord_changed();
+            if let Some(b) = self.setting(ui, tr("Show in Discord as")) {
+                let mut source = self.extra.discord_source as usize;
+                if ui.in_rect("discord-source", b, |ui| ui.add(Segmented::new(&mut source, &["Rustify", "Spotify"]).width(b.width()))).changed() {
+                    self.extra.discord_source = [DiscordSource::Rustify, DiscordSource::Spotify][source];
+                    self.discord_changed();
+                }
             }
         }
         note(
@@ -1767,20 +1791,21 @@ impl Desk {
             );
         }
         if !searching { group(ui, tr("Storage")); }
-        let a = self.setting(ui, tr("Cache limit after restart"));
-        let limits = [128, 256, 512, 1024, 2048];
-        let mut i = limits
-            .iter()
-            .position(|v| *v == self.prefs.audio_cache_limit_mb)
-            .unwrap_or(2);
-        if ui
-            .in_rect("limit", a, |ui| {
-                ui.add(Segmented::new(&mut i, &["128", "256", "512", "1G", "2G"]).width(a.width()))
-            })
-            .changed()
-        {
-            self.prefs.audio_cache_limit_mb = limits[i];
-            self.save()
+        if let Some(a) = self.setting(ui, tr("Cache limit after restart")) {
+            let limits = [128, 256, 512, 1024, 2048];
+            let mut i = limits
+                .iter()
+                .position(|v| *v == self.prefs.audio_cache_limit_mb)
+                .unwrap_or(2);
+            if ui
+                .in_rect("limit", a, |ui| {
+                    ui.add(Segmented::new(&mut i, &["128", "256", "512", "1G", "2G"]).width(a.width()))
+                })
+                .changed()
+            {
+                self.prefs.audio_cache_limit_mb = limits[i];
+                self.save()
+            }
         }
         if !searching || settings_hit_any(&q, &["Clear cache", "cache", "storage"]) {
             if searching {
@@ -1799,11 +1824,12 @@ impl Desk {
             });
         }
         if !searching { group(ui, tr("Proxy")); }
-        let a = self.setting(ui, tr("Proxy type"));
         if !searching || settings_hit_any(&q, &["Proxy type", "proxy", "Apply and reconnect"]) {
             if searching {
                 settings_mark();
             }
+            let size = control_width(ui);
+            let a = setting_row(ui, tr("Proxy type"), size);
             self.v.proxy.mode(ui, a);
             self.v.proxy.fields(ui);
             self.v.editing |= self.v.proxy.typing;
@@ -1967,7 +1993,7 @@ impl Desk {
         use crate::autostart::Mode;
         let modes = [Mode::Off, Mode::Normal, Mode::Minimized];
         let labels = [tr("No"), tr("Yes"), tr("Minimized")];
-        let b = self.setting_with(ui, tr("Launch Rustify on Windows startup"), 158.);
+        let Some(b) = self.setting_with(ui, tr("Launch Rustify on Windows startup"), 158.) else { return };
         // Refresh external changes without querying the registry every frame.
         let current = match self.startup {
             Some((at, mode)) if at.elapsed() < Duration::from_secs(1) => mode,
@@ -1994,22 +2020,21 @@ impl Desk {
             self.startup = None;
         }
     }
-    fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
-        // Three choices next to each other need the lower limit. The label wraps then.
-        let size = (ui.available_width() * 0.47).clamp(190., 266.);
+    fn setting(&self, ui: &mut Ui, label: &str) -> Option<Rect> {
+        let size = control_width(ui);
         self.setting_with(ui, label, size)
     }
-    /// A line with a control of width `size` at its end. A label without enough room wraps.
-    fn setting_with(&self, ui: &mut Ui, label: &str, size: f32) -> Rect {
+    /// A line with a control of width `size` at its end. A label without enough room wraps. `None`
+    /// when the search hides the line: its control must not be there for the keyboard either.
+    fn setting_with(&self, ui: &mut Ui, label: &str, size: f32) -> Option<Rect> {
         let query = self.v.settings_query.trim();
         if !query.is_empty() {
-            if settings_hit(query, label) {
-                settings_mark();
-            } else {
-                return rect(-100_000. - size, -100_000., size, 34.);
+            if !settings_hit(query, label) {
+                return None;
             }
+            settings_mark();
         }
-        setting_row(ui, label, size)
+        Some(setting_row(ui, label, size))
     }
     fn color_settings(&mut self, ui: &mut Ui, query: &str) {
         let searching = !query.trim().is_empty();
@@ -2021,9 +2046,7 @@ impl Desk {
         let accent = base.accent.unwrap_or(ACCENT);
         let icons = base.icon_color.unwrap_or(muted);
         let background = base.bg_top.unwrap_or(if spotify { Color::BLACK } else { Color::hex(0x211c38) });
-        let panels = base
-            .surface_bg
-            .unwrap_or(if spotify { Color::hex(0x1f1f1f) } else { Color::hex(0x3c3650) });
+        let panels = base.panel.or(base.surface_bg).unwrap_or(Color::hex(0x3c3650));
         let buttons = base
             .button_bg
             .unwrap_or(if spotify { Color::hex(0x2a2a2a) } else { Color::hex(0x4a4163) });
@@ -2089,11 +2112,16 @@ impl Desk {
         }
     }
     fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
-        let a = self.setting_with(ui, label, 52.);
+        let Some(a) = self.setting_with(ui, label, 52.) else { return false };
         let r = ui.in_rect(label, sub(a, 0., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut value).scale(0.86).tint(accent_color())));
         ui.ctx.access_label(r.id, label);
         r.changed()
     }
+}
+/// Width of the control in most settings lines. Three choices next to each other need the lower
+/// limit. The label wraps then.
+fn control_width(ui: &Ui) -> f32 {
+    (ui.available_width() * 0.47).clamp(190., 266.)
 }
 /// A settings line with a control of `size` points at its end.
 fn setting_row(ui: &mut Ui, label: &str, size: f32) -> Rect {

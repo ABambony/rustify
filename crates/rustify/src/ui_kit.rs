@@ -562,8 +562,16 @@ pub fn draw_bio(
     clicked
 }
 
+/// Tells screen readers that the text in `a` is a title, so that they can jump to it.
+pub fn mark_heading(ui: &mut Ui, a: Rect, s: &str) {
+    let id = ui.make_id(("heading", s));
+    if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Heading, a) {
+        n.label(s);
+    }
+}
 pub fn heading(ui: &mut Ui, s: &str) {
     let a = row(ui, 35.);
+    mark_heading(ui, a, s);
     text(ui, a, s, 22., Weight::Bold, WHITE)
 }
 pub fn para(ui: &mut Ui, s: &str) {
@@ -897,7 +905,9 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
         );
         label.min.x += 23.;
     }
-    center(ui, label, s, 14., Weight::Semibold, c);
+    // Not `center`: a color that a style sheet gives the button is final, even if it is the usual
+    // white of the text around it.
+    draw_text(ui, label, s, 14., Weight::Semibold, c, true);
     r.clicked()
 }
 /// A button that is only an outline, as Spotify draws Follow.
@@ -1020,6 +1030,7 @@ pub fn lower(ui: &mut Ui) {
 
 pub fn page_title(ui: &mut Ui, s: &str) {
     let a = row(ui, 40.);
+    mark_heading(ui, a, s);
     let size = if css::spotify() { 27. } else { 30. };
     text(ui, a, s, size, Weight::Bold, WHITE)
 }
@@ -1030,6 +1041,7 @@ pub fn section_size() -> f32 {
 }
 pub fn section_title(ui: &mut Ui, s: &str) {
     let a = row(ui, 32.);
+    mark_heading(ui, a, s);
     text(ui, a, s, section_size(), Weight::Bold, WHITE)
 }
 
@@ -1369,14 +1381,7 @@ impl Art {
             self.previous = None
         }
         let theme = css::active();
-        let solid_custom_bg = theme.has_custom_bg()
-            && theme.bg_top.map_or(true, |c| c.a >= 0.99)
-            && theme.bg_bottom.map_or(true, |c| c.a >= 0.99);
-        let wall_alpha = match theme.wallpaper_opacity {
-            Some(op) => op.clamp(0., 1.),
-            None if solid_custom_bg => 0.,
-            None => 1.,
-        };
+        let wall_alpha = theme.wallpaper_alpha();
         if theme.has_custom_bg()
             || self.wall.is_none()
             || (self.previous.is_none() && t < 1.)

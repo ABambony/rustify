@@ -810,7 +810,7 @@ impl Desk {
         } else if let Some(r) = Route::link(u) {
             self.go(r)
         } else if u == LOCAL {
-            self.go(Route::Files)
+            self.go_local()
         } else {
             ctx.toast(
                 Some(Icon::Info),

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::paint::{Cmd, DrawData, GShapeInst, GlassInst, ImageId, MaskInst, ShapeInst};
+use crate::paint::{ANY_IMAGE, Cmd, DrawData, GShapeInst, GlassInst, ImageId, MaskInst, ShapeInst};
 use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
@@ -462,7 +462,14 @@ impl Damage {
 
     /// Returns what to draw again, or `None` when nothing changed. The first
     /// frame, and any after [`Self::valid`] was cleared, is drawn in full.
-    fn find(&mut self, data: &DrawData, plan: &Plan, screen: Px) -> Option<Found> {
+    /// An image that is not `there` any more shows nothing.
+    fn find(
+        &mut self,
+        data: &DrawData,
+        plan: &Plan,
+        screen: Px,
+        there: impl Fn(ImageId) -> bool,
+    ) -> Option<Found> {
         let (w, h) = ((screen.x1 / DAMAGE_TILE).ceil() as usize, (screen.y1 / DAMAGE_TILE).ceil() as usize);
         if (w, h) != (self.w, self.h) {
             (self.w, self.h) = (w, h);
@@ -519,6 +526,7 @@ impl Damage {
             for item in &pass.items {
                 match *item {
                     Item::Shapes { start, end, image } => {
+                        let image = if there(image) { image } else { ANY_IMAGE };
                         for s in &plan.shapes[start as usize..end as usize] {
                             let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
                             if !r.empty() {
@@ -1140,6 +1148,12 @@ impl Renderer {
             corner: 0.0,
         };
         r.add_image(1, 1, &[255; 4]);
+        // Drawn in place of an image that was removed.
+        let clear = r.add_image(1, 1, &[0; 4]);
+        r.next_image = clear.0;
+        if let Some(clear) = r.images.remove(&clear.0) {
+            r.images.insert(ANY_IMAGE.0, clear);
+        }
         r
     }
 
@@ -1692,7 +1706,7 @@ impl Renderer {
         if self.full_redraw {
             self.damage.valid = false;
         }
-        let area = match self.damage.find(data, &plan, screen) {
+        let area = match self.damage.find(data, &plan, screen, |i| self.images.contains_key(&i.0)) {
             Some(f) => f.area,
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
         };
@@ -2034,7 +2048,7 @@ impl Renderer {
                             rp.set_bind_group(0, &self.shape_group, &[]);
                             rp.set_bind_group(1, &self.atlas_group, &[]);
                         }
-                        let img = self.images.get(&image.0).or_else(|| self.images.get(&0));
+                        let img = self.images.get(&image.0).or_else(|| self.images.get(&ANY_IMAGE.0));
                         if let Some((_, g)) = img {
                             rp.set_bind_group(2, g, &[]);
                             rp.draw(0..4, start..end);
@@ -2140,13 +2154,36 @@ impl Renderer {
 fn halve(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
     let mut out = Vec::with_capacity((nw * nh * 4) as usize);
-    for y in 0..nh {
-        for x in 0..nw {
-            let (x0, y0) = ((x * 2).min(w - 1), (y * 2).min(h - 1));
-            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let at = |x: u32, y: u32, c: u32| src[((y * w + x) * 4 + c) as usize] as u32;
+    if w % 2 == 0 && h % 2 == 0 {
+        for (y, x) in (0..nh).flat_map(|y| (0..nw).map(move |x| (y * 2, x * 2))) {
             for c in 0..4 {
-                let at = |x: u32, y: u32| src[((y * w + x) * 4 + c) as usize] as u32;
-                out.push(((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4) as u8);
+                out.push(((at(x, y, c) + at(x + 1, y, c) + at(x, y + 1, c) + at(x + 1, y + 1, c) + 2) / 4) as u8);
+            }
+        }
+        return (nw, nh, out);
+    }
+    // A pixel of an odd size covers parts of three.
+    let parts = |n: u32, half: u32| -> Vec<[(u32, u64); 3]> {
+        let part = |x: u32, k: u32| {
+            let i = (x * n / half + k).min(n - 1);
+            let from = (x * n).max(i * half);
+            (i, ((x + 1) * n).min((i + 1) * half).saturating_sub(from) as u64)
+        };
+        (0..half).map(|x| [0, 1, 2].map(|k| if x * n / half + k < n { part(x, k) } else { (0, 0) })).collect()
+    };
+    let (columns, rows) = (parts(w, nw), parts(h, nh));
+    let all = w as u64 * h as u64;
+    for row in &rows {
+        for column in &columns {
+            for c in 0..4 {
+                let mut sum = all / 2;
+                for (y, a) in row.iter().filter(|p| p.1 > 0) {
+                    for (x, b) in column.iter().filter(|p| p.1 > 0) {
+                        sum += a * b * at(*x, *y, c) as u64;
+                    }
+                }
+                out.push((sum / all) as u8);
             }
         }
     }
@@ -2252,6 +2289,31 @@ mod tests {
     }
 
     #[test]
+    fn halving_an_odd_size_keeps_the_far_edge() {
+        let gray = |v: &[u8]| v.iter().flat_map(|v| [*v, *v, *v, 255]).collect::<Vec<u8>>();
+        let line = gray(&[0, 0, 255]);
+        assert_eq!(halve(&line, 3, 1), (1, 1, gray(&[85])));
+        assert_eq!(halve(&line, 1, 3), (1, 1, gray(&[85])));
+        // Two and a half pixels each.
+        assert_eq!(halve(&gray(&[0, 0, 100, 200, 250]), 5, 1), (2, 1, gray(&[20, 200])));
+        // One color stays that color, whatever the size.
+        for (w, h) in [(7, 5), (640, 3), (1, 1), (2, 9)] {
+            let (nw, nh, px) = halve(&gray(&vec![99; w * h]), w as u32, h as u32);
+            assert_eq!(px, gray(&vec![99; (nw * nh) as usize]), "{w}x{h}");
+        }
+    }
+
+    #[test]
+    fn an_image_that_is_removed_is_drawn_over() {
+        let mut d = DrawData { ppp: 1.0, ..Default::default() };
+        shape_at(&mut d, 100.0, 50.0);
+        d.cmds = vec![Cmd::Shapes { start: 0, end: 1, image: ImageId(7) }];
+        let mut damage = Damage::default();
+        let mut found = |there: bool| damage.find(&d, &plan(&d), SCREEN, |_| there).is_some();
+        assert_eq!([true, true, false, false].map(&mut found), [true, false, true, false]);
+    }
+
+    #[test]
     fn separate_glass_shares_one_capture() {
         let mut d = DrawData { ppp: 1.0, ..Default::default() };
         glass_at(&mut d, 50.0, true);
@@ -2332,7 +2394,7 @@ mod tests {
         };
         let mut damage = Damage::default();
         let mut find = |d: &DrawData| {
-            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen);
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, |_| true);
             found.map(|f| Seen { area: f.area, dirty: damage.dirty.clone() })
         };
         // The first frame is drawn in full.
@@ -2366,7 +2428,7 @@ mod tests {
         };
         let mut damage = Damage::default();
         let mut find = |d: &DrawData| {
-            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen);
+            let found = damage.find(d, &Renderer::plan(d, screen, &mut Grid::default()), screen, |_| true);
             found.map(|f| Seen { area: f.area, dirty: damage.dirty.clone() })
         };
         find(&frame(0.0));

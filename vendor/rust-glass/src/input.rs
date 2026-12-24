@@ -125,6 +125,8 @@ pub struct Input {
     pub keys: Vec<(Key, Modifiers)>,
     /// Text typed or pasted this frame.
     pub text: String,
+    /// Some of [`Input::text`] came from the clipboard.
+    pub pasted: bool,
     /// Modifier keys held now.
     pub modifiers: Modifiers,
     /// The window has keyboard focus.
@@ -157,6 +159,7 @@ impl Input {
         self.scroll = Vec2::ZERO;
         self.keys.clear();
         self.text.clear();
+        self.pasted = false;
         if std::mem::take(&mut self.deferred_up) {
             self.released = true;
             self.down = false;
@@ -203,7 +206,10 @@ impl Input {
                 Event::Scroll(d) => self.scroll += *d,
                 Event::Key(k) => self.keys.push((*k, self.modifiers)),
                 Event::Text(t) => self.text.push_str(t),
-                Event::Paste(t) => self.text.push_str(t),
+                Event::Paste(t) => {
+                    self.text.push_str(t);
+                    self.pasted = true;
+                }
                 Event::Preedit(t, c) => {
                     self.preedit = (!t.is_empty()).then(|| Preedit { text: t.clone(), cursor: *c });
                 }

@@ -727,13 +727,7 @@ fn mini_background(ctx: &mut Context, glow: ImageId, wall: Option<ImageId>, tint
     }
     let Some(wall) = wall else { return };
     let theme = css::active();
-    let solid = theme.has_custom_bg()
-        && theme.bg_top.is_some_and(|c| c.a >= 0.99)
-        && theme.bg_bottom.is_some_and(|c| c.a >= 0.99);
-    if solid {
-        return;
-    }
-    let alpha = theme.wallpaper_opacity.unwrap_or(1.).clamp(0., 1.);
+    let alpha = theme.wallpaper_alpha();
     if alpha <= 0.001 {
         return;
     }
