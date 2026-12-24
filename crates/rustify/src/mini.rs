@@ -263,6 +263,8 @@ pub struct Snapshot {
     pub ab_available: bool,
     pub ab: rustify_player::AbRepeat,
     pub lyrics: LyricsPanel,
+    pub lyric_mode: LyricMode,
+    pub lyric_offset: i64,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MiniAction {
@@ -558,6 +560,7 @@ fn marker_start(ab:rustify_player::AbRepeat)->Option<u64> {
 }
 
 fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
+    use crate::sung::{look_of, looks, rest, rows as sung_rows};
     use rust_glass::{accessibility::Role,widgets::scroll::{scroll_to,set_scroll_offset}};
     use std::rc::Rc;
     surface(ui,a,16.,0.22);
@@ -594,18 +597,32 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
     };
     let src=rect(a.right()-160.,a.top()+5.,150.,21.);
     center(ui,src,source,10.,Weight::Medium,MUTED);
-    let active=crate::playback::active_line(l,snapshot.position_ms);
-    let synced=l.sync_type!="UNSYNCED";
-    let lines=&l.lines[..l.lines.len().min(2048)];
     let page_id=Arc::as_ptr(page.unwrap()) as usize;
+    let synced=l.sync_type!="UNSYNCED";
+    let reduce=ui.ctx.theme.reduce_motion;
+    let mode=if reduce{LyricMode::Line}else{snapshot.lyric_mode};
+    let now=snapshot.position_ms.saturating_add_signed(snapshot.lyric_offset);
+    let rows=sung_rows(l,snapshot.duration_ms.max(1));
+    if rows.is_empty(){return false;}
     ui.in_rect(("mini-lyrics",snapshot.track_key.as_str(),page_id),b,|ui|{
         let style=TextStyle::new(17.).weight(Weight::Bold).wrap((b.width()-12.).max(8.));
-        let id=ui.make_id(("lyrics-metrics",b.width().to_bits(),lines.len()));
+        let small_style=TextStyle{size:17.*0.72,weight:Weight::Semibold,..style};
+        let (pad,voice_gap)=(12.,17.*0.24);
+        let id=ui.make_id(("lyrics-metrics",b.width().to_bits(),rows.len()));
         let heights:Rc<Vec<f32>>=ui.ctx.try_get(id).unwrap_or_else(||{
-            let v:Rc<Vec<f32>>=Rc::new(lines.iter().map(|line|
-                ui.layout_text(&line.words,&style).size.y.max(17.)+12.).collect());
+            let v:Rc<Vec<f32>>=Rc::new(rows.iter().map(|row|match row.line{
+                None=>17.*1.28+pad,
+                Some(i)=>{
+                    let mut h=ui.layout_text(&l.lines[i].words,&style).size.y.max(17.);
+                    for (j,_) in &row.also{
+                        h+=voice_gap+ui.layout_text(&l.lines[*j].words,&small_style).size.y.max(12.);
+                    }
+                    h+pad
+                }
+            }).collect());
             ui.ctx.set(id,v.clone());v
         });
+        let active=if synced{rows.partition_point(|r|r.from<=now).checked_sub(1)}else{None};
         let manual=ui.make_id("manual");
         if ui.ctx.input.scroll.y!=0.&&ui.ctx.input.pointer.is_some_and(|p|b.contains(p)){
             ui.ctx.set(manual,ui.ctx.time+3.);
@@ -613,24 +630,70 @@ fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->bool{
         let resume=ui.ctx.get::<f64>(manual);
         let lead=if synced{(b.height()-heights[0]).max(0.)*0.5}else{0.};
         let tail=if synced{(b.height()-heights.last().copied().unwrap_or(0.)).max(0.)*0.5}else{0.};
-        let n=active.filter(|&n|n<lines.len()).unwrap_or(0);
+        let n=active.unwrap_or(0).min(rows.len()-1);
+        let mut wake=if active.is_none(){
+            rows.first().map(|r|r.from.saturating_sub(now).max(1))
+        }else{
+            rows.get(n+1).map(|r|r.from.saturating_sub(now).max(1))
+        };
         let last=ui.ctx.try_get::<usize>(id.with("last"));
         ScrollArea::new().id("mini-lyric-lines").height(b.height()).fade(8.,8.).show(ui,|ui|{
             ui.spacing=0.;ui.space(lead);
-            for (i,line) in lines.iter().enumerate(){
-                let r=row(ui,heights[i]);
+            for (ri,entry) in rows.iter().enumerate(){
+                let on=synced&&active==Some(ri);
+                let lit=ui.ctx.animate_bool(id.with(("focus",ri)),on,Tuning::new(0.42,0.86)).clamp(0.,1.);
+                let r=row(ui,heights[ri]);
                 if !ui.clip.intersects(&r){continue;}
-                let on=synced&&active==Some(i);
-                let words=if line.words.trim().is_empty(){"· · ·"}else{line.words.as_str()};
-                let color=if !synced||on{WHITE}else{MUTED.fade(0.66)};
-                let layout=ui.layout_text(words,&style);
-                let x=if l.is_rtl{r.right()-layout.size.x-4.}else{r.left()+4.};
-                ui.painter().text(vec2(x,r.center().y-layout.size.y*0.5),&layout,color);
-                let aid=ui.make_id(("mini-lyric-line",i));
-                if let Some(node)=ui.access(aid,Role::Label,r){node.label(words).selected(on);}
+                let origin_x=if l.is_rtl{r.right()-4.}else{r.left()+4.};
+                let scale=1.+if reduce{0.}else{lit*0.065};
+                let Some(i)=entry.line else{
+                    let layout=ui.layout_text("· · ·",&style);
+                    let x=if l.is_rtl{r.right()-layout.size.x-4.}else{r.left()+4.};
+                    let origin=vec2(origin_x,r.center().y);
+                    let pos=vec2(x,r.center().y-layout.size.y*0.5);
+                    let color=if synced&&on{WHITE}else{MUTED.fade(0.66)};
+                    ui.painter().text_scaled(pos,&layout,color,scale,origin);
+                    if on{wake=Some(wake.map_or(0,|w|w.min(0)));}
+                    continue;
+                };
+                let voices=std::iter::once((i,&entry.words,&style)).chain(entry.also.iter().map(|(j,w)|(*j,w,&small_style)));
+                let mut y=r.top()+pad*0.5;
+                for (j,vwords,vstyle) in voices{
+                    let words=&l.lines[j].words;
+                    let layout=ui.layout_text(words,vstyle);
+                    let vh=layout.size.y.max(if vstyle.size>15.{17.}else{12.});
+                    let vr=rect(r.left(),y,r.width(),vh);
+                    y+=vh+voice_gap;
+                    let x=if l.is_rtl{vr.right()-layout.size.x-4.}else{vr.left()+4.};
+                    let origin=vec2(origin_x,vr.center().y);
+                    let pos=vec2(x,vr.center().y-layout.size.y*0.5);
+                    let dim=if !synced{WHITE}else if on&&mode!=LyricMode::Line{Color::white(0.42)}else if on{WHITE}else{MUTED.fade(0.66)};
+                    let bright=if !synced||on{WHITE}else{MUTED.fade(0.66)};
+                    if synced&&mode!=LyricMode::Line&&(on||lit>0.01){
+                        let mut looks=looks(vwords,words,&layout,now,l.is_rtl,mode==LyricMode::Word);
+                        if !on{
+                            for look in &mut looks{(look.1.lift,look.1.grow)=(look.1.lift*lit,look.1.grow*lit);}
+                        }
+                        ui.painter().text_sung(pos,&layout,[dim,bright],scale,origin,|byte|look_of(&looks,byte));
+                        if let Some(ms)=rest(vwords,now).filter(|_|on){
+                            wake=Some(wake.map_or(ms,|w|w.min(ms)));
+                        }
+                    }else{
+                        ui.painter().text_scaled(pos,&layout,if synced&&!on{MUTED.fade(0.66)}else{WHITE},scale,origin);
+                    }
+                    if j==i{
+                        let aid=ui.make_id(("mini-lyric-line",i));
+                        if let Some(node)=ui.access(aid,Role::Label,vr){node.label(words).selected(on);}
+                    }
+                }
             }
             ui.space(tail);
         });
+        if synced&&snapshot.playing{
+            if let Some(ms)=wake{
+                ui.ctx.request_repaint_after(Duration::from_millis(ms.clamp(8,250)));
+            }
+        }
         if synced&&ui.ctx.time>=resume&&(last!=Some(n)||resume>0.){
             let y=(lead+heights[..n].iter().sum::<f32>()+(heights[n]-b.height())*0.5).max(0.);
             if last.is_none(){set_scroll_offset(ui,"mini-lyric-lines",vec2(0.,y));ui.ctx.request_repaint();}
@@ -857,7 +920,7 @@ impl Desk {
             can_toggle:caps.toggle,can_previous:caps.previous,can_next:caps.next,
             can_seek:caps.seek,can_volume:caps.volume,position_ms:self.audio.position_ms,
             duration_ms:self.audio.duration_ms,volume,ab_available:self.ab_available(),ab:self.audio.ab_repeat,
-            lyrics:lyric_panel,
+            lyrics:lyric_panel,lyric_mode:self.extra.lyric_mode,lyric_offset:self.extra.offset as i64,
         };
         draw(ctx,glow,&snap,|ui,a| {
             if let Some(t)=&song {
@@ -1118,6 +1181,7 @@ mod tests {
                 playing:true,loading:false,has_track:true,can_toggle:true,can_previous:true,can_next:true,
                 can_seek:true,can_volume:true,position_ms:42000,duration_ms:225000,volume:0.65,
                 ab_available:true,ab:AbRepeat::Off,lyrics:LyricsPanel::default(),
+                lyric_mode:LyricMode::Fill,lyric_offset:0,
             }};
             host.step(&mut app,0.05,&[E::Focus(true)]);
             for _ in 0..8 {host.step(&mut app,0.05,&[])}
@@ -1277,6 +1341,7 @@ mod tests {
                 can_seek:true,can_volume:true,position_ms:1000,duration_ms:24000,volume:0.68,
                 ab_available:false,ab:rustify_player::AbRepeat::Off,
                 lyrics:LyricsPanel{page:Some(page),local:true,..Default::default()},
+                lyric_mode:LyricMode::Fill,lyric_offset:0,
             }};
             host.step(&mut app,0.05,&[E::Focus(true)]);
             for _ in 0..5{host.step(&mut app,0.05,&[]);}
