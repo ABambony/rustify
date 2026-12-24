@@ -155,6 +155,8 @@ pub(super) struct Publisher {
     pub yielding: bool,
     revision: i64,
     needs_state_updates: bool,
+    /// Whether Spotify keeps what plays to itself.
+    pub private: Arc<AtomicBool>,
 }
 
 impl Publisher {
@@ -168,7 +170,25 @@ impl Publisher {
             yielding: false,
             revision: 0,
             needs_state_updates: false,
+            private: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    /// The first message of a connection.
+    pub fn registration(&mut self, volume: f32) -> PutStateRequest {
+        self.sync_private();
+        let info = &self.request.device.device_info;
+        let mut r = initial(&info.device_id, volume);
+        let dev = r.device.mut_or_insert_default();
+        dev.device_info.mut_or_insert_default().is_private_session = info.is_private_session;
+        r
+    }
+
+    fn sync_private(&mut self) -> bool {
+        let private = self.private.load(Ordering::Relaxed);
+        let dev = self.request.device.mut_or_insert_default();
+        let info = dev.device_info.mut_or_insert_default();
+        std::mem::replace(&mut info.is_private_session, private) != private
     }
 
     pub fn acknowledge(&mut self, from: String, message: u32) {
@@ -215,6 +235,7 @@ impl Publisher {
     }
 
     pub fn update(&mut self, s: Arc<PlayerState>) -> bool {
+        self.dirty |= self.sync_private();
         let old = &self.previous;
         let was_active = self.request.is_active;
         if self.yielding && active(&s) {
@@ -412,6 +433,22 @@ mod tests {
         s.paused = true;
         assert!(state.update(Arc::new(s)));
         assert!(state.request.is_active);
+    }
+
+    #[test]
+    fn a_change_of_the_private_session_is_sent_once() {
+        let s = Arc::new(PlayerState::default());
+        let mut state = Publisher::new("desk", s.clone());
+        assert!(state.registration(0.5).device.device_info.is_private_session);
+        assert!(!state.update(s.clone()));
+        state.private.store(false, Ordering::Relaxed);
+        assert!(state.update(s.clone()));
+        assert!(!state.request.device.device_info.is_private_session);
+        assert!(!state.update(s.clone()));
+        let hello = state.registration(0.5);
+        assert!(!hello.device.device_info.is_private_session);
+        assert_eq!(hello.device.device_info.device_id, "desk");
+        assert_eq!(hello.device.device_info.volume, 32768);
     }
 
     #[test]
