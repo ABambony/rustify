@@ -693,7 +693,9 @@ impl Desk {
             };
             let icon_only = a.width() >= x + 44. + 40. + 4.;
             if icon_only {
-                let pressed = download_button(ui, "download", mid(x, side, side), state);
+                // Slightly larger in Liquid Glass so it sits evenly beside the other actions.
+                let dl = if flat { side } else { side + 4. };
+                let pressed = download_button(ui, "download", mid(x - (dl - side) * 0.5, dl, dl), state);
                 if pressed {
                     match kind {
                         1 => self.cancel_download(ui.ctx, &uri),
