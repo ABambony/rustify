@@ -2,7 +2,7 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::accessibility::Role;
+use crate::accessibility::{FieldText, Role};
 use crate::animation::Tuning;
 use crate::color::Color;
 use crate::context::{Cursor, HostCommand, Response, Sense};
@@ -234,7 +234,13 @@ impl Widget for TextEdit<'_> {
             for (k, m) in keys {
                 e.blink = now;
                 let word = m.ctrl || m.alt;
+                // Only Command on macOS. Elsewhere the key for shortcuts is Control.
+                let edge = m.command && !m.ctrl;
                 let moved = match k {
+                    Key::Left if edge => Some(line_start(self.text, e.cursor, false)),
+                    Key::Right if edge => Some(line_end(self.text, e.cursor, false)),
+                    Key::Up if edge => Some(0),
+                    Key::Down if edge => Some(self.text.len()),
                     Key::Left if !m.shift && e.cursor != e.anchor => Some(e.range().0),
                     Key::Right if !m.shift && e.cursor != e.anchor => Some(e.range().1),
                     Key::Left => {
@@ -269,8 +275,11 @@ impl Widget for TextEdit<'_> {
                 }
                 match k {
                     Key::Backspace | Key::Delete => {
+                        // Undo brings back the caret, not what it was going to delete.
+                        let was = e;
                         if e.cursor == e.anchor {
                             e.anchor = match (k == Key::Backspace, word) {
+                                (true, _) if edge => line_start(self.text, e.cursor, false),
                                 (true, true) => prev_word(self.text, e.cursor),
                                 (true, false) => prev(self.text, e.cursor),
                                 (false, true) => next_word(self.text, e.cursor),
@@ -279,7 +288,7 @@ impl Widget for TextEdit<'_> {
                         }
                         if e.cursor != e.anchor {
                             let kind = if e.range().1 - e.range().0 > 4 { Kind::Other } else { Kind::Delete };
-                            hist.record(kind, self.text, &e, now);
+                            hist.record(kind, self.text, &was, now);
                             e.replace(self.text, "");
                         }
                     }
@@ -317,7 +326,7 @@ impl Widget for TextEdit<'_> {
             if !typed.is_empty() {
                 // A single character continues a run of typing; a space ends
                 // the word, so the next one starts a new step.
-                let one = typed.graphemes(true).count() == 1 && e.cursor == e.anchor;
+                let one = !ui.ctx.input.pasted && typed.graphemes(true).count() == 1 && e.cursor == e.anchor;
                 let kind = if one { Kind::Insert } else { Kind::Other };
                 hist.record(kind, self.text, &e, now);
                 e.replace(self.text, &typed);
@@ -337,6 +346,12 @@ impl Widget for TextEdit<'_> {
         let from_shown = |i: usize| {
             if password { text_ref.char_indices().nth(i / 3).map_or(text_ref.len(), |c| c.0) } else { i }
         };
+        let select = ui.ctx.take_access_selection(id).filter(|_| ui.enabled && preedit.is_none());
+        if let Some((anchor, cursor)) = select {
+            (e.anchor, e.cursor) = (from_shown(anchor), from_shown(cursor));
+            e.clamp(text_ref);
+            (e.blink, hist.kind) = (now, Kind::None);
+        }
         let l = ui.layout_text(&shown, &st);
         if r.held
             && preedit.is_none()
@@ -356,14 +371,15 @@ impl Widget for TextEdit<'_> {
         // The composition is drawn in place of the selection, underlined.
         let (a, b) = e.range();
         let (sa, sb) = (to_shown(a), to_shown(b));
-        let (l, caret, composing) = match &preedit {
+        let (l, shown, caret, composing) = match &preedit {
             Some(p) => {
                 let s = format!("{}{}{}", &shown[..sa], p.text, &shown[sb..]);
                 let at = sa + p.cursor.map_or(p.text.len(), |c| c.1.min(p.text.len()));
-                (ui.layout_text(&s, &st), at, Some((sa, sa + p.text.len())))
+                (ui.layout_text(&s, &st), s, at, Some((sa, sa + p.text.len())))
             }
-            None => (l, to_shown(e.cursor), None),
+            None => (l, shown, to_shown(e.cursor), None),
         };
+        let anchor = if composing.is_some() { caret } else { to_shown(e.anchor) };
 
         // Keep the caret visible.
         let (cx, cy, ch) = l.caret(caret);
@@ -492,6 +508,7 @@ impl Widget for TextEdit<'_> {
             Role::TextInput
         };
         if let Some(n) = ui.access(id, role, r.rect) {
+            n.text = Some(FieldText::new(&l, &shown, origin, (anchor, caret)));
             n.label(self.hint).value(shown);
         }
         r.changed = before != *self.text;
@@ -581,6 +598,113 @@ mod tests {
         assert_eq!(text, "ab");
         frame(&mut ctx, &mut text, true, &[Event::Key(Key::Char('z'))]);
         assert_eq!(text, "", "what was typed in one go goes in one step");
+    }
+
+    const COMMAND: Modifiers = Modifiers { shift: false, ctrl: true, alt: false, command: true };
+
+    /// A focused field with `events`, one per frame, behind it.
+    fn typed(events: &[Event]) -> (Context, String) {
+        let (mut ctx, mut text) = (Context::new(), String::new());
+        ctx.set_accessibility(true);
+        for ev in [&[][..], &[Event::Key(Key::Tab)]].into_iter().chain(events.chunks(1)) {
+            frame(&mut ctx, &mut text, true, ev);
+        }
+        (ctx, text)
+    }
+
+    #[test]
+    fn undo_brings_back_the_caret_and_not_a_selection() {
+        let undo = [Event::Modifiers(COMMAND), Event::Key(Key::Char('z')), Event::Modifiers(Modifiers::default())];
+        for (start, key, want) in [("abc", Key::Backspace, "abcX"), ("abc", Key::Delete, "Xabc")] {
+            let mut events = vec![Event::Text(start.into())];
+            if key == Key::Delete {
+                events.push(Event::Key(Key::Home));
+            }
+            events.push(Event::Key(key));
+            events.extend(undo.clone());
+            events.push(Event::Text("X".into()));
+            assert_eq!(typed(&events).1, want);
+        }
+    }
+
+    #[test]
+    fn a_pasted_letter_is_a_step_of_its_own() {
+        let mut events = vec![Event::Text("a".into()), Event::Paste("b".into()), Event::Text("c".into())];
+        assert_eq!(typed(&events).1, "abc");
+        events.push(Event::Modifiers(COMMAND));
+        for want in ["ab", "a", ""] {
+            events.push(Event::Key(Key::Char('z')));
+            assert_eq!(typed(&events).1, want);
+        }
+    }
+
+    #[test]
+    fn command_goes_to_the_ends_of_a_line() {
+        let mac = |shift| Event::Modifiers(Modifiers { command: true, shift, ..Default::default() });
+        let none = Event::Modifiers(Modifiers::default());
+        let run = |shift, keys: &[Key]| {
+            let mut events = vec![Event::Text("ab cd".into()), mac(shift)];
+            events.extend(keys.iter().map(|k| Event::Key(*k)));
+            events.extend([none.clone(), Event::Text("X".into())]);
+            typed(&events).1
+        };
+        assert_eq!(run(false, &[Key::Left]), "Xab cd");
+        assert_eq!(run(false, &[Key::Left, Key::Right]), "ab cdX");
+        assert_eq!(run(true, &[Key::Left]), "X");
+        assert_eq!(run(false, &[Key::Backspace]), "X");
+    }
+
+    /// Value of the runs of the field, its selection and its id.
+    fn told(ctx: &Context) -> (String, accesskit::TextSelection, accesskit::NodeId) {
+        let tree = ctx.access_update("");
+        let (id, field) = tree.nodes.iter().find(|n| n.1.role() == accesskit::Role::TextInput).unwrap();
+        let run = |id| &tree.nodes.iter().find(|n| n.0 == id).unwrap().1;
+        let text = field.children().iter().map(|c| run(*c).value().unwrap()).collect();
+        for c in field.children() {
+            let n = run(*c);
+            let bytes: usize = n.character_lengths().iter().map(|n| *n as usize).sum();
+            assert_eq!(bytes, n.value().unwrap().len());
+            assert_eq!(n.character_positions().unwrap().len(), n.character_lengths().len());
+        }
+        (text, *field.text_selection().unwrap(), *id)
+    }
+
+    #[test]
+    fn a_screen_reader_follows_the_caret() {
+        let s = "да 👩‍🚀!";
+        let shift = Event::Modifiers(Modifiers { shift: true, ..Default::default() });
+        let (mut ctx, mut text) = typed(&[Event::Text(s.into())]);
+        let (told_text, at, field) = told(&ctx);
+        assert_eq!((told_text.as_str(), at.anchor, at.focus.character_index), (s, at.focus, 5));
+        frame(&mut ctx, &mut text, true, &[shift, Event::Key(Key::Left), Event::Key(Key::Left)]);
+        let at = told(&ctx).1;
+        assert_eq!((at.anchor.character_index, at.focus.character_index), (5, 3), "the emoji is one character");
+
+        // And it can move the selection.
+        let select = accesskit::TextSelection {
+            anchor: accesskit::TextPosition { character_index: 1, ..at.anchor },
+            focus: accesskit::TextPosition { character_index: 4, ..at.anchor },
+        };
+        let request = accesskit::ActionRequest {
+            action: accesskit::Action::SetTextSelection,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: field,
+            data: Some(accesskit::ActionData::SetTextSelection(select)),
+        };
+        let (id, action) = crate::accessibility::from_accesskit(&request, ctx.access_nodes()).unwrap();
+        frame(&mut ctx, &mut text, true, &[Event::Access(id, action)]);
+        assert_eq!(told(&ctx).1, select);
+        frame(&mut ctx, &mut text, true, &[Event::Text("-".into())]);
+        assert_eq!(text, "д-!");
+    }
+
+    #[test]
+    fn a_long_line_is_told_in_pieces() {
+        let s = "word ".repeat(120);
+        let (ctx, _) = typed(&[Event::Text(s.clone())]);
+        let (text, at, _) = told(&ctx);
+        assert_eq!((text, at.focus.character_index), (s, 600 - 2 * 255));
+        assert_eq!(told(&typed(&[]).0).0, "", "an empty field has a line for the caret");
     }
 
     #[test]

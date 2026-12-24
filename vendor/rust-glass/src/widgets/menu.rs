@@ -3,7 +3,7 @@
 use crate::accessibility::Role;
 use crate::animation::Tuning;
 use crate::color::Color;
-use crate::context::{Context, Cursor, Response, Sense};
+use crate::context::{Context, Cursor, Id, Response, Sense};
 use crate::geometry::{Rect, Vec2, vec2};
 use crate::icon::Icon;
 use crate::material::{Corner, Glass};
@@ -60,13 +60,21 @@ impl Widget for MenuItem<'_> {
                 n.selected(true);
             }
         }
-        // Press on the menu button, slide, release on an item.
-        if r.rect.contains(ui.ctx.pointer_or(vec2(-1.0, -1.0)))
-            && ui.ctx.input.released
+        // Press on one item, slide, release on another. A press on anything else, such as the
+        // scroll bar, picks nothing.
+        let (origin, press) = (ui.ctx.input.press_origin, Id::new("menu-press"));
+        if r.pressed {
+            ui.ctx.set(press, Some(origin));
+        }
+        if ui.ctx.input.released
             && !ui.ctx.input.canceled
-            && ui.ctx.input.press_origin != ui.ctx.pointer_or(Vec2::ZERO)
+            && !ui.ctx.ghost
+            && ui.enabled
             && ui.opacity > 0.6
-            && (ui.ctx.input.press_origin - ui.ctx.pointer_or(Vec2::ZERO)).length() > 12.0
+            && ui.ctx.get::<Option<Vec2>>(press) == Some(origin)
+            && ui.ctx.input.pointer.is_some_and(|p| {
+                r.rect.intersect(ui.clip).contains(p) && (origin - p).length() > 12.0
+            })
         {
             r.clicked = true;
         }
@@ -281,6 +289,44 @@ mod tests {
     use super::*;
     use crate::input::{Event, Key};
     use crate::widgets::panel::region;
+
+    #[test]
+    fn only_a_press_on_an_item_picks_the_one_it_ends_on() {
+        let names: Vec<String> = (0..12).map(|i| format!("Item {i}")).collect();
+        let options: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut ctx, mut selected) = (Context::new(), 0);
+        ctx.set_accessibility(true);
+        let mut frames = |ctx: &mut Context, events: &[Event]| {
+            for ev in events {
+                ctx.begin_frame(vec2(400.0, 400.0), 1.0, ctx.time + 1.0 / 60.0, std::slice::from_ref(ev));
+                region(ctx, "page", crate::geometry::rect(0.0, 0.0, 400.0, 400.0), |ui| {
+                    ComboBox::new(&mut selected, &options).max_height(180.0).show(ui);
+                });
+                ctx.end_frame();
+            }
+            selected
+        };
+        let at = |ctx: &Context, label: &str| ctx.access_nodes().iter().rfind(|n| n.label == label).unwrap().rect;
+        let rest = vec![Event::Focus(true); 90];
+        frames(&mut ctx, &rest);
+        frames(&mut ctx, &[Event::PointerMoved(vec2(60.0, 15.0)), Event::PointerDown, Event::PointerUp]);
+        frames(&mut ctx, &rest);
+        let (first, third) = (at(&ctx, "Item 0"), at(&ctx, "Item 2"));
+
+        // Drag the scroll bar and let go of it over an item.
+        let bar = vec2(first.max.x - 3.0, first.min.y + 12.0);
+        let pull = Event::PointerMoved(bar + vec2(0.0, 30.0));
+        frames(&mut ctx, &[Event::PointerMoved(bar), Event::PointerDown, pull.clone(), pull]);
+        assert!(at(&ctx, "Item 0").min.y < first.min.y - 1.0, "the list scrolls");
+        assert_eq!(frames(&mut ctx, &[Event::PointerMoved(third.center()), Event::PointerUp]), 0);
+        assert!(ctx.access_nodes().iter().any(|n| n.label == "Item 2"), "and stays open");
+
+        // From one item to another.
+        frames(&mut ctx, &[Event::PointerMoved(bar + vec2(0.0, 30.0)), Event::Scroll(vec2(0.0, 900.0))]);
+        frames(&mut ctx, &rest);
+        let slide = [Event::PointerMoved(first.center()), Event::PointerDown, Event::PointerMoved(third.center()), Event::PointerUp];
+        assert_eq!(frames(&mut ctx, &slide), 2);
+    }
 
     #[test]
     fn a_closing_combo_box_does_not_react() {

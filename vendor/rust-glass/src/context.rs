@@ -1135,6 +1135,17 @@ impl Context {
         }
     }
 
+    /// Returns what a screen reader wants to select in the field `id`, in bytes
+    /// of its value. The caret goes to the second one.
+    pub fn take_access_selection(&mut self, id: Id) -> Option<(usize, usize)> {
+        let i =
+            self.access.requests.iter().position(|(i, a)| *i == id && matches!(a, Action::Select(..)))?;
+        match self.access.requests.remove(i).1 {
+            Action::Select(anchor, caret) => Some((anchor, caret)),
+            _ => None,
+        }
+    }
+
     /// Returns the value a screen reader wants to give the slider or stepper `id`.
     pub fn take_access_number(&mut self, id: Id) -> Option<f64> {
         let i =
@@ -1169,7 +1180,7 @@ impl Context {
                 self.focus = Some(id);
                 self.input.text.push_str(t);
             }
-            Action::Click | Action::SetValue(_) | Action::SetNumber(_) => {}
+            Action::Click | Action::SetValue(_) | Action::SetNumber(_) | Action::Select(..) => {}
         }
         self.access.requests.push((id, a));
     }

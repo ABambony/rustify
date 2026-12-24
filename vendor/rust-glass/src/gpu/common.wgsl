@@ -70,12 +70,12 @@ fn one_mask(index: u32, p: vec2f) -> f32 {
     return a;
 }
 
-// Coverage of a mask and every mask it is combined with. A mask is always
-// added after its parent, so the chain ends.
+// Coverage of a mask and every mask it is combined with, however many. A mask
+// is always added after its parent, so the chain ends.
 fn mask_coverage(index: u32, p: vec2f) -> f32 {
     var a = 1.0;
     var i = index;
-    for (var depth = 0; depth < 8 && i != 0u && a > 0.0; depth++) {
+    while (i != 0u && a > 0.0) {
         a *= one_mask(i, p);
         i = masks[i - 1u].parent;
     }
