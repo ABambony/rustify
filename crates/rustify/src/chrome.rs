@@ -70,6 +70,7 @@ pub fn native_frame(w: &Window, enabled: bool) {
             let hwnd = HWND(raw.hwnd.get() as _);
             unsafe {
                 if enabled {
+                    let _ = RemoveWindowSubclass(hwnd, Some(full_frame), 2);
                     let _ = SetWindowSubclass(hwnd, Some(test_frame), 1, 0);
                     // Windows 11 DWM rounds the borderless window corners.
                     let corner: i32 = 2; // DWMWCP_ROUND
@@ -81,6 +82,7 @@ pub fn native_frame(w: &Window, enabled: bool) {
                     );
                 } else {
                     let _ = RemoveWindowSubclass(hwnd, Some(test_frame), 1);
+                    let _ = SetWindowSubclass(hwnd, Some(full_frame), 2, 0);
                 }
             }
         }
@@ -147,6 +149,26 @@ fn title_bar(w: &Window, clear: bool, toolbar: bool) {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn native_frame(_w: &Window, _enabled: bool) {}
+
+/// winit keeps a maximized window inside the work area even in full screen, which leaves a black
+/// strip as tall as the taskbar. In full screen the page takes the whole window.
+#[cfg(windows)]
+unsafe extern "system" fn full_frame(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(full_frame), id);
+    }
+    if msg == WM_NCCALCSIZE && wp.0 != 0 {
+        return LRESULT(0);
+    }
+    DefSubclassProc(hwnd, msg, wp, lp)
+}
 
 #[cfg(windows)]
 unsafe extern "system" fn test_frame(
@@ -602,6 +624,33 @@ mod tests {
             c.end_frame();
         }
         assert!(c.is_active(Id::new("menu-item")));
+    }
+
+    /// Only fails where a taskbar or a dock takes room from the work area.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens a temporary full screen Windows window"]
+    fn full_screen_covers_the_monitor_from_a_maximized_window() {
+        use rust_glass::winit::{
+            event_loop::EventLoop, platform::windows::EventLoopBuilderExtWindows,
+        };
+        let event_loop = EventLoop::builder().with_any_thread(true).build().unwrap();
+        let attrs = Window::default_attributes()
+            .with_title("Rustify full screen test")
+            .with_decorations(false);
+        #[allow(deprecated)]
+        let w = event_loop.create_window(attrs).unwrap();
+        native_frame(&w, true);
+        for maximized in [false, true] {
+            w.set_maximized(maximized);
+            let before = w.inner_size();
+            native_frame(&w, false);
+            w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            assert_eq!(w.inner_size(), w.current_monitor().unwrap().size(), "maximized: {maximized}");
+            native_frame(&w, true);
+            w.set_fullscreen(None);
+            assert_eq!((w.inner_size(), w.is_maximized()), (before, maximized));
+        }
     }
 
     struct Demo(ImageId, bool);
