@@ -33,8 +33,7 @@ impl Desk {
         let (t, s) = (self.look, ctx.screen);
         let gap = t.gap;
         self.v.library_typing = false;
-        // Only Windows draws its title strip inside the window.
-        let strip = if cfg!(windows) && !self.v.fullscreen { 34. } else { 0. };
+        let strip = if self.v.fullscreen { 0. } else { chrome::top_inset(34.) };
         let song = self.audio.now_playing.clone();
         let mix_editor = self.mixer.editor.is_some();
         let (mix_t, mix_full) = if mix_editor { self.mix_panel_motion(ctx) } else { (0., 0.) };

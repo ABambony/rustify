@@ -311,7 +311,7 @@ impl Desk {
         let (t, s) = (self.look, ctx.screen);
         let gap = t.gap;
         self.v.library_typing = false;
-        let top = if chrome::OWN_FRAME && !self.v.fullscreen { 42. } else { gap };
+        let top = if self.v.fullscreen { gap } else { chrome::top_inset(42.) };
         let side_open = self.v.pane != Pane::None;
         if side_open {
             self.v.last_pane = self.v.pane;
