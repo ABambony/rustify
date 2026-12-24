@@ -547,6 +547,9 @@ impl App for Rustify {
         }
         self.sync_tray_visibility();
         self.poll_auth();
+        if let Some(d) = self.desk.as_mut() {
+            d.pump_hotkeys(ctx);
+        }
         self.css
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
         self.css.poll();
