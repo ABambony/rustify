@@ -7,6 +7,10 @@ fn restore_for_account(saved: &str, current: &str) -> bool {
     saved.is_empty() || current.is_empty() || saved.eq_ignore_ascii_case(current)
 }
 
+fn same_folder(a: &str, b: &str) -> bool {
+    if cfg!(any(windows, target_os = "macos")) { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
 fn history_label(item: &RecentItem) -> Option<(String, String)> {
     (item.kind == EntityKind::Track).then(|| {
         (
@@ -240,11 +244,21 @@ impl Desk {
             AudioCache::default_dir().dir(),
             prefs.audio_cache_limit_mb.clamp(64, 16384) * 1024 * 1024,
         );
-        let mut downloads = OfflineManifest::load_default();
-        if downloads.prune_missing(&cache) {
-            let _ = downloads.save_default();
-        }
-        downloads.cleanup_orphans(&cache);
+        let manifest = OfflineManifest::default_path();
+        let downloads = match OfflineManifest::try_load(&manifest) {
+            Ok(mut downloads) => {
+                if downloads.prune_missing(&cache) {
+                    let _ = downloads.save_default();
+                }
+                downloads.cleanup_orphans(&cache);
+                downloads
+            }
+            // Keep the audio, it is reused if the playlist is downloaded again.
+            Err(_) => {
+                let _ = std::fs::copy(&manifest, manifest.with_extension("json.bak"));
+                OfflineManifest::default()
+            }
+        };
         let player = Player::spawn_with(s.clone(), cache);
         let audio = player.snapshot();
         player.set_volume(prefs.volume);
@@ -1289,7 +1303,7 @@ impl Desk {
             .prefs
             .local_folders
             .iter()
-            .any(|x| x.eq_ignore_ascii_case(&path))
+            .any(|x| same_folder(x, &path))
         {
             self.prefs.local_folders.push(path);
             self.save()
@@ -2059,7 +2073,13 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
-    use super::{iso, merge_search_history, restore_for_account, seek_target, RecentItem};
+    use super::{iso, merge_search_history, restore_for_account, same_folder, seek_target, RecentItem};
+
+    #[test]
+    fn folders_differ_by_case_only_where_the_system_says_so() {
+        assert!(same_folder("/home/me/Music", "/home/me/Music"));
+        assert_eq!(same_folder("/home/me/Music", "/home/me/music"), cfg!(any(windows, target_os = "macos")));
+    }
 
     #[test]
     fn times_look_like_those_of_spotify() {
