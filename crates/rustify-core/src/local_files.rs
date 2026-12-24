@@ -134,6 +134,13 @@ fn make_uri(artist: &str, album: &str, title: &str, duration_ms: u64) -> String 
     )
 }
 
+/// Whether the name is that of a format [`scan_and_register`] takes.
+pub fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| AUDIO_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x)))
+}
+
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(read) = fs::read_dir(dir) else {
         return;
@@ -150,10 +157,8 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
         }
         if kind.is_dir() {
             collect_files(&path, out);
-        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            if AUDIO_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x)) {
-                out.push(path);
-            }
+        } else if is_audio_file(&path) {
+            out.push(path);
         }
     }
 }
@@ -198,11 +203,28 @@ fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<
 }
 
 /// Scans `folders` recursively, replaces registry entries for those folders and
-/// persists the merged registry. Returns the complete updated registry.
+/// persists the merged registry. Returns the complete updated registry. Single
+/// audio files may stand among the folders.
 pub fn scan_and_register(folders: &[PathBuf]) -> Result<Vec<LocalFile>, SpotifyError> {
-    let mut existing = load_registry();
+    let existing = scan(load_registry(), folders)?;
+    save_registry(&existing)?;
+    Ok(existing)
+}
+
+fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Vec<LocalFile>, SpotifyError> {
     let mut paths: Vec<PathBuf> = Vec::new();
-    for folder in folders {
+    // A single file that is gone is no reason to fail. On a disconnected drive it stays known.
+    let folders: Vec<&PathBuf> = folders
+        .iter()
+        .filter(|p| !is_audio_file(p) || p.exists() || p.parent().is_some_and(Path::exists))
+        .collect();
+    for &folder in &folders {
+        if is_audio_file(folder) && !folder.is_dir() {
+            if folder.is_file() {
+                paths.push(folder.clone())
+            }
+            continue;
+        }
         // A disconnected drive should not erase the previous index.
         fs::read_dir(folder)?;
         collect_files(folder, &mut paths);
@@ -229,7 +251,6 @@ pub fn scan_and_register(folders: &[PathBuf]) -> Result<Vec<LocalFile>, SpotifyE
             .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
-    save_registry(&existing)?;
     Ok(existing)
 }
 
@@ -337,6 +358,38 @@ mod tests {
         let (timed, bytes) = lyric_sidecar(&audio).unwrap();
         let lyrics = crate::lyrics::parse_lrc(timed, &bytes).unwrap();
         assert_eq!((lyrics.lines[0].start_ms, lyrics.lines[0].words.as_str()), (1000, "Группа крови"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_files_are_scanned_among_folders() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-single-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let folder = dir.join("Folder");
+        let [inside, single, other] = [folder.join("in.mp3"), dir.join("Someone - Single.MP3"), dir.join("other.mp3")];
+        fs::create_dir_all(&folder).unwrap();
+        for path in [&inside, &single, &other] {
+            fs::write(path, b"").unwrap();
+        }
+        let paths = |files: &[LocalFile]| {
+            let mut all: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
+            all.sort();
+            all
+        };
+
+        let wanted = [folder.clone(), single.clone()];
+        let found = scan(vec![], &wanted).unwrap();
+        assert_eq!(paths(&found), paths(&scan(found.clone(), &wanted).unwrap()), "nothing comes twice");
+        assert_eq!(paths(&found), [inside.clone(), single.clone()], "and its neighbour is left alone");
+
+        // Deleted, and the folder is still scanned.
+        fs::remove_file(&single).unwrap();
+        assert_eq!(paths(&scan(found.clone(), &wanted).unwrap()), [inside.clone()]);
+        // With its whole drive gone it stays known.
+        let away = LocalFile { path: dir.join("away").join("x.mp3"), ..found[0].clone() };
+        let kept = scan(vec![away.clone()], &[away.path.clone()]).unwrap();
+        assert_eq!(paths(&kept), [away.path]);
+        assert!(scan(vec![], &[dir.join("missing")]).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
