@@ -418,7 +418,7 @@ fn parse_lrclib(v: &Value) -> Option<Lyrics> {
     let text = |key: &str| v[key].as_str().filter(|s| !s.trim().is_empty());
     let mut l = if v["instrumental"] == true {
         Lyrics::default()
-    } else if let Some(lines) = text("lyricsfile").filter(|_| v["hasWordSync"] == true).and_then(parse_lyricsfile) {
+    } else if let Some(lines) = text("lyricsfile").and_then(parse_lyricsfile) {
         Lyrics { sync_type: "LINE_SYNCED".into(), lines, ..Default::default() }
     } else {
         let synced = text("syncedLyrics").and_then(|s| parse_lrc(true, s.as_bytes()));
@@ -691,6 +691,26 @@ mod tests {
         assert_eq!(l.provider_display_name.as_deref(), Some("LRCLIB"));
         assert!(best_lrclib_search(&records, 200_000).is_none());
         assert!(best_lrclib_search(&records[3..], 106_562).is_none());
+    }
+
+    #[test]
+    fn overlapping_vocals_keep_their_own_ends() {
+        let file = "version: '1.0'\nlines:\n  - text: 'I will follow the river'\n    start_ms: 10000\n    end_ms: 15000\n  - text: 'Follow the river home'\n    start_ms: 12500\n    end_ms: 16500\nplain: |\n  I will follow the river\n  Follow the river home\n";
+        let v = json!({"hasWordSync": false, "syncedLyrics": "[00:10.00] I will follow the river\n[00:12.50] Follow the river home", "lyricsfile": file});
+        let l = parse_lrclib(&v).unwrap();
+        assert_eq!(l.sync_type, "LINE_SYNCED");
+        assert_eq!(l.lines.len(), 2);
+        assert_eq!((l.lines[0].start_ms, l.lines[0].end_ms), (10_000, Some(15_000)));
+        assert_eq!((l.lines[1].start_ms, l.lines[1].end_ms), (12_500, Some(16_500)));
+        assert_eq!(l.lines[1].words, "Follow the river home");
+    }
+
+    #[test]
+    fn lyricsfile_lines_without_words_are_still_read() {
+        let file = "version: '1.0'\nlines:\n  - text: 'First line'\n    start_ms: 1000\n    end_ms: 3000\n  - text: 'Second line'\n    start_ms: 4000\nplain: |\n  First line\n  Second line\n";
+        let l = parse_lrclib(&json!({"hasWordSync": false, "lyricsfile": file})).unwrap();
+        assert_eq!(l.lines.len(), 2);
+        assert_eq!((l.lines[0].start_ms, l.lines[0].end_ms, l.lines[1].start_ms, l.lines[1].end_ms), (1000, Some(3000), 4000, None));
     }
 
     #[test]
