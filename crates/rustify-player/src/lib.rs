@@ -142,6 +142,10 @@ pub struct PlayerState {
     pub error_serial: u64,
     pub error: Option<String>,
     pub format_label: String,
+    /// Audio format number of the stream that is playing, when known.
+    pub stream_format: Option<u32>,
+    /// Sample rate in Hz of the stream that is playing, or 0 when unknown.
+    pub sample_rate: u32,
     /// What the last track was played through. Empty before the first one.
     pub audio_backend: &'static str,
     pub dj_level: f32,
@@ -177,6 +181,8 @@ impl Default for PlayerState {
             error_serial: 0,
             error: None,
             format_label: String::new(),
+            stream_format: None,
+            sample_rate: 0,
             audio_backend: "",
             dj_level: 0.,
             upcoming: Arc::new(Vec::new()),
@@ -1054,8 +1060,8 @@ enum ComingStage {
     /// Waits for its time, or for the download.
     Fetching,
     Opening(Receiver<Result<(u32, StreamDecoder), String>>),
-    /// The output has it. Holds the format label.
-    Ready(String),
+    /// The output has it. Holds the format label, format number and sample rate.
+    Ready(String, u32, u32),
     /// The current song ends the normal way.
     Failed,
 }
@@ -1229,6 +1235,8 @@ impl Engine {
         self.state.paused = false;
         self.state.audio_loading = true;
         self.state.format_label = "Finding more music…".into();
+        self.state.stream_format = None;
+        self.state.sample_rate = 0;
         self.publish();
         self.fade_player();
         self.player = None;
@@ -1253,6 +1261,8 @@ impl Engine {
         }
         self.state.audio_loading = false;
         self.state.format_label.clear();
+        self.state.stream_format = None;
+        self.state.sample_rate = 0;
         self.empty_next();
         true
     }
@@ -1273,6 +1283,8 @@ impl Engine {
                         self.state.audio_loading = false;
                         self.state.position_ms = 0;
                         self.state.format_label.clear();
+                        self.state.stream_format = None;
+                        self.state.sample_rate = 0;
                         self.autoplay = None;
                         self.publish();
                         return None;
@@ -1284,6 +1296,8 @@ impl Engine {
                             self.autoplay = None;
                             self.state.audio_loading = false;
                             self.state.format_label.clear();
+                            self.state.stream_format = None;
+                            self.state.sample_rate = 0;
                             return None;
                         }
                     }
@@ -1512,7 +1526,7 @@ impl Engine {
                 if coming.blend == *blend {
                     true
                 } else if matches!(coming.stage, ComingStage::Fetching | ComingStage::Opening(_))
-                    || matches!(coming.stage, ComingStage::Ready(_)) && player.update_blend(*blend, false)
+                    || matches!(coming.stage, ComingStage::Ready(..)) && player.update_blend(*blend, false)
                 {
                     coming.blend = *blend;
                     true
@@ -1558,9 +1572,10 @@ impl Engine {
             }
             ComingStage::Opening(rx) => match rx.try_recv() {
                 Ok(Ok((format, audio))) => {
-                    let label = Self::audio_format_label(format, audio.sample_rate());
+                    let rate = audio.sample_rate();
+                    let label = Self::audio_format_label(format, rate);
                     coming.stage = if player.blend_into(audio, coming.track.duration_ms, coming.blend) {
-                        ComingStage::Ready(label)
+                        ComingStage::Ready(label, format, rate)
                     } else {
                         ComingStage::Failed
                     };
@@ -1591,7 +1606,7 @@ impl Engine {
         }
         self.state.mixing = mixing;
         let handed_over = coming.is_some();
-        if let Some(ComingSong { track, blend, stage: ComingStage::Ready(format_label) }) = coming {
+        if let Some(ComingSong { track, blend, stage: ComingStage::Ready(format_label, format, sample_rate) }) = coming {
             self.state.mixing_from = self.state.now_playing.as_ref().filter(|_| mixing).map(|a| (a.uri.clone(), blend));
             self.queue.advance_to(&track.uri);
             self.auto_skips = 0;
@@ -1604,6 +1619,8 @@ impl Engine {
             self.state.ab_repeat.clear();
             self.state.ab_repeat_available = self.state.ab_output_available(self.state.duration_ms);
             self.state.format_label = format_label;
+            self.state.stream_format = Some(format);
+            self.state.sample_rate = sample_rate;
             self.state.error = None;
             self.sync_queue_state();
             changed = true;
@@ -1670,6 +1687,8 @@ impl Engine {
             }
             if rustify_core::local_files::is_local_uri(&track.uri) {
                 self.state.format_label = "Decoding local file…".into();
+                self.state.stream_format = None;
+                self.state.sample_rate = 0;
                 self.publish();
                 let decoded = match rustify_core::local_files::path_for_uri(&track.uri) {
                     Some(path) => StreamDecoder::file(&path),
@@ -1817,6 +1836,8 @@ impl Engine {
         // Spoken DJ transitions are not tracks, and unknown/short durations cannot form A/B.
         self.state.ab_repeat_available = self.state.ab_output_available(duration_ms);
         self.state.format_label = Self::audio_format_label(format, sample_rate);
+        self.state.stream_format = Some(format);
+        self.state.sample_rate = sample_rate;
         self.state.audio_backend = player.backend();
         self.state.error = None;
         if let Some((at, base, uri)) = self.transfer_sync.take() {
@@ -1854,6 +1875,8 @@ impl Engine {
         self.state.duration_ms = self.display_duration(&track, track.duration_ms);
         self.state.error = None;
         self.state.format_label.clear();
+        self.state.stream_format = None;
+        self.state.sample_rate = 0;
         self.stop_requested = false;
         self.publish();
         track
@@ -2182,6 +2205,8 @@ impl Engine {
                 self.state.audio_loading = !paused;
                 self.state.error = None;
                 self.state.format_label.clear();
+                self.state.stream_format = None;
+                self.state.sample_rate = 0;
                 self.apply_meta_command(PlayerCommand::Restore {
                     label, uri, tracks, index, position_ms, volume: self.state.volume,
                 });
@@ -2336,6 +2361,8 @@ impl Engine {
                         self.state.audio_loading = false;
                         self.state.position_ms = 0;
                         self.state.format_label.clear();
+                        self.state.stream_format = None;
+                        self.state.sample_rate = 0;
                         self.state.ab_repeat_available = false;
                         self.state.ab_repeat.clear();
                         self.publish();
@@ -2500,6 +2527,8 @@ impl Engine {
                 if want_autoplay {
                     self.state.audio_loading = true;
                     self.state.format_label = "Finding more music…".into();
+                    self.state.stream_format = None;
+                    self.state.sample_rate = 0;
                     self.publish();
                     self.player = None;
                     self.maybe_prefetch_autoplay();
@@ -2521,6 +2550,8 @@ impl Engine {
                     }
                     self.state.audio_loading = false;
                     self.state.format_label.clear();
+                    self.state.stream_format = None;
+                    self.state.sample_rate = 0;
                     self.publish();
                     return;
                 }
