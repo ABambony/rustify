@@ -159,7 +159,7 @@ impl Engine {
         };
         let result = preview.tick(
             &self.cache,
-            &self.prefetching,
+            &self.loader,
             self.output.as_deref(),
             self.eq.clone(),
             self.state.volume,
@@ -192,7 +192,7 @@ impl Preview {
     fn tick(
         &mut self,
         cache: &AudioCache,
-        fetching: &Mutex<HashSet<String>>,
+        loader: &Loader,
         device: Option<&str>,
         eq: Arc<EqShared>,
         volume: f32,
@@ -203,10 +203,7 @@ impl Preview {
             return Err("Transition preview timed out".into());
         }
         if self.output.is_none() {
-            if fetching
-                .lock()
-                .is_ok_and(|uris| self.songs.iter().any(|(uri, _)| uris.contains(uri)))
-            {
+            if self.songs.iter().any(|(uri, _)| loader.loading(uri)) {
                 return Ok(Some(0.));
             }
             let decoder = |uri: &str| {
