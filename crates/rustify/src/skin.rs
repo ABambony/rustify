@@ -90,9 +90,8 @@ pub fn choose(ctx: &mut Context) -> Option<Skin> {
 }
 /// Remembers the choice of somebody who has not signed in yet. Afterwards [`Desk::save`] does.
 pub fn store(skin: Skin) {
-    let dir = user_data::data_dir();
-    let path = dir.join("interface.json");
-    let old = std::fs::read(&path).ok();
+    let path = user_data::data_dir().join("interface.json");
+    let old = user_data::read_settings(&path);
     let mut all = old.as_ref().and_then(|b| serde_json::from_slice::<serde_json::Map<_, _>>(b).ok()).unwrap_or_else(|| {
         // What cannot be read is kept, like [`Desk::new`] does.
         if old.is_some() {
@@ -101,8 +100,7 @@ pub fn store(skin: Skin) {
         Default::default()
     });
     all.insert("skin".into(), serde_json::json!(skin));
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(path, serde_json::Value::Object(all).to_string());
+    let _ = user_data::write_settings(&path, serde_json::Value::Object(all).to_string().as_bytes());
 }
 
 impl Desk {

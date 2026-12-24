@@ -10,6 +10,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "oga", "wav", "m4a", "aac"];
@@ -80,6 +81,27 @@ pub fn load_registry() -> Vec<LocalFile> {
     load_registry_from(&registry_path())
 }
 
+/// The registry for a change that is saved afterwards. One that cannot be read is an error, because
+/// saving would leave only what the change knows of. A damaged one is copied first.
+fn registry_to_update_from(path: &Path) -> Result<Vec<LocalFile>, SpotifyError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(files) => Ok(files),
+        Err(_) => {
+            fs::write(path.with_extension("json.bak"), &bytes)?;
+            Ok(Vec::new())
+        }
+    }
+}
+
+pub fn registry_to_update() -> Result<Vec<LocalFile>, SpotifyError> {
+    registry_to_update_from(&registry_path())
+}
+
 pub fn save_registry_to(path: &Path, files: &[LocalFile]) -> Result<(), SpotifyError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -141,13 +163,27 @@ pub fn is_audio_file(path: &Path) -> bool {
         .is_some_and(|ext| AUDIO_EXTS.iter().any(|x| ext.eq_ignore_ascii_case(x)))
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(read) = fs::read_dir(dir) else {
-        return;
+/// Finds the audio files below `dir`. What could not be looked at goes to `unread`.
+fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, unread: &mut Vec<PathBuf>) {
+    let read = match fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) => {
+            if e.kind() != ErrorKind::NotFound {
+                unread.push(dir.to_path_buf())
+            }
+            return;
+        }
     };
-    for entry in read.flatten() {
+    for entry in read {
+        let Ok(entry) = entry else {
+            unread.push(dir.to_path_buf());
+            continue;
+        };
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            unread.push(path);
+            continue;
+        };
         if kind.is_symlink() { continue; }
         #[cfg(windows)]
         if kind.is_dir() {
@@ -156,7 +192,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if entry.metadata().is_ok_and(|m| m.file_attributes() & 0x400 != 0) { continue; }
         }
         if kind.is_dir() {
-            collect_files(&path, out);
+            collect_files(&path, out, unread);
         } else if is_audio_file(&path) {
             out.push(path);
         }
@@ -188,10 +224,10 @@ fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<
         info.album
     };
     let duration_ms = info.duration_ms;
-    let mut uri = known.cloned().unwrap_or_else(|| make_uri(&artist, &album, &title, duration_ms));
-    if existing.contains(&uri) {
-        uri = format!("{uri}:{}", path_hash(path));
-    }
+    let uri = known.cloned().unwrap_or_else(|| {
+        let uri = make_uri(&artist, &album, &title, duration_ms);
+        if existing.contains(&uri) { format!("{uri}:{}", path_hash(path)) } else { uri }
+    });
     LocalFile {
         uri,
         path: path.to_path_buf(),
@@ -203,16 +239,23 @@ fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<
 }
 
 /// Scans `folders` recursively, replaces registry entries for those folders and
-/// persists the merged registry. Returns the complete updated registry. Single
-/// audio files may stand among the folders.
-pub fn scan_and_register(folders: &[PathBuf]) -> Result<Vec<LocalFile>, SpotifyError> {
-    let existing = scan(load_registry(), folders)?;
+/// persists the merged registry. Returns the complete updated registry, and why
+/// one of the folders could not be read. Single audio files may stand among the
+/// folders.
+pub fn scan_and_register(folders: &[PathBuf]) -> Result<Scanned, SpotifyError> {
+    let (existing, missed) = scan(registry_to_update()?, folders)?;
     save_registry(&existing)?;
-    Ok(existing)
+    Ok((existing, missed))
 }
 
-fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Vec<LocalFile>, SpotifyError> {
+type Scanned = (Vec<LocalFile>, Option<SpotifyError>);
+
+fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Scanned, SpotifyError> {
     let mut paths: Vec<PathBuf> = Vec::new();
+    // A disconnected drive or a locked folder keeps what is known of it.
+    let mut unread: Vec<PathBuf> = Vec::new();
+    let mut missed: Option<SpotifyError> = None;
+    let mut read = false;
     // A single file that is gone is no reason to fail. On a disconnected drive it stays known.
     let folders: Vec<&PathBuf> = folders
         .iter()
@@ -223,22 +266,38 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Vec<LocalFi
             if folder.is_file() {
                 paths.push(folder.clone())
             }
+            read = true;
             continue;
         }
-        // A disconnected drive should not erase the previous index.
-        fs::read_dir(folder)?;
-        collect_files(folder, &mut paths);
+        if let Err(e) = fs::read_dir(folder) {
+            unread.push(folder.clone());
+            missed.get_or_insert(e.into());
+            continue;
+        }
+        read = true;
+        collect_files(folder, &mut paths, &mut unread);
+    }
+    if !read {
+        if let Some(e) = missed {
+            return Err(e);
+        }
     }
     paths.sort();
     paths.dedup();
-    let known: HashMap<PathBuf, String> = existing.iter().map(|f| (f.path.clone(), f.uri.clone())).collect();
+    let mut known: HashMap<PathBuf, String> = existing.iter().map(|f| (f.path.clone(), f.uri.clone())).collect();
     // Remove old entries that belong to the rescanned folders.
     existing.retain(|f| {
-        !folders
-            .iter()
-            .any(|folder| f.path.starts_with(folder))
+        paths.binary_search(&f.path).is_err()
+            && (unread.iter().any(|gone| f.path.starts_with(gone))
+                || !folders.iter().any(|folder| f.path.starts_with(folder)))
     });
     let mut ids: HashSet<_> = existing.iter().map(|f| f.uri.clone()).collect();
+    // Known files keep their uri, also when a new one with the same tags sorts before them.
+    for path in &paths {
+        if known.get(path).is_some_and(|uri| !ids.insert(uri.clone())) {
+            known.remove(path);
+        }
+    }
     for path in paths {
         let entry = local_file_from_path(&path, known.get(&path), &ids);
         ids.insert(entry.uri.clone());
@@ -251,7 +310,7 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Vec<LocalFi
             .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
     });
-    Ok(existing)
+    Ok((existing, missed))
 }
 
 pub fn path_for_uri(uri: &str) -> Option<PathBuf> {
@@ -378,6 +437,7 @@ mod tests {
         };
 
         let wanted = [folder.clone(), single.clone()];
+        let scan = |old: Vec<LocalFile>, folders: &[PathBuf]| scan(old, folders).map(|(files, _)| files);
         let found = scan(vec![], &wanted).unwrap();
         assert_eq!(paths(&found), paths(&scan(found.clone(), &wanted).unwrap()), "nothing comes twice");
         assert_eq!(paths(&found), [inside.clone(), single.clone()], "and its neighbour is left alone");
@@ -390,6 +450,86 @@ mod tests {
         let kept = scan(vec![away.clone()], &[away.path.clone()]).unwrap();
         assert_eq!(paths(&kept), [away.path]);
         assert!(scan(vec![], &[dir.join("missing")]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_folder_keeps_its_files_and_the_others_are_scanned() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let [here, gone] = [dir.join("here"), dir.join("gone")];
+        for folder in [&here, &gone] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("One.mp3"), b"").unwrap();
+        }
+        let wanted = [gone.clone(), here.clone()];
+        let (found, missed) = scan(vec![], &wanted).unwrap();
+        assert!(found.len() == 2 && missed.is_none());
+
+        fs::remove_dir_all(&gone).unwrap();
+        fs::write(here.join("Two.mp3"), b"").unwrap();
+        let (found, missed) = scan(found, &wanted).unwrap();
+        let mut all: Vec<_> = found.iter().map(|f| f.path.clone()).collect();
+        all.sort();
+        assert_eq!(all, [gone.join("One.mp3"), here.join("One.mp3"), here.join("Two.mp3")]);
+        assert!(missed.is_some(), "and the user hears of it");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_locked_folder_inside_keeps_its_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rustify-local-locked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let inner = dir.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("One.mp3"), b"").unwrap();
+        let (found, _) = scan(vec![], &[dir.clone()]).unwrap();
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0)).unwrap();
+        // Nothing is locked for root.
+        if fs::read_dir(&inner).is_err() {
+            assert_eq!(scan(found, &[dir.clone()]).unwrap().0.len(), 1);
+        }
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_file_does_not_take_the_uri_of_another() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-uri-{}", std::process::id())).join("Album");
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+        // The same name and folder name, so both ask for the same uri.
+        let [old, new] = [dir.join("z").join("Album"), dir.join("a").join("Album")];
+        for folder in [&old, &new] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(old.join("Song.mp3"), b"").unwrap();
+        let (found, _) = scan(vec![], &[dir.clone()]).unwrap();
+        let uri = found[0].uri.clone();
+        fs::write(new.join("Song.mp3"), b"").unwrap();
+        for _ in 0..2 {
+            let (found, _) = scan(found.clone(), &[dir.clone()]).unwrap();
+            let of = |folder: &Path| found.iter().find(|f| f.path.starts_with(folder)).unwrap().uri.clone();
+            assert_eq!(of(&old), uri);
+            assert_ne!(of(&new), uri);
+        }
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_registry_that_cannot_be_read_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-damaged-{}", std::process::id()));
+        let path = dir.join("local_files.json");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(registry_to_update_from(&path).unwrap().is_empty());
+        // Reading a folder fails on every system.
+        fs::create_dir_all(&path).unwrap();
+        assert!(registry_to_update_from(&path).is_err());
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, "[{").unwrap();
+        assert!(registry_to_update_from(&path).unwrap().is_empty());
+        assert_eq!(fs::read(path.with_extension("json.bak")).unwrap(), b"[{");
         let _ = fs::remove_dir_all(&dir);
     }
 

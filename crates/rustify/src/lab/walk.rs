@@ -1379,6 +1379,7 @@ async fn impatient() {
     w.key(Key::Char('a'), true, false);
     w.text("glass");
     w.tap(Key::Enter);
+    assert_eq!(w.desk().route, Route::Search("glass".into()), "at once, not after the pause in typing");
     w.wait().await;
     assert_eq!(w.desk().route, Route::Search("glass".into()));
     // The big player in and out.

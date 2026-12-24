@@ -974,8 +974,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 match t.phase {
                     winit::event::TouchPhase::Started => self.events.push(Event::PointerDown),
                     winit::event::TouchPhase::Moved => {}
-                    _ => {
+                    winit::event::TouchPhase::Ended => {
                         self.events.push(Event::PointerUp);
+                        self.events.push(Event::PointerLeft);
+                    }
+                    winit::event::TouchPhase::Cancelled => {
+                        self.events.push(Event::PointerCanceled);
                         self.events.push(Event::PointerLeft);
                     }
                 }
@@ -1014,7 +1018,8 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                         if let Some(t) = self.clipboard.as_mut().and_then(Clipboard::text) {
                             self.events.push(Event::Paste(t));
                         }
-                    } else {
+                    } else if !(event.repeat && k == Key::F11) {
+                        // Holding F11 would switch full screen on and off.
                         self.events.push(Event::Key(k));
                     }
                 }

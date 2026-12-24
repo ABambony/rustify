@@ -737,6 +737,7 @@ impl Desk {
             ui.ctx.set_focus(Some(r.id));
             ui.ctx.request_repaint()
         }
+        // Enter takes the focus from the field, so look at the frame before as well.
         let had = std::mem::replace(&mut self.v.searching, r.focused);
         self.v.editing |= r.focused;
         if r.focused && !had && self.v.query.trim().is_empty() {
@@ -747,7 +748,7 @@ impl Desk {
             self.v.search_history_open = false;
             self.v.search_at = Some(ui.ctx.time + 0.31)
         }
-        let submit = submit && r.focused;
+        let submit = submit && (r.focused || had);
         if !submit && self.v.search_at.is_none_or(|at| ui.ctx.time < at) {
             return;
         }

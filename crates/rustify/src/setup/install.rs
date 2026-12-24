@@ -1,5 +1,5 @@
 use crate::i18n::{tf, tr};
-use crate::updater::{version_newer, CURRENT_VERSION};
+use crate::updater::{put_back, version_newer, CURRENT_VERSION};
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
@@ -194,7 +194,7 @@ impl Locations {
         let mut saved = false;
         let mut placed = false;
         let mut created = Vec::new();
-        let result = (|| -> Result<()> {
+        let mut result = (|| -> Result<()> {
             copy_payload(source, &stage)?;
             if previous.is_some() && exe.try_exists()? {
                 crate::instance::close_running(Some(&exe))
@@ -226,7 +226,8 @@ impl Locations {
             txn.commit()?;
             Ok(())
         })();
-        if result.is_err() {
+        if let Err(e) = &result {
+            let error = e.to_string();
             for link in created {
                 let _ = fs::remove_file(link);
             }
@@ -235,7 +236,9 @@ impl Locations {
                 let _ = fs::remove_file(&exe);
             }
             if saved {
-                let _ = fs::rename(&backup, &exe);
+                if let Err(lost) = put_back(&backup, &exe) {
+                    result = Err(format!("{error}. {lost}").into())
+                }
             }
             if fresh {
                 let _ = fs::remove_dir(dir);

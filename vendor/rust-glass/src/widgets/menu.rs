@@ -63,6 +63,7 @@ impl Widget for MenuItem<'_> {
         // Press on the menu button, slide, release on an item.
         if r.rect.contains(ui.ctx.pointer_or(vec2(-1.0, -1.0)))
             && ui.ctx.input.released
+            && !ui.ctx.input.canceled
             && ui.ctx.input.press_origin != ui.ctx.pointer_or(Vec2::ZERO)
             && ui.opacity > 0.6
             && (ui.ctx.input.press_origin - ui.ctx.pointer_or(Vec2::ZERO)).length() > 12.0

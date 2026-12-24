@@ -71,7 +71,7 @@ impl Widget for Toggle<'_> {
         let before = *self.on;
         let drag = d.drag(ui.ctx, &r, ox, x0..=x1, 5.0 * k, 1.0);
         let mid = (x0 + x1) * 0.5;
-        if r.released {
+        if r.released && !ui.ctx.input.canceled {
             *self.on = drag.drop_x.map_or(!before, |x| x > mid);
         }
         if (r.focused && (ui.ctx.input.take_key(Key::Space) || ui.ctx.input.take_key(Key::Enter)))

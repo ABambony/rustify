@@ -54,6 +54,8 @@ pub enum Event {
     PointerDown,
     /// The primary button or a touch went up.
     PointerUp,
+    /// The system took the press away, so it is no click.
+    PointerCanceled,
     /// The secondary button went down.
     SecondaryDown,
     /// The mouse back (X1) button was pressed.
@@ -103,6 +105,9 @@ pub struct Input {
     pub pressed: bool,
     /// The primary button went up this frame.
     pub released: bool,
+    /// The press ended this frame without a click: the window lost focus, or the system took over
+    /// the touch. `released` is set as well.
+    pub canceled: bool,
     /// The secondary button went down this frame.
     pub secondary_clicked: bool,
     /// The mouse back button was pressed this frame.
@@ -129,6 +134,8 @@ pub struct Input {
     last_press: f64,
     /// A press and its release in the same frame: the release waits one frame.
     deferred_up: bool,
+    /// A touch leaves as it ends. Its position stays until the click has found its widget.
+    leaving: bool,
 }
 
 impl Input {
@@ -142,6 +149,7 @@ impl Input {
         self.delta = Vec2::ZERO;
         self.pressed = false;
         self.released = false;
+        self.canceled = false;
         self.secondary_clicked = false;
         self.back = false;
         self.forward = false;
@@ -152,6 +160,8 @@ impl Input {
         if std::mem::take(&mut self.deferred_up) {
             self.released = true;
             self.down = false;
+        } else if std::mem::take(&mut self.leaving) {
+            self.pointer = None;
         }
         for e in events {
             match e {
@@ -160,9 +170,12 @@ impl Input {
                         self.delta += *p - old;
                     }
                     self.pointer = Some(*p);
+                    self.leaving = false;
                 }
                 Event::PointerLeft => {
-                    if !self.down {
+                    if self.deferred_up || self.released && !self.canceled {
+                        self.leaving = true;
+                    } else if !self.down {
                         self.pointer = None;
                     }
                 }
@@ -183,6 +196,7 @@ impl Input {
                         self.down = false;
                     }
                 }
+                Event::PointerCanceled => self.cancel(),
                 Event::SecondaryDown => self.secondary_clicked = true,
                 Event::Back => self.back = true,
                 Event::Forward => self.forward = true,
@@ -197,9 +211,8 @@ impl Input {
                 Event::Modifiers(m) => self.modifiers = *m,
                 Event::Focus(f) => {
                     self.focused = *f;
-                    if !*f && self.down {
-                        self.down = false;
-                        self.released = true;
+                    if !*f {
+                        self.cancel();
                     }
                 }
             }
@@ -210,9 +223,23 @@ impl Input {
         }
     }
 
-    /// Another frame is needed to deliver everything.
+    /// Ends a press that is still held. One that was let go already stays a click.
+    fn cancel(&mut self) {
+        if self.down && !self.deferred_up {
+            self.down = false;
+            self.released = true;
+            self.canceled = true;
+        }
+    }
+
+    /// A release waits for the next frame.
     pub(crate) fn pending(&self) -> bool {
         self.deferred_up
+    }
+
+    /// Another frame is needed to deliver everything.
+    pub(crate) fn unfinished(&self) -> bool {
+        self.deferred_up || self.leaving
     }
 
     /// Returns `true` if `key` was pressed this frame and no widget took it.
@@ -250,6 +277,43 @@ mod tests {
         assert!(i.pressed && i.down && !i.released && i.pending());
         i.begin(&[], 0.016);
         assert!(!i.pressed && !i.down && i.released);
+    }
+
+    #[test]
+    fn a_touch_keeps_its_place_until_the_click() {
+        let at = vec2(1.0, 1.0);
+        // Up in a later frame, and in the frame of the press.
+        for same in [false, true] {
+            let mut i = Input::new();
+            let (down, up) = ([Event::PointerMoved(at), Event::PointerDown], [Event::PointerUp, Event::PointerLeft]);
+            if same {
+                i.begin(&[down, up].concat(), 0.0);
+                i.begin(&[], 0.016);
+            } else {
+                i.begin(&down, 0.0);
+                i.begin(&up, 0.1);
+            }
+            assert!(i.released && !i.canceled && i.pointer == Some(at) && i.unfinished(), "same frame: {same}");
+            i.begin(&[], 0.2);
+            assert!(!i.released && i.pointer.is_none() && !i.unfinished());
+        }
+    }
+
+    #[test]
+    fn a_press_that_loses_the_window_is_canceled() {
+        for end in [Event::Focus(false), Event::PointerCanceled] {
+            let mut i = Input::new();
+            i.begin(&[Event::PointerMoved(vec2(1.0, 1.0)), Event::PointerDown], 0.0);
+            i.begin(&[end], 0.1);
+            assert!(i.released && i.canceled && !i.down);
+            i.begin(&[], 0.2);
+            assert!(!i.released && !i.canceled);
+        }
+        // Let go before: a click.
+        let mut i = Input::new();
+        i.begin(&[Event::PointerDown, Event::PointerUp, Event::Focus(false)], 0.0);
+        i.begin(&[], 0.1);
+        assert!(i.released && !i.canceled);
     }
 
     #[test]

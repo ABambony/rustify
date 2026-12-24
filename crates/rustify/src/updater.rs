@@ -38,15 +38,19 @@ struct UpdateRelease {
     sha256: String,
 }
 
-fn parse_version(raw: &str) -> (u32, u32, u32) {
+/// Compares like semantic versions do: a final version comes after its previews, and numbers in
+/// their names before words.
+fn parse_version(raw: &str) -> ((u32, u32, u32), bool, Vec<(bool, u64, String)>) {
     let raw = raw.trim().trim_start_matches(['v', 'V']);
-    let core = raw.split(['-', '+']).next().unwrap_or("");
+    let raw = raw.split('+').next().unwrap_or("");
+    let (core, preview) = raw.split_once('-').map_or((raw, None), |(core, p)| (core, Some(p)));
     let mut parts = core.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
+    let mut part = || parts.next().unwrap_or(0);
+    let names = preview.into_iter().flat_map(|p| p.split('.')).map(|name| match name.parse() {
+        Ok(n) => (false, n, String::new()),
+        Err(_) => (true, 0, name.to_string()),
+    });
+    ((part(), part(), part()), preview.is_none(), names.collect())
 }
 
 pub(super) fn version_newer(latest: &str, current: &str) -> bool {
@@ -397,7 +401,7 @@ fn sh_quote(path: &Path) -> String {
 }
 
 /// Swaps the app once this process has ended. The old app is only moved aside
-/// until the new one is in place, and comes back if that fails.
+/// until the new one has started, and comes back if that fails.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 fn mac_update_script(pid: u32, new_app: &Path, target: &Path, script_dir: &Path) -> String {
     let backup = target.with_extension(format!("{}.previous", unique_suffix()));
@@ -406,19 +410,26 @@ fn mac_update_script(pid: u32, new_app: &Path, target: &Path, script_dir: &Path)
 NEW={new}
 APP={app}
 OLD={old}
+OPENED=
 while kill -0 {pid} 2>/dev/null; do sleep 0.2; done
 if [ -d "$NEW" ]; then
     mkdir -p "$(dirname "$APP")"
     if [ ! -e "$APP" ] || mv "$APP" "$OLD"; then
         if mv "$NEW" "$APP"; then
-            rm -rf "$OLD"
+            if open "$APP"; then
+                OPENED=1
+                rm -rf "$OLD"
+            fi
         else
             rm -rf "$APP"
-            [ ! -e "$OLD" ] || mv "$OLD" "$APP"
+        fi
+        if [ -e "$OLD" ]; then
+            rm -rf "$APP"
+            mv "$OLD" "$APP"
         fi
     fi
 fi
-open "$APP"
+[ -n "$OPENED" ] || open "$APP"
 rm -rf {dir}
 "#,
         new = sh_quote(new_app),
@@ -591,16 +602,30 @@ fn prune_backups(exe: &Path) {
         return;
     };
     let prefix = format!("{name}.");
+    // The names given by the updater and by Setup. Copies made by hand are called otherwise.
+    let ours = |id: &str| {
+        id.len() > 18 && id.bytes().all(|b| b.is_ascii_digit()) || uuid::Uuid::try_parse(id).is_ok()
+    };
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let file = entry.file_name();
         let Some(name) = file.to_str() else { continue };
-        if name.starts_with(&prefix) && name.ends_with(".previous") {
+        let id = name.strip_prefix(&prefix).and_then(|n| n.strip_suffix(".previous"));
+        if id.is_some_and(ours) {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// Puts the previous program back after a failed update. Where that fails as well, the error says
+/// where it is.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(super) fn put_back(backup: &Path, target: &Path) -> Result<(), String> {
+    fs::rename(backup, target)
+        .or_else(|_| fs::copy(backup, target).map(drop))
+        .map_err(|e| format!("The previous version is still in {}: {e}", backup.display()))
 }
 
 impl StagedUpdate {
@@ -612,6 +637,7 @@ impl StagedUpdate {
                 spawn,
                 user_desktop,
             } => {
+                let saved = target.exists();
                 let backup = target.with_file_name(format!(
                     "{}.{}.previous",
                     target
@@ -620,24 +646,22 @@ impl StagedUpdate {
                         .unwrap_or("Rustify"),
                     unique_suffix()
                 ));
-                if target.exists() {
+                let undo = |error: String| match put_back(&backup, target) {
+                    Err(lost) if saved => format!("{error}. {lost}"),
+                    _ => error,
+                };
+                if saved {
                     fs::rename(target, &backup).map_err(|e| format!("replace old version: {e}"))?;
                 }
                 if let Err(e) = fs::rename(stage, target) {
-                    if backup.exists() {
-                        let _ = fs::rename(&backup, target);
-                    }
-                    return Err(format!("install update: {e}"));
+                    return Err(undo(format!("install update: {e}")));
                 }
                 if let Err(e) = std::process::Command::new(spawn)
                     .arg("--replace-instance")
                     .spawn()
                 {
                     let _ = fs::remove_file(target);
-                    if backup.exists() {
-                        let _ = fs::rename(&backup, target);
-                    }
-                    return Err(format!("launch updated version: {e}"));
+                    return Err(undo(format!("launch updated version: {e}")));
                 }
                 #[cfg(target_os = "linux")]
                 if *user_desktop {
@@ -1075,6 +1099,7 @@ impl Updater {
                     }
                     Err(e) => {
                         drop(staged);
+                        ctx.toast(Some(Icon::Warning), e.as_str());
                         self.failed = Some(e);
                         self.status = tr("Couldn’t install the update").into();
                     }
@@ -1487,7 +1512,18 @@ mod tests {
         assert!(version_newer("0.2.10", "0.2.9"));
         assert!(!version_newer("v0.2.0", "0.2.0"));
         assert!(!version_newer("0.1.9", "0.2.0"));
-        assert_eq!(parse_version("v1.2.3-beta"), (1, 2, 3));
+        assert_eq!(parse_version("v1.2.3-beta").0, (1, 2, 3));
+        // Every one is newer than those before it.
+        let order = [
+            "0.1.9", "0.2.0-1", "0.2.0-alpha", "v0.2.0-alpha.1", "0.2.0-alpha.2", "0.2.0-alpha.10", "0.2.0-beta.1",
+            "0.2.0-rc.1", "v0.2.0", "0.2.1-alpha.1",
+        ];
+        for (i, a) in order.iter().enumerate() {
+            for (j, b) in order.iter().enumerate() {
+                assert_eq!(version_newer(a, b), i > j, "{a} and {b}");
+            }
+        }
+        assert!(!version_newer("0.2.0+build.2", "0.2.0"));
     }
 
     #[test]
@@ -1527,13 +1563,56 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustify-backups-{}", unique_suffix()));
         fs::create_dir_all(&dir).unwrap();
         let app = dir.join("Rustify.AppImage");
-        let old = dir.join("Rustify.AppImage.123.previous");
-        let foreign = dir.join("Editor.AppImage.123.previous");
-        for path in [&app, &old, &foreign] {
+        let id = unique_suffix();
+        let ours = [id.to_string(), uuid::Uuid::new_v4().to_string()].map(|id| dir.join(format!("Rustify.AppImage.{id}.previous")));
+        let foreign = [
+            format!("Editor.AppImage.{id}.previous"),
+            "Rustify.AppImage.before-upgrade.previous".into(),
+            "Rustify.AppImage.20261224.previous".into(),
+            "Rustify.AppImage.previous".into(),
+        ]
+        .map(|name| dir.join(name));
+        for path in ours.iter().chain(&foreign).chain([&app]) {
             fs::write(path, "x").unwrap();
         }
         prune_backups(&app);
-        assert!(app.exists() && !old.exists() && foreign.exists());
+        assert!(app.exists() && !ours.iter().any(|p| p.exists()));
+        assert!(foreign.iter().all(|p| p.exists()));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_failed_update_leaves_the_program_or_says_where_it_is() {
+        let dir = std::env::temp_dir().join(format!("rustify-undo-{}", unique_suffix()));
+        fs::create_dir_all(&dir).unwrap();
+        let (target, stage) = (dir.join("Rustify.exe"), dir.join("new.update"));
+        let update = || StagedUpdate {
+            install: StagedInstall::ReplaceExe {
+                stage: stage.clone(),
+                target: target.clone(),
+                spawn: dir.join("missing"),
+                user_desktop: false,
+            },
+            cleanup: false,
+        };
+        fs::write(&target, "old").unwrap();
+        // Nothing to install, and then a new version that does not start.
+        for start in [false, true] {
+            if start {
+                fs::write(&stage, "new").unwrap();
+            }
+            let error = update().install().unwrap_err();
+            assert!(error.starts_with(if start { "launch" } else { "install" }), "{error}");
+            assert_eq!(fs::read(&target).unwrap(), b"old");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "nothing else is left");
+        }
+        // A folder in the way: the old version stays where it is, and the error names it.
+        let backup = dir.join("backup");
+        fs::rename(&target, &backup).unwrap();
+        fs::create_dir_all(target.join("full")).unwrap();
+        assert!(put_back(&backup, &target).unwrap_err().contains(&backup.display().to_string()));
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1546,7 +1625,7 @@ mod tests {
     /// Runs the macOS helper with a stand-in for `open` and returns what is
     /// installed afterwards and how often it was opened.
     #[cfg(unix)]
-    fn run_mac_helper(new: bool, old: bool, block_move: bool) -> (Option<String>, bool, usize) {
+    fn run_mac_helper(new: bool, old: bool, block_move: bool, block_open: bool) -> (Option<String>, bool, usize) {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rustify it's-{}", unique_suffix()));
         let app = dir.join("Applications").join("Rustify.app");
@@ -1569,7 +1648,8 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         };
         let log = dir.join("opened");
-        tool("open", format!("#!/bin/sh\necho x >> {}\n", sh_quote(&log)));
+        let refuse = if block_open { "[ \"$(cat \"$1/version\")\" != new ]\n" } else { "" };
+        tool("open", format!("#!/bin/sh\necho x >> {}\n{refuse}", sh_quote(&log)));
         if block_move {
             // Moving the new app into place fails, everything else works.
             tool(
@@ -1600,10 +1680,12 @@ mod tests {
     #[test]
     fn mac_update_never_loses_the_installed_app() {
         let done = |v: &str| (Some(v.to_string()), true, 1);
-        assert_eq!(run_mac_helper(true, true, false), done("new"));
-        assert_eq!(run_mac_helper(true, false, false), done("new"));
+        assert_eq!(run_mac_helper(true, true, false, false), done("new"));
+        assert_eq!(run_mac_helper(true, false, false, false), done("new"));
         // The staged app is gone, or cannot be moved: the old one stays.
-        assert_eq!(run_mac_helper(false, true, false), done("old"));
-        assert_eq!(run_mac_helper(true, true, true), done("old"));
+        assert_eq!(run_mac_helper(false, true, false, false), done("old"));
+        assert_eq!(run_mac_helper(true, true, true, false), done("old"));
+        // The new one does not start: the old one is opened after it.
+        assert_eq!(run_mac_helper(true, true, false, true), (Some("old".into()), true, 2));
     }
 }

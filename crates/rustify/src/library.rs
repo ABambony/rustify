@@ -1226,9 +1226,11 @@ impl Desk {
         self.v.scanning = true;
         let keep: Vec<_> = self.prefs.local_folders.iter().chain(&self.prefs.local_files).map(PathBuf::from).collect();
         tokio::task::spawn_blocking(move || {
-            let mut files = local_files::load_registry();
-            files.retain(|f| !gone.iter().any(|g| f.path.starts_with(g)) || keep.iter().any(|k| f.path.starts_with(k)));
-            jobs.send(Event::Scanned(local_files::save_registry(&files).is_ok()))
+            let done = local_files::registry_to_update().and_then(|mut files| {
+                files.retain(|f| !gone.iter().any(|g| f.path.starts_with(g)) || keep.iter().any(|k| f.path.starts_with(k)));
+                local_files::save_registry(&files)
+            });
+            jobs.send(Event::Scanned(done.is_ok()))
         });
     }
     pub fn settings(&mut self, ui: &mut Ui) {

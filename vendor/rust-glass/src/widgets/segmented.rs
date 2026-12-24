@@ -107,7 +107,7 @@ impl Widget for Segmented<'_> {
                 })
                 .unwrap_or(0)
         };
-        if r.released {
+        if r.released && !ui.ctx.input.canceled {
             let p = r.pointer.map_or(d.pos.value + ox, |p| p.x);
             *self.selected = if let Some(x) = drag.drop_x {
                 nearest(x)

@@ -51,7 +51,7 @@ impl<'a> TabBar<'a> {
         let mut d = load_thumb(ctx, id);
         let drag = d.drag(ctx, &r, ox, at(0)..=at(n - 1), 10.0, 0.30 / 0.405);
         let nearest = |x: f32| (((x - at(0)) / pitch).round().max(0.0) as usize).min(n - 1);
-        if r.released {
+        if r.released && !ctx.input.canceled {
             let p = r.pointer.map_or(d.pos.value, |p| p.x - ox);
             *self.selected = nearest(drag.drop_x.unwrap_or(p));
         }

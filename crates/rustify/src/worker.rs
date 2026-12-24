@@ -355,9 +355,8 @@ impl Jobs {
         let j = self.clone();
         tokio::task::spawn_blocking(move || {
             let paths: Vec<_> = dirs.into_iter().map(PathBuf::from).collect();
-            j.send(Event::Scanned(
-                local_files::scan_and_register(&paths).is_ok(),
-            ));
+            let done = local_files::scan_and_register(&paths);
+            j.send(Event::Scanned(done.is_ok_and(|(_, missed)| missed.is_none())));
         });
     }
     pub fn pick_folder(&self) {

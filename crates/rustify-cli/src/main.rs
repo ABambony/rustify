@@ -445,7 +445,10 @@ async fn main() {
                 usage();
             }
             let result: Result<(), rustify_core::SpotifyError> = (|| {
-                let files = rustify_core::local_files::scan_and_register(&folders)?;
+                let (files, missed) = rustify_core::local_files::scan_and_register(&folders)?;
+                if let Some(e) = missed {
+                    eprintln!("local-scan: not every folder could be read: {e}");
+                }
                 let mut prefs = rustify_core::user_data::load_preferences();
                 for f in &folders {
                     let s = f.to_string_lossy().to_string();
