@@ -46,6 +46,9 @@ impl Desk {
         let strip_mode = song.is_some() && !pane_mode && !mix_editor;
         let peek = ctx.animate_bool(Id::new("side-peek"), strip_mode && self.v.side_peek, Tuning::SMOOTH).max(0.);
         let closed = if strip_mode { lerp(sidebar::STRIP, sidebar::PEEK, peek) } else { 0. };
+        // Hovering the closed strip grows it over the page edge; only an opened
+        // panel resizes the page and its scroll bar.
+        let reserved = if strip_mode { sidebar::STRIP } else { 0. };
         let most = s.width() - 3. * gap - PAGE_MIN - if song.is_some() { sidebar::STRIP } else { 0. };
         let (edge, room) = self.fit_library(ctx, most, pane_mode || mix_editor);
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
@@ -79,7 +82,7 @@ impl Desk {
         } else if pane_mode && !covers {
             side.left()
         } else {
-            s.right() - closed
+            s.right() - reserved
         };
         let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) };
         self.v.floating = [Rect { min: vec2(0., bottom), max: s.max }, if covers && pane_mode && !mix_editor { side } else { Rect::default() }];
