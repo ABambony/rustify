@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(windows)]
 use windows::Win32::{
@@ -49,7 +49,44 @@ pub fn native_frame(w: &Window, enabled: bool) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn native_frame(w: &Window, _enabled: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindowStyleMask, NSWindowTitleVisibility,
+        NSWindowToolbarStyle,
+    };
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Ok(handle) = w.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+        return;
+    };
+    unsafe {
+        let view = &*raw.ns_view.as_ptr().cast::<NSView>();
+        let Some(window) = view.window() else {
+            return;
+        };
+        let mask = window.styleMask();
+        if !mask.contains(NSWindowStyleMask::FullSizeContentView) {
+            window.setStyleMask(mask | NSWindowStyleMask::FullSizeContentView);
+        }
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
+        if window.toolbar().is_none() {
+            let toolbar = NSToolbar::new(mtm);
+            window.setToolbar(Some(&toolbar));
+        }
+        window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn native_frame(_w: &Window, _enabled: bool) {}
 
 #[cfg(windows)]

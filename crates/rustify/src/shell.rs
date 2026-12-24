@@ -175,10 +175,14 @@ impl Desk {
             g,
             hint.or(color).unwrap_or(0x9a60ac),
         );
-        let top = if self.v.fullscreen || !cfg!(windows) {
+        let top = if self.v.fullscreen {
             12.
-        } else {
+        } else if cfg!(windows) {
             42.
+        } else if cfg!(target_os = "macos") {
+            38.
+        } else {
+            12.
         };
         let compact_target = w < 1010. || self.extra.compact;
         let fold = ctx
