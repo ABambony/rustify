@@ -1443,6 +1443,7 @@ impl Engine {
     /// track is fetched again instead of failing every time.
     fn open_cached(&self, uri: &str) -> Option<(u32, StreamDecoder)> {
         let (format, file) = self.cache.open(uri)?;
+        self.cache.touch(uri);
         match cached_decoder(file) {
             Ok(decoder) => {
                 Some((format, decoder))
