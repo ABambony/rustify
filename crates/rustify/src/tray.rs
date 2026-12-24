@@ -758,8 +758,11 @@ mod imp {
 }
 
 #[cfg(windows)]
+pub(crate) mod thumbnail;
+
+#[cfg(windows)]
 mod imp {
-    use super::Command;
+    use super::{thumbnail, Command};
     use crate::i18n::tr;
     use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use rust_glass::winit::window::Window;
@@ -781,8 +784,9 @@ mod imp {
                     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW,
                     PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
                     TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
-                    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_GETICON,
-                    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+                    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND,
+                    WM_GETICON, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
+                    WM_RBUTTONUP,
                 },
             },
         },
@@ -795,6 +799,7 @@ mod imp {
 
     static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
     static HICON_RAW: AtomicIsize = AtomicIsize::new(0);
+    static BUTTON_CREATED: AtomicU32 = AtomicU32::new(0);
     static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
     static ACTIVE: AtomicBool = AtomicBool::new(false);
     static EXITING: AtomicBool = AtomicBool::new(false);
@@ -962,6 +967,16 @@ mod imp {
         id: usize,
         _: usize,
     ) -> LRESULT {
+        if msg == WM_COMMAND {
+            if let Some(command) = thumbnail::command(wp) {
+                push(command);
+                return LRESULT(0);
+            }
+        }
+        let created = BUTTON_CREATED.load(Ordering::Relaxed);
+        if created != 0 && msg == created {
+            thumbnail::created(window);
+        }
         if msg == CALLBACK && wp.0 as u32 == TRAY_ID {
             match lp.0 as u32 {
                 WM_LBUTTONUP | WM_LBUTTONDBLCLK => show_window(window.0 as isize),
@@ -977,10 +992,11 @@ mod imp {
         }
         let taskbar = TASKBAR_CREATED.load(Ordering::Relaxed);
         if taskbar != 0 && msg == taskbar {
-            add_icon();
+            ACTIVE.store(add_icon(), Ordering::Relaxed);
             return LRESULT(0);
         }
         if msg == WM_NCDESTROY {
+            thumbnail::reset();
             let _ = RemoveWindowSubclass(window, Some(tray_proc), id);
         }
         DefSubclassProc(window, msg, wp, lp)
@@ -1013,13 +1029,14 @@ mod imp {
         }
         HWND_RAW.store(hwnd.0 as isize, Ordering::Relaxed);
         HICON_RAW.store(icon.0 as isize, Ordering::Relaxed);
+        BUTTON_CREATED.store(thumbnail::register(), Ordering::Relaxed);
         let created = wide("TaskbarCreated");
         let message = unsafe { RegisterWindowMessageW(PCWSTR(created.as_ptr())) };
         TASKBAR_CREATED.store(message, Ordering::Relaxed);
-        if add_icon() {
-            let _ = unsafe { SetWindowSubclass(hwnd, Some(tray_proc), SUBCLASS_ID, 0) };
+        // The taskbar thumbnail works even if the notification icon is unavailable.
+        if unsafe { SetWindowSubclass(hwnd, Some(tray_proc), SUBCLASS_ID, 0) }.as_bool() {
             WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
-            ACTIVE.store(true, Ordering::Relaxed);
+            ACTIVE.store(add_icon(), Ordering::Relaxed);
         }
     }
 
@@ -1028,6 +1045,7 @@ mod imp {
     }
 
     pub fn status(tip: &str, playing: bool) {
+        thumbnail::status(Some(playing));
         PLAYING.store(playing, Ordering::Relaxed);
         let changed = TIP
             .lock()
@@ -1065,18 +1083,23 @@ mod imp {
     }
 
     pub fn shutdown() {
+        thumbnail::reset();
         if ACTIVE.swap(false, Ordering::Relaxed) {
             let data = icon_data();
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &data);
-                let _ = RemoveWindowSubclass(
-                    hwnd(HWND_RAW.load(Ordering::Relaxed)),
-                    Some(tray_proc),
-                    SUBCLASS_ID,
-                );
             }
         }
+        let raw = HWND_RAW.swap(0, Ordering::Relaxed);
+        if raw != 0 {
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd(raw), Some(tray_proc), SUBCLASS_ID);
+            }
+        }
+        WINDOW.take();
     }
 
-    pub fn refresh_language() {}
+    pub fn refresh_language() {
+        thumbnail::refresh();
+    }
 }
