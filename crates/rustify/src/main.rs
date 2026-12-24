@@ -597,6 +597,7 @@ impl App for Rustify {
             }
             if self.mini.active() {
                 drew_mini = true;
+                d.apply_look(ctx);
                 if let Some(action) = d.mini_ui(ctx, self.glow.unwrap(), self.mini.lyrics_open()) {
                     if action == mini::MiniAction::Restore {
                         if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
@@ -672,10 +673,10 @@ impl App for Rustify {
         if let Some(d) = self.desk.as_mut() {
             if p.is_dir() {
                 d.add_folder(p.to_string_lossy().into_owned());
-                d.go(Route::Files)
+                d.go_local()
             } else if local_files::is_audio_file(p) {
                 d.add_file(p);
-                d.go(Route::Files)
+                d.go_local()
             } else {
                 ctx.toast(Some(Icon::Warning), tr("This file type can’t be played"))
             }

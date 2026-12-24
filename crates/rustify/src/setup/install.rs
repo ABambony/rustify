@@ -14,6 +14,8 @@ use windows::{
 use windows_registry::{Transaction, CURRENT_USER};
 
 const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustify";
+/// Whether Setup created the folder. One that was there before stays after an uninstall.
+const OWN_FOLDER: &str = "CreatedFolder";
 const TRAILER: &[u8; 16] = b"Rustify.Setup.v1";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -248,6 +250,9 @@ impl Locations {
             key.set_u32("NoModify", 1)?;
             key.set_u32("NoRepair", 1)?;
             key.set_u32("DesktopShortcut", self.desktop.is_some() as u32)?;
+            if previous.is_none() {
+                key.set_u32(OWN_FOLDER, fresh as u32)?;
+            }
             drop(key);
             txn.commit()?;
             Ok(())
@@ -330,7 +335,11 @@ fn remove_installed() -> Result<()> {
     if !installed(&exe) {
         return Err(tr("This copy is not the installed version.").into());
     }
-    let locations = Locations::user(desktop_selected())?;
+    // Setup may have failed to remove a shortcut on the desktop that is no longer wanted, so look
+    // there in any case. Only one that starts this copy is removed.
+    let locations = Locations::user(true).or_else(|_| Locations::user(false))?;
+    // Copies installed before this was noted keep the old behavior.
+    let own_folder = CURRENT_USER.open(KEY).and_then(|k| k.get_u32(OWN_FOLDER)).unwrap_or(1) != 0;
     let helper = folder(&FOLDERID_System)?.join(r"WindowsPowerShell\v1.0\powershell.exe");
     let retired = exe.with_file_name(format!("{}.uninstall", uuid::Uuid::new_v4()));
     fs::rename(&exe, &retired)?;
@@ -339,17 +348,20 @@ fn remove_installed() -> Result<()> {
         return Err(e.into());
     }
     // The running image stays locked until this window exits. Pass paths as
-    // data, and remove only our renamed image and its now-empty directory.
+    // data, and remove only our renamed image and the directory Setup made, if it is empty now.
     let cleanup = Command::new(helper)
         .args(["-NoProfile", "-NonInteractive", "-Command", r#"
             Wait-Process -Id $env:RUSTIFY_PARENT -ErrorAction SilentlyContinue
             for ($i=0; $i -lt 50; $i++) {
                 try { [IO.File]::Delete($env:RUSTIFY_RETIRED); break } catch { Start-Sleep -Milliseconds 200 }
             }
-            try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($env:RUSTIFY_RETIRED), $false) } catch {}
+            if ($env:RUSTIFY_OWN_FOLDER -eq '1') {
+                try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($env:RUSTIFY_RETIRED), $false) } catch {}
+            }
         "#])
         .env("RUSTIFY_PARENT", std::process::id().to_string())
         .env("RUSTIFY_RETIRED", &retired)
+        .env("RUSTIFY_OWN_FOLDER", if own_folder { "1" } else { "0" })
         .current_dir(std::env::temp_dir())
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .spawn();
@@ -397,6 +409,7 @@ mod tests {
             assert!(locations.menu.is_file() && !desktop.exists());
             let key = CURRENT_USER.open(&locations.key)?;
             assert_eq!(key.get_string("DisplayVersion")?, CURRENT_VERSION);
+            assert_eq!(key.get_u32(OWN_FOLDER)?, 0, "the folder was there before");
             assert_eq!(
                 key.get_string("UninstallString")?,
                 format!("\"{}\" --uninstall", exe.display())
@@ -412,6 +425,7 @@ mod tests {
             fs::write(&setup, payload)?;
             locations.install(&setup, &dir)?;
             assert_eq!(fs::read(&exe)?, payload);
+            assert_eq!(CURRENT_USER.open(&locations.key)?.get_u32(OWN_FOLDER)?, 0, "a repair does not claim it");
             assert!(desktop.is_file());
             {
                 let _apt = apartment()?;
@@ -433,6 +447,7 @@ mod tests {
             locations.install(&setup, &moved)?;
             let exe = moved.join("Rustify.exe");
             assert_eq!(fs::read(&exe)?, payload);
+            assert_eq!(CURRENT_USER.open(&locations.key)?.get_u32(OWN_FOLDER)?, 1);
             assert_eq!(fs::read(tmp.join("Unplugged").join("Rustify.exe"))?, payload, "the old copy is left alone");
             let _apt = apartment()?;
             assert!(same_target(&link_target(&locations.menu)?, &exe));

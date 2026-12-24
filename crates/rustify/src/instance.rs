@@ -15,7 +15,7 @@ fn player_file(path: &std::path::Path) -> bool {
 }
 
 #[cfg(windows)]
-pub use imp::close_running;
+pub use imp::{close_running, mark};
 pub use imp::Guard;
 
 pub enum Start {
@@ -56,7 +56,7 @@ mod imp {
         path::{Path, PathBuf},
     };
     use windows::{
-        core::{BOOL, HSTRING, PWSTR},
+        core::{w, BOOL, HSTRING, PCWSTR, PWSTR},
         Win32::{
             Foundation::{
                 CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM,
@@ -69,14 +69,17 @@ mod imp {
                 PROCESS_TERMINATE,
             },
             UI::WindowsAndMessaging::{
-                BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
+                BringWindowToTop, EnumWindows, GetForegroundWindow, GetPropW, GetWindowTextW,
                 GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-                SetForegroundWindow, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW, WM_CLOSE,
+                SetForegroundWindow, SetPropW, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW,
+                WM_CLOSE,
             },
         },
     };
 
     const MUTEX: &str = "Local\\Rustify.Player.v1";
+    /// Set on the window of the player, whatever its file is called.
+    const MARK: PCWSTR = w!("Rustify.Player.v1");
 
     pub struct Guard(Option<HANDLE>);
 
@@ -107,6 +110,11 @@ mod imp {
         }
     }
 
+    /// Lets other copies know the window of this one.
+    pub fn mark(hwnd: isize) {
+        let _ = unsafe { SetPropW(HWND(hwnd as _), MARK, Some(HANDLE(1 as _))) };
+    }
+
     struct Search {
         visible: bool,
         found: Vec<HWND>,
@@ -115,7 +123,7 @@ mod imp {
     /// Whether a program is a copy of Rustify. A window title is not enough: a
     /// folder or a web page called "Rustify" has the same one.
     fn is_player(pid: u32) -> bool {
-        // A portable copy may have been given any name, but starts from the same file.
+        // Copies older than the mark. One may have been given any name, but starts from the same file.
         let same = |path: &Path| {
             std::env::current_exe().is_ok_and(|own| normalized(&own) == normalized(path))
         };
@@ -132,7 +140,7 @@ mod imp {
         let len = GetWindowTextW(hwnd, &mut text);
         if len > 0
             && String::from_utf16_lossy(&text[..len as usize]) == "Rustify"
-            && is_player(window_pid(hwnd))
+            && (!GetPropW(hwnd, MARK).is_invalid() || is_player(window_pid(hwnd)))
             && !search.found.contains(&hwnd)
         {
             search.found.push(hwnd);

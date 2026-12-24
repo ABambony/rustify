@@ -2,7 +2,8 @@
 """Keep Linux packaging metadata in sync with the workspace version.
 
 Updates:
-  - packaging/aur/PKGBUILD (version, metadata hashes, optional source tarball hash)
+  - packaging/aur/PKGBUILD (metadata hashes; version and source tarball hash together, only
+    with --source-sha256)
   - packaging/aur/.SRCINFO
   - copies of the desktop file and AppStream metainfo for AUR and Flatpak
   - packaging/linux/io.github.davidonchik.Rustify.metainfo.xml release entry
@@ -141,6 +142,11 @@ def render_srcinfo(pkgbuild: dict[str, str | list[str]]) -> str:
 def update_aur(version: str, source_sha: str | None) -> list[str]:
     path = AUR_DIR / "PKGBUILD"
     text = path.read_text(encoding="utf-8")
+    packaged = parse_pkgbuild(text).get("pkgver")
+    if not source_sha and packaged != version:
+        # The checksum in there is that of the packaged archive, so its version has to stay too.
+        print(f"PKGBUILD stays at {packaged}; pass --source-sha256 to change its version")
+        version = str(packaged)
 
     text, count = re.subn(
         r"^pkgver=.*$", f"pkgver={version}", text, count=1, flags=re.M

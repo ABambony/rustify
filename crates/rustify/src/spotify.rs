@@ -11,10 +11,16 @@ const TOP: f32 = 64.;
 const BAR: f32 = 80.;
 /// From the edge of the page panel to what is on it.
 pub const SIDE: f32 = 24.;
-pub const PANEL: Color = Color::hex(0x121212);
-pub const RAISED: Color = Color::hex(0x1f1f1f);
-const HOVERED: Color = Color::hex(0x2a2a2a);
 const BLACK: Color = Color::hex(0);
+
+/// Color of the panels.
+pub fn panel_color() -> Color {
+    css::active().panel.unwrap_or(css::PANEL)
+}
+/// Color of a card on a panel.
+pub fn card_color() -> Color {
+    css::active().surface_bg.unwrap_or(css::CARD)
+}
 
 /// Size of the cover in a page head that is `w` wide.
 pub fn head_cover(w: f32) -> f32 {
@@ -23,7 +29,7 @@ pub fn head_cover(w: f32) -> f32 {
     if w < 600. { 115. } else if w < 860. { 162. } else { 208. }
 }
 fn slab(id: &str, a: Rect) -> Panel {
-    let plain = Material { tint: Some(PANEL), shadow: 0., ..Material::REGULAR };
+    let plain = Material { tint: Some(panel_color()), shadow: 0., ..Material::REGULAR };
     Panel::new(id, a).padding(0.).corner(8.).material(plain)
 }
 
@@ -49,8 +55,11 @@ impl Desk {
         // Hovering the closed strip grows it over the page edge; only an opened
         // panel resizes the page and its scroll bar.
         let reserved = if strip_mode { sidebar::STRIP } else { 0. };
-        let most = s.width() - 3. * gap - PAGE_MIN - if song.is_some() { sidebar::STRIP } else { 0. };
-        let (edge, room) = self.fit_library(ctx, most, pane_mode || mix_editor);
+        let edge_strip = if song.is_some() { sidebar::STRIP } else { 0. };
+        let most = s.width() - 3. * gap - PAGE_MIN - edge_strip;
+        // The panel opens in place of the strip.
+        let side = if pane_mode { Some(self.side_width() + gap - edge_strip) } else { mix_editor.then_some(t.side + gap) };
+        let (edge, room) = self.fit_library(ctx, most, side);
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
         let expand = slide(ctx, "expand", self.v.expanded);
@@ -248,18 +257,19 @@ impl Desk {
             _ => None,
         };
         let home = matches!(self.route, Route::Home(_));
+        let panel = panel_color();
         let (tint, head) = match (art, page.as_deref()) {
             (Some(_), Some(p)) if p.playback().is_some_and(|p| p.1 == LIKED) => (Color::hex(0x5038a0), SIDE * 2. + head_cover(a.width() - 2. * SIDE)),
             (Some(art), Some(p)) => (self.cover_color(Some((art, p.color()))), SIDE * 2. + head_cover(a.width() - 2. * SIDE)),
-            _ if home => (self.cover_color(self.audio.now_playing.as_ref().map(|t| (&t.art, t.color))).lerp(PANEL, 0.45), 0.),
-            _ => (PANEL, 0.),
+            _ if home => (self.cover_color(self.audio.now_playing.as_ref().map(|t| (&t.art, t.color))).lerp(panel, 0.45), 0.),
+            _ => (panel, 0.),
         };
         let mut channel = |n: u8, v: f32| ctx.animate(Id::new(("page-tint", n)), v, Tuning::SMOOTH);
         let tint = Color::rgb(channel(0, tint.r), channel(1, tint.g), channel(2, tint.b));
         let scrolled = self.v.page_scroll;
         // In the background, which is below the page whichever of the two was drawn first.
         let mut p = ctx.background();
-        p.fill(a, 8., PANEL.fade(shown));
+        p.fill(a, 8., panel.fade(shown));
         let inside = p.add_mask(a, 8., false, Feather::default());
         p.with_mask(inside, |p| {
             let mut shade = |y: f32, h: f32, from: Color, to: Color| {
@@ -274,12 +284,12 @@ impl Desk {
                 // with the dark page colour fading in below it.
                 let header = SIDE + 6. + head_cover(a.width() - 2. * SIDE) + 22.;
                 shade(0., header, Color::hex(0x565656), Color::hex(0x2b2b2b));
-                shade(header, 230., Color::hex(0x202020), PANEL);
+                shade(header, 230., Color::hex(0x202020), panel);
             } else if head > 0. {
                 shade(0., head + 1., tint, half);
-                shade(head, 233., half, PANEL)
+                shade(head, 233., half, panel)
             } else {
-                shade(0., 332., tint, PANEL)
+                shade(0., 332., tint, panel)
             }
         })
     }
@@ -293,7 +303,7 @@ impl Desk {
             let b = sub(a, x, 8., 48., 48.);
             let (r, h) = hit(ui, "Home", b, tr("Home"));
             let on = matches!(self.route, Route::Home(_));
-            ui.painter().fill(b.expand(h), Corner::Capsule, RAISED.lerp(HOVERED, h));
+            ui.painter().fill(b.expand(h), Corner::Capsule, card_color().lerp(WHITE, 0.05 * h));
             ui.painter().icon(b.center(), 24., Icon::Home, if on { text_color() } else { muted_color().lerp(text_color(), h) });
             if r.clicked() {
                 self.visit(Route::home())
@@ -451,6 +461,7 @@ impl Desk {
         let one = sizes.into_iter().find(|s| ui.ctx.measure(title, *s, Weight::Black).x <= w);
         let l = clamp(ui, title, one.unwrap_or(sizes[2]), Weight::Black, w, if one.is_some() { 1 } else { 2 });
         let y = a.bottom() - below - l.size.y;
+        mark_heading(ui, rect(b.left(), y, w, l.size.y), title);
         ui.painter().text(vec2(b.left(), y.round()), &l, text_color());
         let mut x = 0.;
         if verified {
