@@ -72,7 +72,9 @@
  "Play or pause": "Odtwórz lub wstrzymaj",
  "PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.": "Zasoby PlayPlay autorstwa SpotiRip-Lossless, CC BY-NC-SA 4.0.",
  "Playback": "Odtwarzanie",
- "Shortcuts in other windows": "Skróty w innych oknach",
+ "Remove these files from the list": "Usuń te pliki z listy",
+ "Separate files: {count}": "Pojedyncze pliki: {count}",
+ "This file type can’t be played": "Tego typu pliku nie można odtworzyć",
  "This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.": "Nie można odtworzyć tego utworu na Twoim koncie. Może być ograniczony ustawieniem treści dla dorosłych, niedostępny w Twoim regionie lub wymagać Premium.",
  "Playback will stop and you’ll be signed out on this device.": "Odtwarzanie się zatrzyma, a Ty zostaniesz wylogowany na tym urządzeniu.",
  "Playing": "Odtwarzanie",
@@ -241,7 +243,6 @@
  "Music selected": "Muzyka wybrana",
  "Starting your set": "Uruchamianie setu",
  "Set started": "Set rozpoczęty",
- "Used by another program: {keys}": "Używane przez inny program: {keys}",
  "{s}s": "{s} s",
  "{m}m {s}s": "{m} min {s} s",
  "This artist is blocked.": "Ten wykonawca jest zablokowany.",
@@ -691,5 +692,7 @@
  "Couldn't create the download folder: {error}": "Nie udało się utworzyć folderu pobierania: {error}",
  "Cancel": "Anuluj",
  "Downloads": "Pobrane",
- "Some tracks can't be downloaded on your account.": "Niektórych utworów nie można pobrać na Twoim koncie."
+ "Some tracks can't be downloaded on your account.": "Niektórych utworów nie można pobrać na Twoim koncie.",
+ "Shortcuts in other windows": "Skróty w innych oknach",
+ "Used by another program: {keys}": "Używane przez inny program: {keys}"
 }

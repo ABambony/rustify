@@ -72,7 +72,9 @@
  "Play or pause": "Abspielen oder pausieren",
  "PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.": "PlayPlay-Ressourcen von SpotiRip-Lossless, CC BY-NC-SA 4.0.",
  "Playback": "Wiedergabe",
- "Shortcuts in other windows": "Tastenkürzel in anderen Fenstern",
+ "Remove these files from the list": "Diese Dateien aus der Liste entfernen",
+ "Separate files: {count}": "Einzelne Dateien: {count}",
+ "This file type can’t be played": "Dieser Dateityp kann nicht wiedergegeben werden",
  "This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.": "Dieser Titel kann auf deinem Konto nicht wiedergegeben werden. Er ist möglicherweise durch die Einstellung für explizite Inhalte eingeschränkt, in deiner Region nicht verfügbar oder erfordert Premium.",
  "Playback will stop and you’ll be signed out on this device.": "Die Wiedergabe wird beendet und du wirst auf diesem Gerät abgemeldet.",
  "Playing": "Wird abgespielt",
@@ -241,7 +243,6 @@
  "Music selected": "Musik ausgewählt",
  "Starting your set": "Set wird gestartet",
  "Set started": "Set gestartet",
- "Used by another program: {keys}": "Von einem anderen Programm belegt: {keys}",
  "{s}s": "{s} s",
  "{m}m {s}s": "{m} Min. {s} s",
  "This artist is blocked.": "Dieser Künstler ist blockiert.",
@@ -691,5 +692,7 @@
  "Couldn't create the download folder: {error}": "Download-Ordner konnte nicht erstellt werden: {error}",
  "Cancel": "Abbrechen",
  "Downloads": "Downloads",
- "Some tracks can't be downloaded on your account.": "Einige Titel können mit deinem Konto nicht heruntergeladen werden."
+ "Some tracks can't be downloaded on your account.": "Einige Titel können mit deinem Konto nicht heruntergeladen werden.",
+ "Shortcuts in other windows": "Tastenkürzel in anderen Fenstern",
+ "Used by another program: {keys}": "Von einem anderen Programm belegt: {keys}"
 }

@@ -1029,6 +1029,16 @@ impl Desk {
                 self.forget_folder(path)
             }
         }
+        let files = self.prefs.local_files.len();
+        if files > 0 {
+            let a = row(ui, 36.);
+            let label = tf("Separate files: {count}", &[("count", &files.to_string())]);
+            ui.painter().icon(vec2(a.left() + 14., a.center().y), 17., Icon::Music, muted_color());
+            text(ui, sub(a, 34., 0., a.width() - 76., 36.), &label, 14., Weight::Regular, muted_color());
+            if !self.v.scanning && icon(ui, "remove-files", sub(a, a.width() - 34., 1., 34., 34.), Icon::Close, tr("Remove these files from the list"), false) {
+                self.forget_files()
+            }
+        }
         ui.space(8.);
         let a = row(ui, 36.);
         if pill(ui, "add", sub(a, 0., 0., 126., 36.), tr("Add folder"), Some(Icon::Plus), false) {
@@ -1060,14 +1070,21 @@ impl Desk {
     }
     fn forget_folder(&mut self, path: &str) {
         self.prefs.local_folders.retain(|p| p != path);
+        self.forget(vec![path.into()])
+    }
+    fn forget_files(&mut self) {
+        let files = std::mem::take(&mut self.prefs.local_files);
+        self.forget(files.into_iter().map(PathBuf::from).collect())
+    }
+    /// Takes what is in `gone` from the list, except for what another entry still covers.
+    fn forget(&mut self, gone: Vec<PathBuf>) {
         self.save();
-        let root = PathBuf::from(path);
         let jobs = self.jobs.clone();
         self.v.scanning = true;
-        let keep: Vec<_> = self.prefs.local_folders.iter().map(PathBuf::from).collect();
+        let keep: Vec<_> = self.prefs.local_folders.iter().chain(&self.prefs.local_files).map(PathBuf::from).collect();
         tokio::task::spawn_blocking(move || {
             let mut files = local_files::load_registry();
-            files.retain(|f| !f.path.starts_with(&root) || keep.iter().any(|k| f.path.starts_with(k)));
+            files.retain(|f| !gone.iter().any(|g| f.path.starts_with(g)) || keep.iter().any(|k| f.path.starts_with(k)));
             jobs.send(Event::Scanned(local_files::save_registry(&files).is_ok()))
         });
     }

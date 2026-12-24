@@ -120,6 +120,9 @@ pub struct Preferences {
     /// Folders scanned for local audio files.
     #[serde(default)]
     pub local_folders: Vec<String>,
+    /// Single audio files outside of these folders.
+    #[serde(default)]
+    pub local_files: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -136,7 +139,33 @@ impl Default for Preferences {
             last_position_ms: 0,
             last_account: String::new(),
             local_folders: Vec::new(),
+            local_files: Vec::new(),
         }
+    }
+}
+
+impl Preferences {
+    fn same_folder(a: &str, b: &str) -> bool {
+        if cfg!(any(windows, target_os = "macos")) { a.eq_ignore_ascii_case(b) } else { a == b }
+    }
+
+    /// Notes one audio file. `false` when it is known, or a folder has it anyway.
+    pub fn add_local_file(&mut self, path: &Path) -> bool {
+        let known = self.local_folders.iter().any(|f| path.starts_with(f)) || self.local_files.iter().any(|f| Path::new(f) == path);
+        if !known {
+            self.local_files.push(path.to_string_lossy().into_owned())
+        }
+        !known
+    }
+
+    /// Notes a folder, which takes over the single files in it.
+    pub fn add_local_folder(&mut self, path: String) -> bool {
+        self.local_files.retain(|f| !Path::new(f).starts_with(&path));
+        let known = self.local_folders.iter().any(|x| Self::same_folder(x, &path));
+        if !known {
+            self.local_folders.push(path)
+        }
+        !known
     }
 }
 
@@ -174,6 +203,20 @@ pub fn save_preferences(prefs: &Preferences) {
 mod tests {
     use super::*;
     use crate::catalog::Track;
+
+    #[test]
+    fn a_folder_takes_over_its_single_files() {
+        let mut prefs = Preferences::default();
+        assert!(prefs.add_local_folder("/music".into()));
+        assert!(!prefs.add_local_file(Path::new("/music/a.mp3")));
+        assert!(prefs.add_local_file(Path::new("/other/b.mp3")));
+        assert!(!prefs.add_local_file(Path::new("/other/b.mp3")));
+        assert!(prefs.add_local_file(Path::new("/others/c.mp3")));
+        assert!(prefs.add_local_folder("/other".into()));
+        assert_eq!(prefs.local_files, ["/others/c.mp3"]);
+        assert!(!prefs.add_local_folder("/other".into()));
+        assert_eq!(prefs.local_folders, ["/music", "/other"]);
+    }
 
     #[test]
     fn liked_roundtrip_and_missing_file() {

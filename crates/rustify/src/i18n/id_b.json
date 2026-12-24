@@ -72,7 +72,9 @@
  "Play or pause": "Putar atau jeda",
  "PlayPlay resources by SpotiRip-Lossless, CC BY-NC-SA 4.0.": "Sumber daya PlayPlay oleh SpotiRip-Lossless, CC BY-NC-SA 4.0.",
  "Playback": "Pemutaran",
- "Shortcuts in other windows": "Pintasan di jendela lain",
+ "Remove these files from the list": "Hapus file-file ini dari daftar",
+ "Separate files: {count}": "File terpisah: {count}",
+ "This file type can’t be played": "Jenis file ini tidak dapat diputar",
  "This track can’t be played on your account. It may be restricted by explicit-content settings, unavailable in your region, or require Premium.": "Trek ini tidak bisa diputar di akun Anda. Mungkin dibatasi setelan konten eksplisit, tidak tersedia di wilayah Anda, atau memerlukan Premium.",
  "Playback will stop and you’ll be signed out on this device.": "Pemutaran akan berhenti dan Anda akan keluar dari perangkat ini.",
  "Playing": "Sedang diputar",
@@ -347,7 +349,6 @@
  "Music selected": "Musik dipilih",
  "Starting your set": "Memulai set Anda",
  "Set started": "Set dimulai",
- "Used by another program: {keys}": "Digunakan oleh program lain: {keys}",
  "{s}s": "{s} dtk",
  "{m}m {s}s": "{m} mnt {s} dtk",
  "5 seconds back or ahead": "5 detik mundur atau maju",
@@ -698,5 +699,7 @@
  "Couldn't download this track. Check your connection and try again.": "Tidak dapat mengunduh lagu ini. Periksa koneksi Anda dan coba lagi.",
  "Couldn't create the download folder: {error}": "Tidak dapat membuat folder unduhan: {error}",
  "Downloads": "Unduhan",
- "Some tracks can't be downloaded on your account.": "Beberapa lagu tidak dapat diunduh di akun Anda."
+ "Some tracks can't be downloaded on your account.": "Beberapa lagu tidak dapat diunduh di akun Anda.",
+ "Shortcuts in other windows": "Pintasan di jendela lain",
+ "Used by another program: {keys}": "Digunakan oleh program lain: {keys}"
 }

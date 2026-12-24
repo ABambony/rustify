@@ -650,11 +650,16 @@ impl App for Rustify {
         }
         self.mini.finish_frame(ctx, drew_mini);
     }
-    fn file_dropped(&mut self, _: &mut Context, p: &std::path::Path) {
+    fn file_dropped(&mut self, ctx: &mut Context, p: &std::path::Path) {
         if let Some(d) = self.desk.as_mut() {
             if p.is_dir() {
                 d.add_folder(p.to_string_lossy().into_owned());
                 d.go(Route::Files)
+            } else if local_files::is_audio_file(p) {
+                d.add_file(p);
+                d.go(Route::Files)
+            } else {
+                ctx.toast(Some(Icon::Warning), tr("This file type can’t be played"))
             }
         }
     }

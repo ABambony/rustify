@@ -1295,20 +1295,25 @@ impl Desk {
     pub fn scan(&mut self) {
         if !self.v.scanning {
             self.v.scanning = true;
-            self.jobs.scan(self.prefs.local_folders.clone())
+            let paths = self.prefs.local_folders.iter().chain(&self.prefs.local_files);
+            self.jobs.scan(paths.cloned().collect())
         }
+    }
+    /// Adds one audio file, unless its folder is scanned anyway.
+    pub fn add_file(&mut self, path: &std::path::Path) {
+        if self.v.scanning {
+            self.v.rescan = true
+        }
+        if self.prefs.add_local_file(path) {
+            self.save()
+        }
+        self.scan()
     }
     pub fn add_folder(&mut self, path: String) {
         if self.v.scanning {
             self.v.rescan = true
         }
-        if !self
-            .prefs
-            .local_folders
-            .iter()
-            .any(|x| same_folder(x, &path))
-        {
-            self.prefs.local_folders.push(path);
+        if self.prefs.add_local_folder(path) {
             self.save()
         }
         self.scan()
