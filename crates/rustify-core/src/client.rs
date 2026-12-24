@@ -255,3 +255,26 @@ async fn decode_bytes(resp: reqwest::Response) -> Result<Vec<u8>, SpotifyError> 
     }
     Ok(bytes.to_vec())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[tokio::test]
+    async fn spotify_is_asked_for_the_language_of_the_app() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            let n = s.read(&mut buf).unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        set_accept_language(Some("fr-FR,fr;q=0.9".into()));
+        ApiClient::new("t").get_json(&url).await.unwrap();
+        set_accept_language(None);
+        assert!(server.join().unwrap().contains("accept-language: fr-fr,fr;q=0.9\r\n"));
+    }
+}

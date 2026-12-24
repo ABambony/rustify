@@ -14,16 +14,18 @@ pub enum Language {
     German,
     Spanish,
     Indonesian,
+    French,
 }
 
 impl Language {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::English,
         Self::Russian,
         Self::Polish,
         Self::German,
         Self::Spanish,
         Self::Indonesian,
+        Self::French,
     ];
 
     /// Name shown in the language picker, always in that language.
@@ -35,6 +37,7 @@ impl Language {
             Self::German => "Deutsch",
             Self::Spanish => "Español",
             Self::Indonesian => "Bahasa Indonesia",
+            Self::French => "Français",
         }
     }
 
@@ -46,6 +49,7 @@ impl Language {
             Self::German => 3,
             Self::Spanish => 4,
             Self::Indonesian => 5,
+            Self::French => 6,
         }
     }
 
@@ -66,6 +70,7 @@ impl Language {
             "de" => Self::German,
             "es" | "ca" | "gl" => Self::Spanish,
             "id" | "in" => Self::Indonesian,
+            "fr" => Self::French,
             _ => Self::English,
         }
     }
@@ -88,6 +93,7 @@ impl Language {
                 0x07 => Self::German,
                 0x0a => Self::Spanish,
                 0x21 => Self::Indonesian,
+                0x0c => Self::French,
                 _ => Self::English,
             };
         }
@@ -125,6 +131,7 @@ fn catalog(lang: Language) -> Option<&'static Catalog> {
     static DE: OnceLock<Catalog> = OnceLock::new();
     static ES: OnceLock<Catalog> = OnceLock::new();
     static ID: OnceLock<Catalog> = OnceLock::new();
+    static FR: OnceLock<Catalog> = OnceLock::new();
     let (cell, a, b) = match lang {
         Language::English => return None,
         Language::Russian => (&RU, include_str!("ru_a.json"), include_str!("ru_b.json")),
@@ -132,6 +139,7 @@ fn catalog(lang: Language) -> Option<&'static Catalog> {
         Language::German => (&DE, include_str!("de_a.json"), include_str!("de_b.json")),
         Language::Spanish => (&ES, include_str!("es_a.json"), include_str!("es_b.json")),
         Language::Indonesian => (&ID, include_str!("id_a.json"), include_str!("id_b.json")),
+        Language::French => (&FR, include_str!("fr_a.json"), include_str!("fr_b.json")),
     };
     Some(cell.get_or_init(|| {
         let mut map: Catalog = serde_json::from_str(a).expect("language catalog a");
@@ -156,6 +164,7 @@ pub fn set(language: Language) {
         Language::German => "de-DE,de;q=0.9,en;q=0.8",
         Language::Spanish => "es-ES,es;q=0.9,en;q=0.8",
         Language::Indonesian => "id-ID,id;q=0.9,en;q=0.8",
+        Language::French => "fr-FR,fr;q=0.9,en;q=0.8",
     };
     rustify_core::client::set_accept_language(Some(tag.to_string()));
 }
@@ -213,7 +222,7 @@ pub fn format_count(n: u64) -> String {
         // Spanish and Polish leave four-digit numbers ungrouped.
         Language::Spanish | Language::Polish if n < 10_000 => n.to_string(),
         Language::German | Language::Spanish | Language::Indonesian => text.replace(',', "."),
-        Language::Russian | Language::Polish => text.replace(',', "\u{a0}"),
+        Language::Russian | Language::Polish | Language::French => text.replace(',', "\u{a0}"),
     }
 }
 
@@ -253,6 +262,7 @@ mod tests {
         assert_eq!(Language::from_locale("es_ES"), Language::Spanish);
         assert_eq!(Language::from_locale("id_ID"), Language::Indonesian);
         assert_eq!(Language::from_locale("in_ID"), Language::Indonesian);
+        assert_eq!(Language::from_locale("fr_FR"), Language::French);
         assert_eq!(Language::from_locale("en_US"), Language::English);
         assert_eq!(Language::from_locale("ja_JP"), Language::English);
     }
@@ -348,6 +358,7 @@ mod tests {
         assert_eq!(lookup(Language::Spanish, "Settings"), Some("Ajustes"));
         assert_eq!(lookup(Language::Indonesian, "Settings"), Some("Pengaturan"));
         assert_eq!(lookup(Language::Indonesian, "Now Playing"), Some("Sedang Diputar"));
+        assert_eq!(lookup(Language::French, "Settings"), Some("Réglages"));
         let map = catalog(Language::Russian).expect("catalog");
         assert_eq!(
             map["Welcome to Rustify"],
