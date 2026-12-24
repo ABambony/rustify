@@ -690,6 +690,121 @@ impl Desk {
             self.start(name, u, ts, idx)
         }
     }
+    pub fn selected_tracks_in(&self, list: &Rows) -> Vec<Track> {
+        if self.v.selected_tracks.is_empty() {
+            return Vec::new();
+        }
+        let len = list.order.map_or(list.tracks.len(), |o| o.len().min(list.tracks.len()));
+        let mut out = Vec::new();
+        for i in 0..len {
+            let src = list.order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
+            if let Some(t) = list.tracks.get(src) {
+                if self.v.selected_tracks.contains(&t.uri) {
+                    out.push(t.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn clear_track_selection(&mut self) {
+        self.v.selecting = false;
+        self.v.selected_tracks.clear();
+        self.v.selection_uri.clear();
+        self.v.selection_anchor = None;
+    }
+
+    fn click_track_row_selection(&mut self, ui: &mut Ui, list: &Rows, display_index: usize, shift: bool) {
+        let key = canonical_uri(list.uri);
+        if !self.v.selecting || self.v.selection_uri != key {
+            self.v.selecting = true;
+            self.v.selection_uri = key;
+            self.v.selected_tracks.clear();
+            self.v.selection_anchor = None;
+        }
+        let len = list.order.map_or(list.tracks.len(), |o| o.len().min(list.tracks.len()));
+        let idx_at = |i: usize| list.order.map_or(i, |o| o.get(i).copied().unwrap_or(i));
+        let at = |i: usize| list.tracks.get(idx_at(i));
+        if shift {
+            if let Some(anchor) = self.v.selection_anchor {
+                let (a, b) = if anchor <= display_index {
+                    (anchor, display_index)
+                } else {
+                    (display_index, anchor)
+                };
+                for i in a..=b.min(len.saturating_sub(1)) {
+                    if let Some(t) = at(i) {
+                        if offline::can_download(t) {
+                            self.v.selected_tracks.insert(t.uri.clone());
+                        }
+                    }
+                }
+                self.v.selection_anchor = Some(display_index);
+                ui.ctx.request_repaint();
+                return;
+            }
+        }
+        if let Some(t) = at(display_index) {
+            if offline::can_download(t) {
+                if !self.v.selected_tracks.remove(&t.uri) {
+                    self.v.selected_tracks.insert(t.uri.clone());
+                }
+                self.v.selection_anchor = Some(display_index);
+                ui.ctx.request_repaint();
+            }
+        }
+    }
+
+    fn track_selection_bar(&mut self, ui: &mut Ui, list: &Rows) {
+        let a = row(ui, 44.);
+        ui.painter().fill(a, 8., Color::white(0.06));
+        let tracks = self.selected_tracks_in(list);
+        let count = self.v.selected_tracks.len();
+        let label = if count == 0 {
+            tr("Select tracks").to_string()
+        } else {
+            tf("{count} selected", &[("count", &count.to_string())])
+        };
+        let room = (a.width() - 340.).max(110.);
+        let l = clamp(ui, &label, 13.5, Weight::Semibold, room, 1);
+        ui.painter().text(vec2(a.left() + 14., a.center().y - l.size.y * 0.5), &l, WHITE);
+        let can = !tracks.is_empty();
+        let mut x = a.right() - 8.;
+        let cancel_w = 32.;
+        let cancel = rect(x - cancel_w, a.top() + 6., cancel_w, 32.);
+        let clear = icon(ui, "select-cancel", cancel, Icon::Close, tr("Cancel"), false);
+        x -= cancel_w + 8.;
+        let dl = tr("Download");
+        let dl_w = (ui.ctx.measure(dl, 13.5, Weight::Semibold).x + 44.).max(94.);
+        let dl_rect = rect(x - dl_w, a.top() + 6., dl_w, 32.);
+        let old = ui.enabled;
+        ui.enabled = old && can;
+        let download = pill(ui, "select-download", dl_rect, dl, Some(Icon::Download), false);
+        ui.enabled = old;
+        x -= dl_w + 8.;
+        let to_label = tr("Download to…");
+        let to_w = (ui.ctx.measure(to_label, 13.5, Weight::Semibold).x + 44.).max(112.);
+        let mut to_folder = false;
+        if x - to_w > a.left() + 90. {
+            let to_rect = rect(x - to_w, a.top() + 6., to_w, 32.);
+            ui.enabled = old && can;
+            to_folder = pill(ui, "select-download-to", to_rect, to_label, Some(Icon::Folder), false);
+            ui.enabled = old;
+        }
+        if clear {
+            self.clear_track_selection();
+            ui.ctx.request_repaint();
+        } else if can && download {
+            let source = list.uri.to_string();
+            self.clear_track_selection();
+            self.start_export(ui.ctx, tracks, source, None);
+        } else if can && to_folder {
+            let source = list.uri.to_string();
+            self.clear_track_selection();
+            self.pick_download_folder(ui.ctx, Some(offline::ExportPick { tracks, source }));
+        }
+    }
+
     pub fn rows(&mut self, ui: &mut Ui, list: Rows) {
         let (w, h) = (ui.available_width(), self.look.row);
         let ts = list.tracks;
@@ -705,6 +820,10 @@ impl Desk {
         let tempo_w = if mix && w > 520. { 150. } else { 0. };
         let plays = !mix && w > 860. && ts.iter().take(30).any(|t| t.playcount.is_some());
         let flat = css::spotify();
+        if self.v.selecting && canonical_uri(list.uri) == self.v.selection_uri {
+            self.track_selection_bar(ui, &list);
+        }
+        let choosing = self.v.selecting && canonical_uri(list.uri) == self.v.selection_uri;
         let liked_page = list.uri == LIKED || list.uri == LIKED_SONGS_URI || self.route.uri() == LIKED;
         let added = w > 760. && (liked_page || flat && ts.iter().take(30).any(|t| !t.added_at.is_empty()));
         const DATE_W: f32 = 132.;
@@ -772,22 +891,34 @@ impl Desk {
             let inside = r.hovered || self.over(ui, b) || menu_open;
             let hover = ui.ctx.animate_bool(id.with("inside"), inside, Tuning::SNAP);
             let on = self.current(&t.uri);
+            let pickable = offline::can_download(t);
+            let picked = choosing && pickable && self.v.selected_tracks.contains(&t.uri);
             if flat {
-                ui.painter().fill(b, 4., Color::white(0.1 * hover))
+                let base = Color::white(0.1 * hover);
+                ui.painter().fill(b, 4., base.lerp(accent_color().fade(0.2), if picked { 1. } else { 0. }));
             } else {
-                ui.painter().fill(b, h * 0.24, Color::white(0.075 * hover).lerp(accent_color().fade(0.13), if on { 1. } else { 0. }))
+                let base = Color::white(0.075 * hover).lerp(accent_color().fade(0.13), if on { 1. } else { 0. });
+                ui.painter().fill(b, h * 0.24, base.lerp(accent_color().fade(0.16), if picked { 1. } else { 0. }));
             }
             let index = mid(0., 42.);
-            if hover > 0.01 {
+            if choosing && pickable {
+                let c = index.center();
+                if picked {
+                    ui.painter().icon(c, 19., Icon::CheckCircle, accent_color());
+                } else {
+                    let ring = Rect::from_center_size(c, Vec2::splat(18.));
+                    ui.painter().stroke(ring, Corner::Capsule, 1.6, WHITE.fade(0.4 + 0.35 * hover));
+                }
+            } else if hover > 0.01 {
                 let glyph = if self.audio.is_playing() && self.is_here(list.uri, t, i) { Icon::Pause } else { Icon::Play };
                 ui.painter().icon(index.center(), 17., glyph, WHITE.fade(hover));
             }
-            if on && hover < 0.99 {
+            if on && hover < 0.99 && !(choosing && pickable) {
                 let old = ui.opacity;
                 ui.opacity *= 1. - hover;
                 bars(ui, index.center(), 15., self.audio.is_playing());
                 ui.opacity = old;
-            } else if hover < 0.99 {
+            } else if hover < 0.99 && !(choosing && pickable) {
                 center(ui, index, &(i + 1).to_string(), if flat { 16. } else { 13. }, Weight::Regular, muted_color().fade(1. - hover));
             }
             if list.art {
@@ -849,7 +980,15 @@ impl Desk {
             if dots || r.secondary_clicked && !on_artist {
                 self.popup(ui.ctx, Menu::track(t.clone(), source))
             } else if r.clicked() {
-                if self.track_blocked(t) {
+                let mods = ui.ctx.input.modifiers;
+                if choosing {
+                    if pickable {
+                        self.click_track_row_selection(ui, &list, i, mods.shift);
+                    }
+                } else if (mods.command || mods.ctrl || mods.shift) && pickable {
+                    self.click_track_row_selection(ui, &list, i, mods.shift);
+                    ui.ctx.request_repaint();
+                } else if self.track_blocked(t) {
                     ui.ctx.toast(Some(Icon::Warning), tr("This artist is blocked."))
                 } else {
                     if let Route::Search(q) = &self.route {
@@ -1056,6 +1195,40 @@ impl Desk {
                 ui,
                 tr("Auto picks the best quality available. Lossless prefers FLAC and falls back to 320 kbps; requires Spotify Premium."),
             );
+        }
+        group(ui, tr("Downloads"));
+        let a = self.setting(ui, tr("Download folder"));
+        if pill(ui, "download-folder", a, tr("Change…"), Some(Icon::Folder), false) {
+            self.pick_download_folder(ui.ctx, None);
+        }
+        let folder = self.download_dir().display().to_string();
+        let a = row(ui, 24.);
+        let l = clamp(ui, &folder, 12.5, Weight::Regular, a.width(), 1);
+        ui.painter().text(vec2(a.left(), a.center().y - l.size.y * 0.5), &l, MUTED);
+        if let Some(exp) = self.v.export.as_ref() {
+            let (done, total, current, canceling) =
+                (exp.done, exp.total, exp.current.clone(), exp.canceling);
+            let label = if canceling {
+                tr("Canceling…").to_string()
+            } else if total > 0 {
+                tf(
+                    "Downloading {done} of {total}",
+                    &[("done", &done.to_string()), ("total", &total.to_string())],
+                )
+            } else {
+                tr("Downloading…").to_string()
+            };
+            let a = row(ui, 32.);
+            text(ui, sub(a, 0., 0., a.width() - 92., 32.), &label, 13., Weight::Medium, WHITE);
+            if outline(ui, "cancel-export", sub(a, a.width() - 84., 0., 84., 30.), tr("Cancel")) {
+                self.cancel_export(ui.ctx);
+            }
+            if !current.is_empty() {
+                let a = row(ui, 20.);
+                let l = clamp(ui, &current, 12., Weight::Regular, a.width(), 1);
+                ui.painter().text(vec2(a.left(), a.center().y - l.size.y * 0.5), &l, MUTED);
+            }
+            ui.ctx.request_repaint_after(Duration::from_millis(33));
         }
         self.equalizer(ui);
         let enabled = ui.enabled;

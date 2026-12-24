@@ -672,5 +672,22 @@
  "If you turn Mix off now, you'll lose your changes.": "Если выключить микс, несохранённые изменения пропадут.",
  "If you go back now, you'll lose your changes.": "Если выйти сейчас, несохранённые изменения пропадут.",
  "Keep editing": "Продолжить правку",
- "Discard": "Сбросить"
+ "Discard": "Сбросить",
+ "Download folder": "Папка для скачивания",
+ "Change…": "Изменить…",
+ "Download to…": "Скачать в…",
+ "Download all tracks": "Скачать все треки",
+ "Download all to…": "Скачать все в…",
+ "Select tracks": "Выбрать треки",
+ "{count} selected": "Выбрано: {count}",
+ "{count} tracks": "{count} треков",
+ "Added to download queue": "Добавлено в очередь скачивания",
+ "No playable tracks to download.": "Нет треков для скачивания.",
+ "Downloaded {count} tracks": "Скачано треков: {count}",
+ "Downloaded {saved} of {total} tracks": "Скачано {saved} из {total} треков",
+ "Couldn't download this track. Check your connection and try again.": "Не удалось скачать этот трек. Проверьте подключение и попробуйте снова.",
+ "Couldn't create the download folder: {error}": "Не удалось создать папку для скачивания: {error}",
+ "Cancel": "Отмена",
+ "Downloads": "Загрузки",
+ "Some tracks can't be downloaded on your account.": "Некоторые треки нельзя скачать на вашем аккаунте."
 }

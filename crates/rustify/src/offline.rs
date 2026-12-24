@@ -13,7 +13,244 @@ pub struct ActiveDownload {
     pub cancel: Arc<AtomicBool>,
 }
 
+#[derive(Clone)]
+pub struct ExportRequest {
+    pub tracks: Vec<Track>,
+    pub folder: PathBuf,
+    pub source: String,
+}
+
+#[derive(Clone)]
+pub struct ExportPick {
+    pub tracks: Vec<Track>,
+    pub source: String,
+}
+
+pub struct ActiveExport {
+    pub id: u64,
+    pub current: String,
+    pub done: usize,
+    pub total: usize,
+    pub source: String,
+    pub canceling: bool,
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub fn default_download_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(dir) = crate::setup::downloads_dir() {
+        return dir;
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let path = PathBuf::from(profile);
+        if path.is_dir() {
+            return path.join("Downloads");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let path = PathBuf::from(home);
+        if path.is_dir() {
+            return path.join("Downloads");
+        }
+    }
+    user_data::data_dir().join("Downloads")
+}
+
+pub fn can_download(track: &Track) -> bool {
+    track.playable
+        && !track.uri.is_empty()
+        && track.uri.starts_with("spotify:")
+        && !local_files::is_local_uri(&track.uri)
+}
+
+fn downloadable_tracks(tracks: Vec<Track>) -> Vec<Track> {
+    let mut seen = HashSet::new();
+    tracks
+        .into_iter()
+        .filter(can_download)
+        .filter(|t| seen.insert(t.uri.clone()))
+        .collect()
+}
+
 impl Desk {
+    pub fn download_dir(&self) -> PathBuf {
+        self.extra
+            .download_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(default_download_dir)
+    }
+
+    pub fn pick_download_folder(&mut self, ctx: &mut Context, pending: Option<ExportPick>) {
+        self.v.pending_download_pick = pending;
+        self.jobs.pick_download_folder();
+        ctx.request_repaint();
+    }
+
+    pub fn picked_download_folder(&mut self, ctx: &mut Context, path: Option<String>) {
+        let pending = self.v.pending_download_pick.take();
+        let Some(path) = path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) else {
+            return;
+        };
+        self.extra.download_dir = Some(path.clone());
+        self.save();
+        if let Some(pick) = pending {
+            self.start_export(ctx, pick.tracks, pick.source, Some(PathBuf::from(path)));
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn start_export(
+        &mut self,
+        ctx: &mut Context,
+        tracks: Vec<Track>,
+        source: String,
+        folder: Option<PathBuf>,
+    ) {
+        let tracks = downloadable_tracks(tracks);
+        if tracks.is_empty() {
+            ctx.toast(Some(Icon::Info), tr("No playable tracks to download."));
+            return;
+        }
+        let folder = folder.unwrap_or_else(|| self.download_dir());
+        let request = ExportRequest {
+            tracks,
+            folder,
+            source,
+        };
+        if self.v.export.is_some() {
+            self.v.export_queue.push(request);
+            ctx.toast(Some(Icon::Download), tr("Added to download queue"));
+            ctx.request_repaint();
+            return;
+        }
+        self.begin_export(ctx, request);
+    }
+
+    fn begin_export(&mut self, ctx: &mut Context, request: ExportRequest) {
+        let id = self.v.export_seq.wrapping_add(1);
+        self.v.export_seq = id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let first = request
+            .tracks
+            .first()
+            .map_or_else(String::new, |t| t.title.clone());
+        let title = if request.tracks.len() == 1 {
+            first.clone()
+        } else {
+            tf("{count} tracks", &[("count", &request.tracks.len().to_string())])
+        };
+        let total = request.tracks.len();
+        self.v.export = Some(ActiveExport {
+            id,
+            current: first,
+            done: 0,
+            total,
+            source: request.source,
+            canceling: false,
+            cancel: cancel.clone(),
+        });
+        self.jobs.export_tracks(
+            id,
+            request.tracks,
+            request.folder.to_string_lossy().into_owned(),
+            cancel,
+        );
+        let msg = if title.is_empty() {
+            tr("Downloading…").to_string()
+        } else {
+            tf("Downloading {name}", &[("name", &title)])
+        };
+        ctx.toast(Some(Icon::Download), &msg);
+        ctx.request_repaint();
+    }
+
+    pub fn cancel_export(&mut self, ctx: &mut Context) {
+        self.v.export_queue.clear();
+        if let Some(job) = self.v.export.as_mut().filter(|j| !j.canceling) {
+            job.canceling = true;
+            job.cancel.store(true, Ordering::Relaxed);
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn export_progress(
+        &mut self,
+        ctx: &mut Context,
+        id: u64,
+        title: &str,
+        done: usize,
+        total: usize,
+    ) {
+        if let Some(job) = self.v.export.as_mut().filter(|j| j.id == id) {
+            if !title.is_empty() {
+                job.current = title.to_string();
+            }
+            job.done = done;
+            job.total = total;
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn export_done(&mut self, ctx: &mut Context, id: u64, outcome: worker::ExportOutcome) {
+        if self.v.export.as_ref().is_some_and(|j| j.id == id) {
+            self.v.export = None;
+        }
+        match outcome {
+            worker::ExportOutcome::Done(summary) => {
+                let msg = if summary.failed > 0 {
+                    tf(
+                        "Downloaded {saved} of {total} tracks",
+                        &[
+                            ("saved", &summary.saved.to_string()),
+                            ("total", &(summary.saved + summary.failed).to_string()),
+                        ],
+                    )
+                } else if summary.saved == 1 && !summary.last.is_empty() {
+                    tf("Downloaded {name}", &[("name", &summary.last)])
+                } else {
+                    tf(
+                        "Downloaded {count} tracks",
+                        &[("count", &summary.saved.to_string())],
+                    )
+                };
+                let icon = if summary.failed > 0 {
+                    Icon::Warning
+                } else {
+                    Icon::Check
+                };
+                ctx.toast(Some(icon), &msg);
+            }
+            worker::ExportOutcome::Cancelled => {
+                ctx.toast(Some(Icon::Info), tr("Download canceled"));
+            }
+            worker::ExportOutcome::Failed(message) => {
+                ctx.toast(Some(Icon::Warning), &message);
+            }
+        }
+        if let Some(next) = self.v.export_queue.first().cloned() {
+            self.v.export_queue.remove(0);
+            self.begin_export(ctx, next);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Tracks of a loaded playlist, Liked Songs or album, for batch export.
+    pub fn export_tracks_for(&self, uri: &str) -> Option<Vec<Track>> {
+        let key = canonical_uri(uri);
+        self.pages
+            .values()
+            .find_map(|p| match &**p {
+                Page::List(l) if canonical_uri(&l.uri) == key => Some(l.tracks.clone()),
+                Page::Album(a) if canonical_uri(&a.uri) == key => Some(a.tracks.clone()),
+                _ => None,
+            })
+            .filter(|tracks| !tracks.is_empty())
+    }
+
     pub fn is_downloaded(&self, uri: &str) -> bool {
         self.downloads.get(uri).is_some()
     }
@@ -142,18 +379,24 @@ impl Desk {
     /// Status at the top of the open library while a download runs. Returns how far
     /// the rest of the panel moves down for it.
     pub fn spotify_download_header(&mut self, ui: &mut Ui, a: Rect) -> f32 {
+        let active = self.download.is_some() || self.v.export.is_some();
         let show = ui
             .ctx
-            .animate_bool(Id::new("library-download"), self.download.is_some(), Tuning::SMOOTH)
+            .animate_bool(Id::new("library-download"), active, Tuning::SMOOTH)
             .clamp(0., 1.);
         if show < 0.001 {
             return 0.;
         }
         let shift = DOWNLOAD_HEADER * show;
-        let Some(d) = self.download.as_ref() else {
+        let Some((done, total, canceling)) = self
+            .v
+            .export
+            .as_ref()
+            .map(|e| (e.done, e.total, e.canceling))
+            .or_else(|| self.download.as_ref().map(|d| (d.done, d.total, d.canceling)))
+        else {
             return shift;
         };
-        let (done, total, canceling) = (d.done, d.total, d.canceling);
         let target = if total > 0 {
             (done as f32 / total as f32).clamp(0., 1.)
         } else {
@@ -193,16 +436,26 @@ impl Desk {
     pub fn spotify_rail_download(&mut self, ui: &mut Ui, a: Rect) -> f32 {
         let show = ui
             .ctx
-            .animate_bool(Id::new("library-download"), self.download.is_some(), Tuning::SMOOTH)
+            .animate_bool(
+                Id::new("library-download"),
+                self.download.is_some() || self.v.export.is_some(),
+                Tuning::SMOOTH,
+            )
             .clamp(0., 1.);
         if show < 0.001 {
             return 0.;
         }
         let shift = 34. * show;
         let Some((uri, done, total, canceling)) = self
-            .download
+            .v
+            .export
             .as_ref()
-            .map(|d| (d.uri.clone(), d.done, d.total, d.canceling))
+            .map(|e| (String::new(), e.done, e.total, e.canceling))
+            .or_else(|| {
+                self.download
+                    .as_ref()
+                    .map(|d| (d.uri.clone(), d.done, d.total, d.canceling))
+            })
         else {
             return shift;
         };
@@ -247,7 +500,11 @@ impl Desk {
         drop(p);
         ui.opacity = opacity;
         if r.clicked() {
-            self.cancel_download(ui.ctx, &uri);
+            if uri.is_empty() {
+                self.cancel_export(ui.ctx);
+            } else {
+                self.cancel_download(ui.ctx, &uri);
+            }
         }
         shift
     }

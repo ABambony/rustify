@@ -672,5 +672,22 @@
  "If you turn Mix off now, you'll lose your changes.": "Si desactivas la mezcla ahora, perderás los cambios.",
  "If you go back now, you'll lose your changes.": "Si vuelves atrás ahora, perderás los cambios.",
  "Keep editing": "Seguir editando",
- "Discard": "Descartar"
+ "Discard": "Descartar",
+ "Download folder": "Carpeta de descargas",
+ "Change…": "Cambiar…",
+ "Download to…": "Descargar en…",
+ "Download all tracks": "Descargar todas las pistas",
+ "Download all to…": "Descargar todo en…",
+ "Select tracks": "Seleccionar pistas",
+ "{count} selected": "{count} seleccionados",
+ "{count} tracks": "{count} pistas",
+ "Added to download queue": "Añadido a la cola de descargas",
+ "No playable tracks to download.": "No hay pistas reproducibles para descargar.",
+ "Downloaded {count} tracks": "{count} pistas descargadas",
+ "Downloaded {saved} of {total} tracks": "{saved} de {total} pistas descargadas",
+ "Couldn't download this track. Check your connection and try again.": "No se pudo descargar esta pista. Comprueba la conexión e inténtalo de nuevo.",
+ "Couldn't create the download folder: {error}": "No se pudo crear la carpeta de descargas: {error}",
+ "Cancel": "Cancelar",
+ "Downloads": "Descargas",
+ "Some tracks can't be downloaded on your account.": "Algunas pistas no se pueden descargar con tu cuenta."
 }

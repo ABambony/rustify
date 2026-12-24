@@ -563,6 +563,10 @@ impl Desk {
     }
     pub fn switch(&mut self, r: Route) {
         self.v.menu = None;
+        self.v.selecting = false;
+        self.v.selected_tracks.clear();
+        self.v.selection_uri.clear();
+        self.v.selection_anchor = None;
         self.v.search_history_open = false;
         self.v.editing = false;
         self.v.expanded = false;
@@ -1934,6 +1938,15 @@ impl Desk {
                 }
                 Event::DownloadDone(uri, outcome) => {
                     self.download_done(ctx, &uri, outcome);
+                }
+                Event::ExportProgress(id, title, done, total) => {
+                    self.export_progress(ctx, id, &title, done, total);
+                }
+                Event::ExportDone(id, outcome) => {
+                    self.export_done(ctx, id, outcome);
+                }
+                Event::PickedDownloadFolder(path) => {
+                    self.picked_download_folder(ctx, path);
                 }
             }
         }

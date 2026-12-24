@@ -72,6 +72,10 @@ pub fn installed(exe: &Path) -> bool {
     registered().is_some_and(|target| same_target(&target, exe))
 }
 
+pub fn downloads_dir() -> Option<PathBuf> {
+    folder(&FOLDERID_Downloads).ok()
+}
+
 pub fn default_dir() -> PathBuf {
     folder(&FOLDERID_LocalAppData)
         .unwrap_or_else(|_| PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()))

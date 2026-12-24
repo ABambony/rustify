@@ -672,5 +672,22 @@
  "If you turn Mix off now, you'll lose your changes.": "Wenn du Mix jetzt ausschaltest, gehen deine Änderungen verloren.",
  "If you go back now, you'll lose your changes.": "Wenn du jetzt zurückgehst, gehen deine Änderungen verloren.",
  "Keep editing": "Weiter bearbeiten",
- "Discard": "Verwerfen"
+ "Discard": "Verwerfen",
+ "Download folder": "Download-Ordner",
+ "Change…": "Ändern…",
+ "Download to…": "Herunterladen nach…",
+ "Download all tracks": "Alle Titel herunterladen",
+ "Download all to…": "Alle herunterladen nach…",
+ "Select tracks": "Titel auswählen",
+ "{count} selected": "{count} ausgewählt",
+ "{count} tracks": "{count} Titel",
+ "Added to download queue": "Zur Download-Warteschlange hinzugefügt",
+ "No playable tracks to download.": "Keine abspielbaren Titel zum Herunterladen.",
+ "Downloaded {count} tracks": "{count} Titel heruntergeladen",
+ "Downloaded {saved} of {total} tracks": "{saved} von {total} Titeln heruntergeladen",
+ "Couldn't download this track. Check your connection and try again.": "Dieser Titel konnte nicht heruntergeladen werden. Prüfe die Verbindung und versuche es erneut.",
+ "Couldn't create the download folder: {error}": "Download-Ordner konnte nicht erstellt werden: {error}",
+ "Cancel": "Abbrechen",
+ "Downloads": "Downloads",
+ "Some tracks can't be downloaded on your account.": "Einige Titel können mit deinem Konto nicht heruntergeladen werden."
 }

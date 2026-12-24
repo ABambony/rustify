@@ -524,6 +524,9 @@ pub struct Extras {
     /// Local cover images (playlist URI -> file path inside the data dir).
     #[serde(default)]
     pub playlist_covers: HashMap<String, String>,
+    /// Folder track downloads are saved to. `None` means the system Downloads folder.
+    #[serde(default)]
+    pub download_dir: Option<String>,
 }
 fn normal_size() -> usize {
     1
@@ -746,6 +749,16 @@ pub struct View {
     pub connect_active: Option<connect::DeviceView>,
     pub connect_prev_active: Option<connect::DeviceView>,
     pub connect_switch_at: f64,
+    /// Track export to a folder the listener can open in any player.
+    pub export: Option<offline::ActiveExport>,
+    pub export_queue: Vec<offline::ExportRequest>,
+    pub export_seq: u64,
+    pub pending_download_pick: Option<offline::ExportPick>,
+    /// Track selection mode in the song table.
+    pub selecting: bool,
+    pub selection_uri: String,
+    pub selected_tracks: HashSet<String>,
+    pub selection_anchor: Option<usize>,
 }
 /// An endless list on the search page.
 #[derive(Clone, Copy, Debug, PartialEq)]
