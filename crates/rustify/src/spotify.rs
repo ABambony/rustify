@@ -107,7 +107,7 @@ impl Desk {
             };
             match song.as_ref().filter(|_| lyrics_mode) {
                 Some(song) => self.lyrics_page(ctx, main, song, 1. - expand),
-                None => self.content(ctx, body, (1. - expand * 2.).max(0.), (SIDE, 32.), (0., 0.), 1., 0.),
+                None => self.content(ctx, body, (1. - expand * 2.).max(0.), (SIDE, 32.), (SIDE, 32.), (0., 0.), 1., 0.),
             }
             // After the page, whose scroll position it follows. It lies in the background all the same.
             self.page_panel(ctx, main, 1. - expand);

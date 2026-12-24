@@ -512,6 +512,9 @@ pub struct Extras {
     pub hotkeys: bool,
     pub no_connect: bool,
     pub custom_css: bool,
+    /// Element color overrides shared by both interface versions.
+    #[serde(default)]
+    pub colors: crate::css::ThemeColors,
     pub skip_dj_speech: bool,
     #[serde(default)]
     pub dj_access: Option<bool>,
@@ -713,6 +716,8 @@ pub struct View {
     pub library_typing: bool,
     pub library_focus: bool,
     pub library_query: String,
+    /// Text filtering the settings rows.
+    pub settings_query: String,
     /// The button that the menu of sort orders and views grows from.
     pub library_sort: Rect,
     /// The list that played last, and since when which ones did. Spotify learns that later.

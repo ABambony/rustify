@@ -678,6 +678,14 @@ impl Desk {
             ctx.toast(Some(Icon::Warning), tr(rustify_core::dj::UNAVAILABLE));
         }
     }
+    /// Clicking the DJ card or its sidebar entry opens the DJ, or closes it when open.
+    pub fn toggle_dj(&mut self, ctx: &mut Context) {
+        if self.dj.open {
+            self.dj_escape(ctx);
+        } else {
+            self.open_dj_checked(ctx);
+        }
+    }
     fn dj_close(&mut self) {
         self.dj.open = false;
         self.dj.editing = false;

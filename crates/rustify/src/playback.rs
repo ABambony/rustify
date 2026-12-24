@@ -696,6 +696,16 @@ impl Desk {
         if speaking {
             self.v.seek = None;
         }
+        let song = self.audio.now_playing.clone();
+        let tempo = song.as_ref().filter(|t| t.narration.is_none() && t.uri.starts_with("spotify:track:")).and_then(|t| {
+            if let Some(tempo) = self.tempo(&t.uri).cloned() {
+                return Some(tempo);
+            }
+            let audio = self.audio.clone();
+            let ahead = audio.upcoming.iter().map(|i| i.track.uri.as_str());
+            self.want_tempos(&t.uri, audio.upcoming.len(), ahead.chain([t.uri.as_str()]));
+            None
+        });
         let art = sub(a, 14., if small { 10. } else { 14. }, 48., 48.);
         self.now_cover(ui, art);
         let (r, h) = hit(ui, "expand", art, tr("Expand player"));
@@ -710,7 +720,7 @@ impl Desk {
             let right = w - 44.;
             let mid = right - 62.;
             let room = mid - 57. - 8. - 74.;
-            self.track_line(ui, sub(a, 74., 14., room, 48.), 14.5);
+            self.track_line_tempo(ui, sub(a, 74., 14., room, 48.), 14.5, tempo.as_ref());
             self.steps(ui, vec2(a.left() + mid, a.top() + 34.));
             self.more_button(ui, sub(a, right, 17., 34., 34.), false);
             if !speaking {
@@ -730,7 +740,7 @@ impl Desk {
         let limit = w - tools - 12. - mid_w * 0.5;
         let mid = (w * 0.5).clamp(needed, limit.max(needed));
         let room = (mid - mid_w * 0.5 - 12. - 74.).max(0.);
-        self.track_line(ui, sub(a, 74., 17., room, 48.), 14.5);
+        self.track_line_tempo(ui, sub(a, 74., 17., room, 48.), 14.5, tempo.as_ref());
         self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.82);
         if !speaking {
             self.progress(ui, sub(a, mid - mid_w * 0.5, 43., mid_w, 32.));
