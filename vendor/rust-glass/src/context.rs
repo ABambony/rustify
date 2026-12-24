@@ -910,10 +910,34 @@ impl Context {
             self.focus_seen = true;
         }
     }
+    /// How many widgets take keyboard focus so far. See [`Context::focus_after`].
+    pub fn focus_mark(&self) -> usize {
+        self.focus_list.len()
+    }
+    /// Puts the widgets drawn since `mark` right behind `id` for Tab, such as what a field has opened
+    /// below itself. Returns `true` if one of them has the focus.
+    pub fn focus_after(&mut self, mark: usize, id: Id) -> bool {
+        let new = self.focus_list.split_off(mark.min(self.focus_list.len()));
+        let inside = self.focus.is_some_and(|f| new.contains(&f));
+        let at = self.focus_list.iter().position(|x| *x == id).map_or(self.focus_list.len(), |i| i + 1);
+        self.focus_list.splice(at..at, new);
+        inside
+    }
     /// Gives keyboard focus to `id`, or takes it away with `None`.
     pub fn set_focus(&mut self, id: Option<Id>) {
         self.focus = id;
         self.focus_seen = true;
+    }
+    /// Gives keyboard focus to `id` as Tab does: with a ring, scrolled into view and pressed by Enter.
+    pub fn focus_with_keys(&mut self, id: Id) {
+        self.set_focus(Some(id));
+        self.focus_by_key = true;
+        self.reveal = Some((id, 3));
+        self.repaint = true;
+    }
+    /// The widget that got the focus from the keyboard, to give it back later.
+    pub fn key_focus(&self) -> Option<Id> {
+        self.focus.filter(|_| self.focus_by_key)
     }
     /// Keyboard focus is independent of the theme's ring visibility.
     pub fn shows_focus(&self, id: Id) -> bool {
@@ -1174,11 +1198,11 @@ impl Context {
                 self.focus = Some(id);
                 self.focus_by_key = true;
                 let k = if a == Action::Increment { Key::Right } else { Key::Left };
-                self.input.keys.push((k, Default::default()));
+                self.input.push_key(k, Default::default());
             }
             Action::ReplaceSelection(t) => {
                 self.focus = Some(id);
-                self.input.text.push_str(t);
+                self.input.push_text(t.clone(), false);
             }
             Action::Click | Action::SetValue(_) | Action::SetNumber(_) | Action::Select(..) => {}
         }
