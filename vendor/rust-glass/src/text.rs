@@ -72,12 +72,14 @@ pub struct TextStyle {
     pub wrap: Option<f32>,
     /// Alignment of wrapped lines.
     pub align: TextAlign,
+    /// Distance between lines, as a multiple of the usual one.
+    pub leading: f32,
 }
 
 impl TextStyle {
     /// Creates a regular, unwrapped style of `size` points.
     pub fn new(size: f32) -> Self {
-        Self { size, weight: Weight::Regular, mono: false, wrap: None, align: TextAlign::Left }
+        Self { size, weight: Weight::Regular, mono: false, wrap: None, align: TextAlign::Left, leading: 1.0 }
     }
     /// Sets the weight.
     pub fn weight(mut self, weight: Weight) -> Self {
@@ -97,6 +99,11 @@ impl TextStyle {
     /// Sets the alignment of wrapped lines.
     pub fn align(mut self, align: TextAlign) -> Self {
         self.align = align;
+        self
+    }
+    /// Moves lines apart by a multiple of their usual distance.
+    pub fn leading(mut self, leading: f32) -> Self {
+        self.leading = leading;
         self
     }
 }
@@ -153,6 +160,16 @@ impl TextLayout {
         (0.0, 0.0, self.font_size * 1.3)
     }
 
+    /// Left and right end of what lies between two bytes, on the line the first of them is on.
+    pub fn span(&self, start: usize, end: usize) -> Option<(f32, f32)> {
+        let line = self.lines.iter().find(|l| l.start <= start && start < l.end)?;
+        let cells = line.stops.windows(2).filter(|c| (start..end).contains(&c[0].0));
+        cells.fold(None, |found, c| {
+            let (a, b) = found.unwrap_or((f32::MAX, f32::MIN));
+            Some((a.min(c[0].1), b.max(c[1].1)))
+        })
+    }
+
     /// Returns the byte index closest to `point`.
     pub fn hit(&self, point: Vec2) -> usize {
         let p = point;
@@ -168,6 +185,34 @@ impl TextLayout {
         }
         best.1
     }
+}
+
+/// A mask blurred with a Gaussian of `sigma` pixels, and by how many pixels it grew on every side.
+fn blurred(data: &[u8], w: usize, h: usize, sigma: f32) -> (Vec<u8>, usize) {
+    let pad = (sigma * 2.6).ceil().max(1.0) as usize;
+    let kernel: Vec<f32> = (0..=2 * pad).map(|i| (-0.5 * ((i as f32 - pad as f32) / sigma).powi(2)).exp()).collect();
+    let sum: f32 = kernel.iter().sum();
+    let (wide, tall) = (w + 2 * pad, h + 2 * pad);
+    let mut rows = vec![0f32; wide * h];
+    for y in 0..h {
+        for x in 0..w {
+            let v = data[y * w + x] as f32;
+            if v > 0.0 {
+                for (i, k) in kernel.iter().enumerate() {
+                    rows[y * wide + x + i] += v * k / sum;
+                }
+            }
+        }
+    }
+    let mut out = vec![0f32; wide * tall];
+    for y in 0..h {
+        for (i, k) in kernel.iter().enumerate() {
+            for x in 0..wide {
+                out[(y + i) * wide + x] += rows[y * wide + x] * k / sum;
+            }
+        }
+    }
+    (out.into_iter().map(|v| v.round().min(255.0) as u8).collect(), pad)
 }
 
 /// Where a rasterized glyph lives in its atlas.
@@ -218,6 +263,8 @@ impl Shelf {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
     Glyph(CacheKey),
+    /// Its light, by the reach in tenths of a pixel.
+    Glow(CacheKey, u32),
     Icon(Icon, u32),
 }
 
@@ -369,6 +416,7 @@ impl TextEngine {
         st.mono.hash(&mut h);
         st.wrap.map(f32::to_bits).hash(&mut h);
         st.align.hash(&mut h);
+        st.leading.to_bits().hash(&mut h);
         let key = h.finish();
         if let Some((l, used, at)) = self.layouts.get_mut(&key) {
             (*used, *at) = (self.frame, self.time);
@@ -382,7 +430,7 @@ impl TextEngine {
     fn shape(&mut self, text: &str, st: &TextStyle) -> TextLayout {
         let ppp = self.ppp;
         let px = st.size * ppp;
-        let line_h = (px * 1.28).round();
+        let line_h = (px * 1.28 * st.leading).round();
         let display = !st.mono
             && st.size >= 19.0
             && matches!(st.weight, Weight::Bold | Weight::Black)
@@ -499,6 +547,27 @@ impl TextEngine {
         entry.map(|e| (e, origin))
     }
 
+    /// The light around a glyph that is `px` tall, reaching `reach` pixels far. It is drawn at half
+    /// that size: there is no detail in it.
+    pub(crate) fn glow(&mut self, g: &Glyph, px: f32, reach: f32) -> Option<AtlasEntry> {
+        let (key, ..) = CacheKey::new(g.font, g.glyph, px * 0.5, (0.0, 0.0), g.weight, g.flags);
+        let k = Key::Glow(key, (reach * 10.0) as u32);
+        if let Some(e) = self.atlas.get(&k) {
+            return *e;
+        }
+        let entry = self.swash.get_image_uncached(&mut self.fonts, key).and_then(|img| {
+            let p = img.placement;
+            if p.width == 0 || p.height == 0 || !matches!(img.content, SwashContent::Mask) {
+                return None;
+            }
+            let (data, pad) = blurred(&img.data, p.width as usize, p.height as usize, reach * 0.25);
+            let (w, h) = (p.width + 2 * pad as u32, p.height + 2 * pad as u32);
+            self.insert(false, w, h, &data, vec2((p.left - pad as i32) as f32, (-p.top - pad as i32) as f32))
+        });
+        self.atlas.insert(k, entry);
+        entry
+    }
+
     /// Icon rasterized at `px` by `px` pixels.
     pub(crate) fn icon(&mut self, icon: Icon, px: u32) -> Option<AtlasEntry> {
         let k = Key::Icon(icon, px);
@@ -572,6 +641,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_blur_spreads_evenly_and_keeps_the_light() {
+        let (out, pad) = blurred(&[255; 9], 3, 3, 2.0);
+        let side = 3 + 2 * pad;
+        assert_eq!(out.len(), side * side);
+        let total: u32 = out.iter().map(|v| *v as u32).sum();
+        assert!((total as f32 / (9.0 * 255.0) - 1.0).abs() < 0.12, "{total}");
+        assert_eq!(out[side * (side / 2)], out[side * (side / 2) + side - 1]);
+        assert!(out[side * (side / 2) + side / 2] > out[0]);
+    }
+
+    #[test]
     #[ignore = "requires a graphics adapter"]
     fn icon_edges_survive_atlas_reuse() {
         use crate::prelude::*;
@@ -608,6 +688,20 @@ mod tests {
             let (x, top, h) = l.caret(i);
             assert_eq!(l.hit(vec2(x, top + h * 0.5)), i);
         }
+    }
+
+    #[test]
+    fn a_span_covers_its_bytes_and_stays_on_the_line() {
+        let mut t = TextEngine::new();
+        let l = t.layout("Hello glass\nab", &TextStyle::new(16.0));
+        let (a, b) = l.span(6, 11).unwrap();
+        assert_eq!((a, b), (l.caret(6).0, l.lines[0].stops.last().unwrap().1));
+        assert_eq!(l.span(6, 14), l.span(6, 11));
+        assert_eq!(l.span(12, 13).unwrap().0, 0.0);
+        assert_eq!(l.span(14, 15), None);
+        // From right to left the first letter is on the right.
+        let l = t.layout("שלום", &TextStyle::new(16.0));
+        assert!(l.span(0, 2).unwrap().0 > l.span(2, 4).unwrap().0);
     }
 
     #[test]

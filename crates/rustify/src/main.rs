@@ -21,6 +21,7 @@ mod mixer;
 mod mix_ui;
 mod model;
 mod stage;
+mod sung;
 mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
 #[cfg(any(not(windows), test))]

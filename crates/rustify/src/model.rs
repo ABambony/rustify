@@ -518,6 +518,12 @@ pub struct Extras {
     pub lyric_size: usize,
     pub offset: i32,
     pub lyric_mode: LyricMode,
+    /// Kana above kanji.
+    #[serde(default)]
+    pub no_furigana: bool,
+    /// Japanese, Korean and Chinese in Latin letters below the words.
+    #[serde(default)]
+    pub lyric_latin: bool,
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,
@@ -746,6 +752,8 @@ pub struct View {
     pub queue_tab_at: f64,
     /// Credits of the song in the sidebar, once they are there.
     pub side_credits: (String, Option<TrackCredits>),
+    /// By song. `None` while they are worked out.
+    pub readings: HashMap<String, Option<Arc<Vec<rustify_core::readings::LineReading>>>>,
     /// The song that went into the played ones last.
     pub played_last: String,
     /// The button the player menu grows from, and whether volume is in reach without it.

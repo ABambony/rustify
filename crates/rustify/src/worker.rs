@@ -44,6 +44,7 @@ pub enum Event {
     Radio(String, String, u64, Result<Vec<Track>, &'static str>),
     LibraryFolder(String, u64, Result<Vec<LibraryItem>, &'static str>),
     Credits(String, Result<TrackCredits, &'static str>),
+    Readings(String, Vec<rustify_core::readings::LineReading>),
     ConnectTracks(Vec<String>, Vec<Track>),
     DownloadProgress(String, String, usize, usize),
     DownloadDone(String, DownloadOutcome),
@@ -478,6 +479,10 @@ impl Jobs {
             });
             j.send(Event::LibraryFolder(folder, request, result));
         });
+    }
+    pub fn readings(&self, uri: String, lines: Vec<String>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::Readings(uri, rustify_core::readings::read(&lines))));
     }
     pub fn credits(&self, uri: String) {
         let j = self.clone();

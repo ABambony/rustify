@@ -127,7 +127,7 @@ fn fs(in: VOut) -> @location(0) vec4f {
         cov = textureSampleLevel(glyphs, samp, in.t, 0.0).r;
         if (s.radius.y > 0.0) {
             let edge = s.radius.x;
-            let amount = smoothstep(edge - s.radius.y, edge + s.radius.y, p.y);
+            let amount = smoothstep(edge - s.radius.y, edge + s.radius.y, p.x);
             color = mix(s.color2, s.color, amount);
         }
     } else if (s.kind == SPRITE) {

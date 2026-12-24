@@ -186,6 +186,7 @@ The packages share the desktop entry, icon, and AppStream metainfo for `io.githu
 - Two versions of the interface, Spotify and Liquid Glass, chosen on the first start and in Settings;
 - Mix: songs of a playlist blend into each other on the beat, with tempo, key and an editor for every transition;
 - Lyrics from Spotify and LRCLIB, highlighted by word, by line, or as a fill;
+- Furigana above kanji, and Japanese, Korean and Chinese lyrics in Latin letters, worked out offline;
 - Canvas and Discord Rich Presence with a built-in application;
 - system media keys and headphone controls: SMTC on Windows, MPRIS2 on Linux, Now Playing on macOS;
 - Spotify DJ for eligible Premium accounts: open DJ beside the volume slider, then type a request, pick a suggestion, or let DJ choose. DJ's spoken introductions bypass the music equalizer. Use **Skip speech** to skip one introduction or **Auto-skip voice** to skip all of them;
@@ -285,3 +286,5 @@ Tokens, keys, and `session.json` are never committed to the repository.
 ## License and third-party resources
 
 The project code is licensed under [MIT](LICENSE). The binary embeds clean-room PlayPlay resources from [SpotiRip-Lossless](https://github.com/mcbabel/SpotiRip-Lossless), licensed under CC BY-NC-SA 4.0; see `crates/rustify-core/src/playplay/data/NOTICE.md` for details.
+
+Readings of lyrics come from IPADIC (Nara Institute of Science and Technology) and the Unihan database (Unicode, Inc.); their terms are in `crates/rustify-core/src/readings/data/NOTICE.md`.

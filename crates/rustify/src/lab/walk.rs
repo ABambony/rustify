@@ -605,6 +605,59 @@ async fn spotify_sidebar() {
     assert!(w.find("Recently played").is_none());
     w.save("sb-9-lyrics");
 }
+/// Lyrics with held and quick words, a pause, and lines that not everybody can read.
+fn sung_page() -> Page {
+    let line = |start_ms: u64, words: &str, cues: &[(usize, u64, u64)]| lyrics::LyricLine {
+        start_ms,
+        words: words.into(),
+        syllables: cues.iter().map(|&(start, from, until)| lyrics::Syllable { start, start_ms: from, end_ms: Some(until) }).collect(),
+        ..Default::default()
+    };
+    let lines = vec![
+        line(6_000, "Every lamp along the harbour", &[(0, 6_000, 6_300), (6, 6_300, 7_500), (11, 7_600, 7_900), (17, 7_900, 8_050), (21, 8_050, 9_200)]),
+        line(10_000, "春が来た　山に来た", &[(0, 10_000, 10_800), (3, 10_800, 11_000), (6, 11_000, 11_400), (9, 11_400, 12_000), (15, 12_600, 13_200), (18, 13_200, 13_400), (21, 13_400, 13_800), (24, 13_800, 14_600)]),
+        line(15_000, "東京の大きい空を見上げて、もう一度だけ歌いたいと思った夜のこと", &[]),
+        line(21_000, "꽃피는 산골", &[(0, 21_000, 21_600), (10, 21_700, 22_800)]),
+        line(32_000, "And start again from two", &[]),
+    ];
+    Page::Lyrics(lyrics::Lyrics { sync_type: "SYLLABLE_SYNCED".into(), lines, provider_display_name: Some("Rustify fixtures".into()), ..Default::default() })
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn lyrics_are_sung() {
+    for (skin, tag) in [(Skin::Spotify, "flat"), (Skin::Glass, "glass")] {
+        let mut w = Walk::scaled((1700, 1060), 1.25).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        w.play("water", 1, 0, true).await;
+        let uri = w.desk().audio.now_playing.as_ref().unwrap().uri.clone();
+        w.desk().pages.insert(Route::Lyrics(uri.clone()), Arc::new(sung_page()));
+        w.desk().extra.lyric_mode = LyricMode::Fill;
+        (w.desk().extra.no_furigana, w.desk().extra.lyric_latin) = (false, false);
+        w.desk().v.pane = if skin == Skin::Spotify { Pane::Lyrics } else { Pane::None };
+        w.desk().v.expanded = skin == Skin::Glass;
+        w.desk().v.stage.mode = 1;
+        w.wait().await;
+        w.wait().await;
+        let read = w.desk().v.readings[&uri].clone().expect("readings");
+        assert_eq!(read[1].ruby.len(), 4);
+        w.desk().player.seek_ms(12_900);
+        w.wait().await;
+        w.save(&format!("ly-{tag}-0-furigana"));
+        w.click("Romanization");
+        assert!(w.desk().extra.lyric_latin && !w.desk().extra.no_furigana);
+        for (n, ms) in [2_500, 6_900, 8_600, 10_500, 12_900, 17_600, 22_100, 26_500, 33_000].into_iter().enumerate() {
+            w.desk().player.seek_ms(ms);
+            w.wait().await;
+            w.save(&format!("ly-{tag}-{}-{ms}", n + 1));
+        }
+        w.click("Furigana");
+        w.click("Romanization");
+        w.wait().await;
+        assert!(!w.desk().extra.lyric_latin && w.desk().extra.no_furigana);
+        w.save(&format!("ly-{tag}-10-words-only"));
+        w.desk().extra.no_furigana = false
+    }
+}
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn podcast_order_can_be_chosen() {

@@ -1956,6 +1956,10 @@ impl Desk {
                         }
                     }
                 }
+                Event::Readings(uri, found) => {
+                    self.v.readings.insert(uri, Some(Arc::new(found)));
+                    ctx.request_repaint()
+                }
                 Event::Credits(uri, result) => {
                     if self.v.side_credits.0 == uri {
                         self.v.side_credits.1 = result.as_ref().ok().cloned();
