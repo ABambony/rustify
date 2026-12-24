@@ -60,6 +60,12 @@ pub fn request_quit(hwnd: isize) {
     imp::request_quit(hwnd)
 }
 
+/// Asks the copy that owns `hwnd` to show its window. Returns whether it did.
+#[cfg(windows)]
+pub fn request_show(hwnd: isize) -> bool {
+    imp::request_show(hwnd)
+}
+
 pub fn shutdown() {
     imp::shutdown()
 }
@@ -788,11 +794,11 @@ mod imp {
                 },
                 WindowsAndMessaging::{
                     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW,
-                    PostMessageW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow,
-                    TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION, MF_SEPARATOR, MF_STRING,
-                    TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND,
-                    WM_GETICON, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
-                    WM_RBUTTONUP,
+                    PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SendMessageW,
+                    SetForegroundWindow, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION,
+                    MF_SEPARATOR, MF_STRING, SMTO_ABORTIFHUNG, TPM_BOTTOMALIGN, TPM_RETURNCMD,
+                    TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_GETICON, WM_LBUTTONDBLCLK,
+                    WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
                 },
             },
         },
@@ -801,6 +807,7 @@ mod imp {
     const TRAY_ID: u32 = 1;
     const CALLBACK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
     const QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+    const SHOW: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
     const SUBCLASS_ID: usize = 2;
 
     static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
@@ -996,6 +1003,10 @@ mod imp {
             let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
             return LRESULT(0);
         }
+        if msg == SHOW && !EXITING.load(Ordering::Relaxed) {
+            show_window(window.0 as isize);
+            return LRESULT(1);
+        }
         let taskbar = TASKBAR_CREATED.load(Ordering::Relaxed);
         if taskbar != 0 && msg == taskbar {
             ACTIVE.store(add_icon(), Ordering::Relaxed);
@@ -1086,6 +1097,22 @@ mod imp {
         if raw != 0 {
             let _ = unsafe { PostMessageW(Some(hwnd(raw)), QUIT, WPARAM(0), LPARAM(0)) };
         }
+    }
+
+    pub fn request_show(raw: isize) -> bool {
+        let mut shown = 0;
+        unsafe {
+            SendMessageTimeoutW(
+                hwnd(raw),
+                SHOW,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                1000,
+                Some(&mut shown),
+            );
+        }
+        shown == 1
     }
 
     pub fn shutdown() {
