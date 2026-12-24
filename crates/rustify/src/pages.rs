@@ -686,35 +686,16 @@ impl Desk {
                 None if self.is_downloaded(&uri) => DownloadButton::Done,
                 None => DownloadButton::Idle,
             };
-            let (label, symbol, on, kind) = match state {
-                DownloadButton::Active { done, total, canceling } => {
-                    let label = if canceling {
-                        tr("Canceling…").to_string()
-                    } else if total > 0 {
-                        tf(
-                            "Downloading {done} of {total}",
-                            &[("done", &done.to_string()), ("total", &total.to_string())],
-                        )
-                    } else {
-                        tr("Downloading…").to_string()
-                    };
-                    (label, if canceling { Icon::Check } else { Icon::Close }, canceling, 1u8)
-                }
-                DownloadButton::Done => (tr("Downloaded").to_string(), if flat { Icon::DownloadCircle } else { Icon::Check }, true, 2),
-                DownloadButton::Idle => (tr("Download").to_string(), if flat { Icon::DownloadCircle } else { Icon::Download }, false, 0),
+            let kind = match state {
+                DownloadButton::Active { .. } => 1u8,
+                DownloadButton::Done => 2,
+                DownloadButton::Idle => 0,
             };
-            let pill_w = ui.ctx.measure(&label, 14., Weight::Semibold).x + 51.;
-            let words = !flat && a.width() >= x + pill_w + 48.;
-            let icon_only = !words && a.width() >= x + 44. + 40. + 4.;
-            if words || icon_only {
-                let w = if words { pill_w.max(96.) } else { side };
-                let pressed = if flat {
-                    download_button(ui, "download", mid(x, side, side), state)
-                } else if words {
-                    pill(ui, "download", mid(x, w, 36.), &label, Some(symbol), on)
-                } else {
-                    icon(ui, "download", mid(x, side, side), symbol, &label, on)
-                };
+            let icon_only = a.width() >= x + 44. + 40. + 4.;
+            if icon_only {
+                // Slightly larger in Liquid Glass so it sits evenly beside the other actions.
+                let dl = if flat { side } else { side + 4. };
+                let pressed = download_button(ui, "download", mid(x - (dl - side) * 0.5, dl, dl), state);
                 if pressed {
                     match kind {
                         1 => self.cancel_download(ui.ctx, &uri),
@@ -722,7 +703,7 @@ impl Desk {
                         _ => self.start_download(ui.ctx, &uri),
                     }
                 }
-                x += if flat { step } else { w + 8. };
+                x += if flat { step } else { side + 8. };
             }
         }
         if icon(ui, "more", mid(x, side, side), Icon::Ellipsis, tr("More options"), false) {
@@ -1870,7 +1851,7 @@ impl Desk {
         }
         let c = if on { PINK.fade(0.86 + 0.14 * h) } else { muted_color().lerp(WHITE, h).fade(shown.max(h)) };
         let d = press(ui, &r);
-        ui.painter().icon(a.center(), 17. + h - d * 2., Icon::Heart, c);
+        ui.painter().icon(a.center(), 17. - d * 2., Icon::Heart, c);
         if r.clicked() {
             self.like(ui.ctx, t)
         }
@@ -2078,7 +2059,7 @@ impl Desk {
             if autoplay {
                 self.play_route(ctx, Route::item(rustify_core::dj::URI));
             } else {
-                self.open_dj_checked(ctx);
+                self.toggle_dj(ctx);
             }
             return;
         }

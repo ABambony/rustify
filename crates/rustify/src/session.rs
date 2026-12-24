@@ -256,6 +256,7 @@ impl Desk {
             extra.quality_split = true;
         }
         extra.validate_eq();
+        css::set_colors(extra.colors);
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
         let skin = extra.skin.unwrap_or_default();
@@ -586,8 +587,14 @@ impl Desk {
         }
     }
     pub fn go(&mut self, r: Route) {
-        if r.uri() == rustify_core::dj::URI {
-            self.open_dj();
+        if rustify_core::dj::is_uri(r.uri()) {
+            if self.dj.open {
+                self.dj.open = false;
+                self.dj.editing = false;
+                self.v.menu = None;
+            } else {
+                self.open_dj();
+            }
             return;
         }
         if r != self.route {
@@ -806,7 +813,7 @@ impl Desk {
     }
     pub fn open(&mut self, ctx: &mut Context, u: &str) {
         if rustify_core::dj::is_uri(u) {
-            self.open_dj_checked(ctx);
+            self.toggle_dj(ctx);
         } else if let Some(r) = Route::link(u) {
             self.go(r)
         } else if u == LOCAL {
