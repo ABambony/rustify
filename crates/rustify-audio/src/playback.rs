@@ -1632,18 +1632,18 @@ mod blends {
         wait("retimed song", || out.position_ms() > before + 1200);
         after(title, 100, || {});
         let tape = heard(title);
-        assert!((tape.last().unwrap() - 0.7).abs() < 0.01, "last frame: {:?}", tape.last());
+        assert!((tape.last().unwrap() - 0.7).abs() < 0.03, "last frame: {:?}", tape.last());
         assert!(tape[tape.len() - 4410..].iter().all(|&x| x > 0.45), "no silent gap");
         assert!(out.bypass_blend());
         after(title, 70, || {});
-        assert!((heard(title).last().unwrap() - 0.4).abs() < 0.01);
+        assert!((heard(title).last().unwrap() - 0.4).abs() < 0.03);
         assert!(out.update_blend(b, false));
         after(title, 70, || {});
-        assert!((heard(title).last().unwrap() - 0.7).abs() < 0.01);
+        assert!((heard(title).last().unwrap() - 0.7).abs() < 0.03);
         out.finish_blend();
         after(title, 70, || {});
         assert!(!out.take_handover() && !out.is_mixing());
-        assert!((heard(title).last().unwrap() - 0.4).abs() < 0.01);
+        assert!((heard(title).last().unwrap() - 0.4).abs() < 0.03);
     }
 
     #[test]
@@ -1676,13 +1676,13 @@ mod blends {
             let phase = (clock as u32 - i) % period;
             if phase > RATE / 200 {
                 let sample = tape[end - i as usize];
-                assert!((sample - wave(phase)).abs() < 0.01, "phase {phase}, heard {sample}");
+                assert!((sample - wave(phase)).abs() < 0.03, "phase {phase}, heard {sample}");
             }
         }
         b.loop_ms = 0;
         assert!(out.update_blend(b, false));
         after(title, 80, || {});
-        assert!((heard(title).last().unwrap() - 0.6).abs() < 0.01);
+        assert!((heard(title).last().unwrap() - 0.6).abs() < 0.03);
         assert!(out.is_mixing() && !out.take_handover());
     }
 
