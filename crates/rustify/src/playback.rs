@@ -462,13 +462,27 @@ impl Desk {
         if a.width() < 24. {
             return;
         }
-        let rows = |a: Rect| (sub(a, 0., 0., a.width(), size * 1.5), sub(a, 0., size * 1.5, a.width(), size * 1.35));
+        let rows = |a: Rect, three: bool| {
+            let (top, low) = if three {
+                (size * 1.28, size * 0.87 * 1.18)
+            } else {
+                (size * 1.5, size * 1.35)
+            };
+            let fmt = three.then(|| sub(a, 0., top + low, a.width(), (a.height() - top - low).max(0.)));
+            (sub(a, 0., 0., a.width(), top), sub(a, 0., top, a.width(), low), fmt)
+        };
         let Some(t) = self.audio.now_playing.clone() else {
-            let (top, low) = rows(a);
+            let (top, low, _) = rows(a, false);
             text(ui, top, tr("Nothing playing"), size, Weight::Semibold, WHITE);
             text(ui, low, tr("Press play for Liked Songs"), size * 0.87, Weight::Regular, MUTED);
             return;
         };
+        let format_line = (self.audio.stream_format.is_some()
+            && t.narration.is_none()
+            && self.audio.now_playing.as_ref().is_some_and(|n| n.uri == t.uri))
+        .then(|| localized_format(&self.audio.format_label))
+        .filter(|s| !s.is_empty());
+        let three = format_line.is_some() && a.height() >= size * 3.05;
         fn name(t: &Track) -> &str {
             if t.title.is_empty() {
                 tr("Untitled")
@@ -514,7 +528,7 @@ impl Desk {
             || rect(a.right() + GAP, a.center().y - HEART * 0.5, HEART, HEART),
             |(_, right)| rect(right + GAP, a.center().y - HEART * 0.5, HEART, HEART),
         );
-        let (top, low) = rows(a);
+        let (top, low, format_rect) = rows(a, three);
         let x = self.track_change(ui);
         if x < 1. {
             let (clip, base, old) = (ui.clip, ui.opacity, self.v.bar_old.clone());
@@ -572,6 +586,9 @@ impl Desk {
         let clip = ui.clip;
         ui.clip = clip.intersect(a);
         let menu = self.artist_line(ui, ui.make_id("by"), low, &t, by_size);
+        if let (Some(line), Some(fr)) = (format_line.as_deref(), format_rect) {
+            text(ui, fr, line, size * 0.74, Weight::Regular, MUTED);
+        }
         ui.clip = clip.intersect(outer);
         if let Some((b, at)) = tempo_at {
             b.draw(ui, "tempo", at, outer);
@@ -643,7 +660,7 @@ impl Desk {
             let right = w - 44.;
             let mid = right - 62.;
             let room = mid - 57. - 8. - 74.;
-            self.track_line(ui, sub(a, 74., 14., room, 42.), 14.5);
+            self.track_line(ui, sub(a, 74., 14., room, 48.), 14.5);
             self.steps(ui, vec2(a.left() + mid, a.top() + 34.));
             self.more_button(ui, sub(a, right, 17., 34., 34.), false);
             if !speaking {
@@ -663,7 +680,7 @@ impl Desk {
         let limit = w - tools - 12. - mid_w * 0.5;
         let mid = (w * 0.5).clamp(needed, limit.max(needed));
         let room = (mid - mid_w * 0.5 - 12. - 74.).max(0.);
-        self.track_line(ui, sub(a, 74., 17., room, 42.), 14.5);
+        self.track_line(ui, sub(a, 74., 17., room, 48.), 14.5);
         self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.82);
         if !speaking {
             self.progress(ui, sub(a, mid - mid_w * 0.5, 43., mid_w, 32.));
