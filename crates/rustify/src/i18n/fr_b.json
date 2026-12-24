@@ -745,5 +745,10 @@
  "Active button text": "Texte des boutons actifs",
  "Play button": "Bouton de lecture",
  "Play icon": "Icône de lecture",
- "Reset colors": "Réinitialiser les couleurs"
+ "Reset colors": "Réinitialiser les couleurs",
+ "Downloaded songs": "Titres téléchargés",
+ "Downloaded playlists": "Playlists téléchargées",
+ "Playlists and albums": "Playlists et albums",
+ "No downloaded music yet": "Aucune musique téléchargée",
+ "Download tracks, playlists or albums to listen offline": "Téléchargez des titres, des playlists ou des albums pour les écouter hors ligne"
 }

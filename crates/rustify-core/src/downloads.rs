@@ -260,6 +260,8 @@ pub struct OfflineManifest {
     pub playlists: HashMap<String, OfflinePlaylist>,
     /// Tracks downloaded on their own, outside a saved playlist or album.
     pub downloaded_tracks: HashSet<String>,
+    /// Metadata for those standalone tracks, for the Downloads page.
+    pub track_meta: HashMap<String, Track>,
 }
 
 impl OfflineManifest {
@@ -332,6 +334,48 @@ impl OfflineManifest {
         !uri.is_empty() && self.downloaded_tracks.insert(uri.to_string())
     }
 
+    /// Records a standalone downloaded track with the metadata its row needs.
+    pub fn insert_downloaded_track(&mut self, track: &Track) -> bool {
+        if !can_download_track(track) {
+            return false;
+        }
+        self.track_meta.insert(track.uri.clone(), track.clone());
+        self.insert_track(&track.uri)
+    }
+
+    pub fn standalone_tracks(&self) -> Vec<Track> {
+        let mut out: Vec<Track> = self
+            .downloaded_tracks
+            .iter()
+            .map(|uri| {
+                self.track_meta.get(uri).cloned().unwrap_or_else(|| Track {
+                    uri: uri.clone(),
+                    title: uri.clone(),
+                    playable: true,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        out.sort_by_cached_key(|t| (t.title.to_lowercase(), t.artist_names.to_lowercase()));
+        out
+    }
+
+    /// Unique downloadable songs across saved lists and standalone downloads.
+    pub fn track_count(&self) -> usize {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for playlist in self.playlists.values() {
+            for track in &playlist.tracks {
+                if can_download_track(track) {
+                    seen.insert(track.uri.as_str());
+                }
+            }
+        }
+        for uri in &self.downloaded_tracks {
+            seen.insert(uri.as_str());
+        }
+        seen.len()
+    }
+
     pub fn insert(&mut self, mut playlist: OfflinePlaylist) {
         playlist.uri = canonical_uri(&playlist.uri);
         self.playlists.insert(playlist.uri.clone(), playlist);
@@ -340,6 +384,7 @@ impl OfflineManifest {
     /// Removes this track's download, including from any saved playlist or album.
     pub fn remove_track_and_unpin(&mut self, uri: &str, cache: &AudioCache) -> bool {
         let mut removed = self.downloaded_tracks.remove(uri);
+        self.track_meta.remove(uri);
         for playlist in self.playlists.values_mut() {
             let mut kept = Vec::with_capacity(playlist.tracks.len());
             let mut kept_uids = Vec::with_capacity(playlist.uids.len());
@@ -427,6 +472,7 @@ impl OfflineManifest {
             !uris.is_empty() && uris.iter().all(|u| cache.is_pinned(u))
         });
         self.downloaded_tracks.retain(|u| cache.is_pinned(u));
+        self.track_meta.retain(|u, _| self.downloaded_tracks.contains(u));
         (self.playlists.len(), self.downloaded_tracks.len()) != before
     }
 

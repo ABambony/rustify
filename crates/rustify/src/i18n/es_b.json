@@ -746,5 +746,10 @@
  "Active button text": "Texto de botones activos",
  "Play button": "Botón de reproducción",
  "Play icon": "Icono de reproducción",
- "Reset colors": "Restablecer colores"
+ "Reset colors": "Restablecer colores",
+ "Downloaded songs": "Canciones descargadas",
+ "Downloaded playlists": "Playlists descargadas",
+ "Playlists and albums": "Playlists y álbumes",
+ "No downloaded music yet": "Aún no hay música descargada",
+ "Download tracks, playlists or albums to listen offline": "Descarga canciones, playlists o álbumes para escucharlos sin conexión"
 }

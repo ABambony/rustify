@@ -1053,7 +1053,18 @@ impl Desk {
     }
     pub fn files(&mut self, ui: &mut Ui, ts: &[Track]) {
         ui.spacing = 0.;
-        page_title(ui, tr("Local files"));
+        let tab = self.v.files_tab.min(1);
+        page_title(ui, if tab == 1 { tr("Downloads") } else { tr("Local files") });
+        let labels = [tr("Local files"), tr("Downloads")];
+        let mut current = tab as usize;
+        if ui.add(Segmented::new(&mut current, &labels).width(ui.available_width().min(280.))).changed() {
+            self.v.files_tab = current.min(1) as u8;
+        }
+        ui.space(14.);
+        if self.v.files_tab == 1 {
+            self.downloads_page(ui);
+            return;
+        }
         let folders = self.prefs.local_folders.clone();
         if folders.is_empty() && ts.is_empty() {
             if state(ui, Icon::Folder, tr("No music folders yet"), tr("Add one or drop it here: MP3, M4A, AAC, FLAC, Ogg, WAV"), Some((tr("Add folder"), Icon::Plus))) {
@@ -1116,6 +1127,88 @@ impl Desk {
             state(ui, Icon::Music, title, hint, None);
         } else {
             self.rows(ui, Rows { name: tr("Local files"), uri: LOCAL, tracks: songs, order: None, own: None, limit: usize::MAX, art: ui.available_width() >= pages::TIGHT })
+        }
+    }
+    fn downloads_page(&mut self, ui: &mut Ui) {
+        ui.spacing = 0.;
+        let songs = self.downloads.track_count();
+        let lists = self.downloads.playlists.len();
+        let mut playlists: Vec<OfflinePlaylist> = self.downloads.playlists.values().cloned().collect();
+        playlists.sort_by_cached_key(|p| p.title.to_lowercase());
+        let mut tracks = self.downloads.standalone_tracks();
+        for t in &mut tracks {
+            if t.title == t.uri {
+                if let Some(found) = self.pages.values().find_map(|p| match &**p {
+                    Page::List(l) => l.tracks.iter().find(|x| x.uri == t.uri).cloned(),
+                    Page::Album(a) => a.tracks.iter().find(|x| x.uri == t.uri).cloned(),
+                    Page::Files(ts) => ts.iter().find(|x| x.uri == t.uri).cloned(),
+                    Page::Show(_, ts) => ts.iter().find(|x| x.uri == t.uri).cloned(),
+                    Page::Track(x) if x.uri == t.uri => Some(x.clone()),
+                    _ => None,
+                }) {
+                    *t = found;
+                } else if let Some(now) = self.audio.now_playing.as_ref().filter(|x| x.uri == t.uri) {
+                    *t = now.clone();
+                }
+            }
+        }
+        if lists == 0 && songs == 0 {
+            state(ui, Icon::Download, tr("No downloaded music yet"), tr("Download tracks, playlists or albums to listen offline"), None);
+            return;
+        }
+        let a = row(ui, 72.);
+        let gap = 10.;
+        let w = ((a.width() - gap) * 0.5).max(100.);
+        for (n, (count, label, icon)) in [
+            (songs, tr("Downloaded songs"), Icon::Download),
+            (lists, tr("Downloaded playlists"), Icon::MusicQueue),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let c = sub(a, n as f32 * (w + gap), 0., w, 72.);
+            ui.painter().fill(c, 14., Color::white(0.055));
+            ui.painter().icon(vec2(c.left() + 24., c.center().y), 22., icon, accent_color());
+            text(ui, sub(c, 46., 13., c.width() - 56., 26.), &count.to_string(), 24., Weight::Bold, WHITE);
+            text(ui, sub(c, 46., 40., c.width() - 56., 18.), label, 12.5, Weight::Regular, MUTED);
+        }
+        ui.space(18.);
+        if !playlists.is_empty() {
+            section_title(ui, tr("Playlists and albums"));
+            ui.space(8.);
+            for (n, p) in playlists.iter().enumerate() {
+                let b = row(ui, 56.);
+                let (r, h) = hit(ui, ("dl-list", n, &p.uri), b, &p.title);
+                ui.painter().fill(b, 10., Color::white(0.055 * h));
+                let art = Rect::from_center_size(vec2(b.left() + 28., b.center().y), Vec2::splat(42.));
+                self.cover(ui, art, &p.art, false, if p.uri == LIKED { Icon::Heart } else { Icon::Music });
+                text(ui, sub(b, 60., 8., b.width() - 120., 22.), &p.title, 15., Weight::Medium, WHITE);
+                let kind = if p.uri == LIKED {
+                    tr("Liked Songs")
+                } else if p.kind == OfflineKind::Album {
+                    tr("Album")
+                } else {
+                    tr("Playlist")
+                };
+                let count = tf("{count} songs", &[("count", &p.tracks.len().to_string())]);
+                text(ui, sub(b, 60., 29., b.width() - 120., 18.), &format!("{kind} · {count}"), 12.5, Weight::Regular, MUTED);
+                let remove = sub(b, b.width() - 42., (b.height() - 34.) * 0.5, 34., 34.);
+                if icon(ui, ("dl-remove-list", n, &p.uri), remove, Icon::Trash, tr("Remove download"), false) {
+                    self.remove_download(ui.ctx, &p.uri);
+                } else if r.clicked() {
+                    if let Some(route) = Route::link(&p.uri) {
+                        self.go(route)
+                    } else {
+                        self.open(ui.ctx, &p.uri)
+                    }
+                }
+            }
+            ui.space(12.);
+        }
+        if !tracks.is_empty() {
+            section_title(ui, tr("Songs"));
+            ui.space(8.);
+            self.rows(ui, Rows { name: tr("Downloads"), uri: "rustify:downloads", tracks: &tracks, order: None, own: None, limit: usize::MAX, art: ui.available_width() >= pages::TIGHT });
         }
     }
     fn forget_folder(&mut self, path: &str) {

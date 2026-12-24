@@ -753,5 +753,10 @@
  "Active button text": "Teks tombol aktif",
  "Play button": "Tombol putar",
  "Play icon": "Ikon putar",
- "Reset colors": "Atur ulang warna"
+ "Reset colors": "Atur ulang warna",
+ "Downloaded songs": "Lagu diunduh",
+ "Downloaded playlists": "Playlist diunduh",
+ "Playlists and albums": "Playlist dan album",
+ "No downloaded music yet": "Belum ada musik yang diunduh",
+ "Download tracks, playlists or albums to listen offline": "Unduh lagu, playlist, atau album untuk didengarkan secara offline"
 }

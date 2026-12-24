@@ -746,5 +746,10 @@
  "Active button text": "Текст активных кнопок",
  "Play button": "Кнопка воспроизведения",
  "Play icon": "Иконка воспроизведения",
- "Reset colors": "Сбросить цвета"
+ "Reset colors": "Сбросить цвета",
+ "Downloaded songs": "Скачанные песни",
+ "Downloaded playlists": "Скачанные плейлисты",
+ "Playlists and albums": "Плейлисты и альбомы",
+ "No downloaded music yet": "Скачанной музыки пока нет",
+ "Download tracks, playlists or albums to listen offline": "Скачайте треки, плейлисты или альбомы, чтобы слушать их офлайн"
 }

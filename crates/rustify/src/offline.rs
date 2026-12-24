@@ -408,7 +408,7 @@ impl Desk {
                 if single {
                     for track in &playlist.tracks {
                         if can_download(track) {
-                            next.insert_track(&track.uri);
+                            next.insert_downloaded_track(track);
                         }
                     }
                     if playlist.tracks.is_empty() {

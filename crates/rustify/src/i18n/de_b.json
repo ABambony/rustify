@@ -746,5 +746,10 @@
  "Active button text": "Text aktiver Schaltflächen",
  "Play button": "Wiedergabeschaltfläche",
  "Play icon": "Wiedergabesymbol",
- "Reset colors": "Farben zurücksetzen"
+ "Reset colors": "Farben zurücksetzen",
+ "Downloaded songs": "Heruntergeladene Titel",
+ "Downloaded playlists": "Heruntergeladene Playlists",
+ "Playlists and albums": "Playlists und Alben",
+ "No downloaded music yet": "Noch keine heruntergeladene Musik",
+ "Download tracks, playlists or albums to listen offline": "Lade Titel, Playlists oder Alben herunter, um sie offline zu hören"
 }
