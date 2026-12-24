@@ -168,7 +168,12 @@ mod imp {
 
     fn bring_to_front(hwnd: HWND) -> bool {
         unsafe {
-            if IsIconic(hwnd).as_bool() {
+            // Only the open copy can bring its window back from the tray. If we show
+            // it from here, winit still counts it as hidden and hides it again on the
+            // next change of the window state.
+            if !IsWindowVisible(hwnd).as_bool() && crate::tray::request_show(hwnd.0 as isize) {
+                // Shown by the open copy.
+            } else if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             } else {
                 let _ = ShowWindow(hwnd, SW_SHOW);
