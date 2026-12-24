@@ -164,6 +164,17 @@ impl Entry {
             danger: false,
         }
     }
+    fn note(icon: Icon, label: impl Into<String>) -> Self {
+        Self {
+            icon,
+            label: label.into(),
+            action: None,
+            submenu: None,
+            hint: None,
+            divider: false,
+            danger: false,
+        }
+    }
     fn divider(mut self) -> Self {
         self.divider = true;
         self
@@ -205,6 +216,7 @@ enum Do {
     Cover(String),
     CoverReset(String),
     Download(String),
+    DownloadTrack(Box<Track>),
     DownloadCancel(String),
     DownloadRemove(String),
     Export {
@@ -357,15 +369,31 @@ impl Desk {
                     ));
                 }
                 if !local && offline::can_download(&track) {
-                    list.push(Entry::new(
-                        Icon::Download,
-                        tr("Download"),
-                        Do::Export {
-                            tracks: vec![track.clone()],
-                            source: String::new(),
-                            pick: false,
-                        },
-                    ));
+                    if self
+                        .download
+                        .as_ref()
+                        .is_some_and(|d| d.uri == track.uri)
+                    {
+                        list.push(Entry::new(
+                            Icon::Close,
+                            tr("Cancel download"),
+                            Do::DownloadCancel(track.uri.clone()),
+                        ));
+                    } else if self.downloads.is_downloaded_track(&track.uri) {
+                        list.push(Entry::new(
+                            Icon::Trash,
+                            tr("Remove download"),
+                            Do::DownloadRemove(track.uri.clone()),
+                        ));
+                    } else if self.downloads.has_track(&track.uri) {
+                        list.push(Entry::note(Icon::CheckCircle, tr("Downloaded")));
+                    } else {
+                        list.push(Entry::new(
+                            Icon::Download,
+                            tr("Download"),
+                            Do::DownloadTrack(Box::new(track.clone())),
+                        ));
+                    }
                     list.push(Entry::new(
                         Icon::Folder,
                         tr("Download to…"),
@@ -1550,6 +1578,7 @@ impl Desk {
                 Do::Cover(u) => self.choose_playlist_cover(ctx, &u),
                 Do::CoverReset(u) => self.set_playlist_cover(ctx, &u, None),
                 Do::Download(u) => self.start_download(ctx, &u),
+                Do::DownloadTrack(track) => self.start_track_download(ctx, &track),
                 Do::DownloadCancel(u) => self.cancel_download(ctx, &u),
                 Do::DownloadRemove(u) => self.remove_download(ctx, &u),
                 Do::Export {

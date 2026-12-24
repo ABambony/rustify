@@ -968,7 +968,13 @@ impl Desk {
                 let mut artists_x = text_x;
                 if self.downloads.has_track(&t.uri) {
                     let mut p = ui.painter();
-                    download_glyph(&mut p, vec2(artists_x + 7., y + 9.), 7., SPOTIFY_GREEN, text_color());
+                    download_glyph(
+                        &mut p,
+                        vec2(b.left() + artists_x + 7., b.top() + y + 9.),
+                        7.,
+                        SPOTIFY_GREEN,
+                        text_color(),
+                    );
                     artists_x += 20.;
                 }
                 if t.explicit {
