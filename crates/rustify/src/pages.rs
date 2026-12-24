@@ -3,7 +3,7 @@ use super::*;
 use changes::Change;
 use library::{readable, Rows};
 use menus::Menu;
-use rust_glass::widgets::scroll::{restore_scroll_offset, scroll_offset, scroll_position, scroll_to};
+use rust_glass::widgets::scroll::{restore_scroll_offset, scroll_offset, scroll_position, scroll_to, set_scroll_offset};
 use std::hash::Hash;
 
 /// Lines of a table get no longer than this on a very wide window.
@@ -1436,6 +1436,104 @@ impl Desk {
         ui.spacing = 0.;
         near
     }
+    /// Drag and momentum scrolling for a horizontal shelf. Returns its current offset.
+    fn strip_scroll(&mut self, ui: &mut Ui, key: &str, view: Rect, max: f32) -> f32 {
+        let mut x = scroll_offset(ui, "strip").x;
+        let time = ui.ctx.time;
+        let dt = ui.ctx.dt;
+        let pointer = ui.ctx.input.pointer;
+        let down = ui.ctx.input.down;
+        let pressed = ui.ctx.input.pressed;
+        let origin = ui.ctx.input.press_origin;
+        if let Some(mut inertia) = self.v.strip_inertia.take() {
+            if inertia.key != key {
+                self.v.strip_inertia = Some(inertia);
+            } else if (x - inertia.scroll).abs() > 0.5 {
+                // Scrolled elsewhere (wheel or arrows) while coasting.
+            } else if max > 1.0 && !ui.ctx.theme.reduce_motion {
+                let moved = inertia.step(dt, max);
+                if moved != x {
+                    x = moved;
+                    set_scroll_offset(ui, "strip", vec2(x, 0.0));
+                    ui.ctx.request_repaint();
+                }
+                if inertia.moving() {
+                    ui.ctx.request_repaint();
+                    self.v.strip_inertia = Some(inertia);
+                }
+            }
+        }
+        if down {
+            if let Some(p) = pointer {
+                if let Some(drag) = self.v.strip_drag.as_mut().filter(|d| d.key == key) {
+                    if !drag.active {
+                        let (dx, dy) = (p.x - drag.origin.x, p.y - drag.origin.y);
+                        if dx.abs() > 6.0 && dx.abs() >= dy.abs() * 0.8 && max > 1.0 {
+                            drag.active = true;
+                            drag.start_scroll = x;
+                            drag.last_x = p.x;
+                            drag.last_time = time;
+                            drag.velocity = 0.0;
+                            ui.ctx.cancel_press();
+                        }
+                    }
+                    if drag.active {
+                        let nx = (drag.start_scroll - (p.x - drag.origin.x)).clamp(0.0, max);
+                        let dx = p.x - drag.last_x;
+                        if dx.abs() > 0.01 && dt > 0.0001 {
+                            let inst = -dx / dt;
+                            drag.velocity = drag.velocity * 0.4 + inst * 0.6;
+                            drag.last_x = p.x;
+                            drag.last_time = time;
+                        }
+                        x = nx;
+                        set_scroll_offset(ui, "strip", vec2(nx, 0.0));
+                        ui.ctx.request_repaint();
+                    }
+                } else if pressed
+                    && max > 1.0
+                    && origin.x >= view.left()
+                    && origin.x <= view.right()
+                    && origin.y >= view.top()
+                    && origin.y <= view.bottom() - 14.0
+                    && self.over(ui, view)
+                {
+                    if self.v.strip_inertia.as_ref().is_some_and(|i| i.key == key) {
+                        self.v.strip_inertia = None;
+                    }
+                    self.v.strip_drag = Some(StripDrag {
+                        key: key.to_string(),
+                        active: false,
+                        origin,
+                        start_scroll: x,
+                        last_x: origin.x,
+                        last_time: time,
+                        velocity: 0.0,
+                    });
+                }
+            }
+        } else if self.v.strip_drag.as_ref().is_some_and(|d| d.key == key) {
+            if let Some(drag) = self.v.strip_drag.take().filter(|d| d.active) {
+                x = scroll_offset(ui, "strip").x;
+                let velocity = if time - drag.last_time <= 0.12 {
+                    drag.velocity.clamp(-6000.0, 6000.0)
+                } else {
+                    0.0
+                };
+                if velocity.abs() > 20.0 && max > 1.0 && !ui.ctx.theme.reduce_motion {
+                    self.v.strip_inertia = Some(StripInertia {
+                        key: key.to_string(),
+                        scroll: x,
+                        velocity,
+                    });
+                    ui.ctx.request_repaint();
+                }
+            }
+        } else if self.v.strip_drag.as_ref().is_some_and(|d| !d.active) {
+            self.v.strip_drag = None;
+        }
+        x
+    }
     /// A titled row of tiles that scrolls sideways. `bleed` lets it run past the column on both sides.
     /// Returns whether the row is scrolled all the way to its end.
     fn strip(&mut self, ui: &mut Ui, title: &str, cards: &[Card], w: f32, bleed: (f32, f32)) -> bool {
@@ -1453,7 +1551,7 @@ impl Desk {
         let view = rect(a.left() - bleed.0, a.top(), a.width() + bleed.0 + bleed.1, a.height());
         let max = (content - a.width()).max(0.);
         ui.in_rect(("strip", title), view, |ui| {
-            let x = scroll_offset(ui, "strip").x;
+            let x = self.strip_scroll(ui, title, view, max);
             if max > 1. {
                 for (i, ic, label, on) in [(0., Icon::ChevronLeft, "Scroll left", x > 1.), (1., Icon::ChevronRight, "Scroll right", x < max - 1.)] {
                     let b = sub(head, head.width() - 72. + i * 38., 0., 34., 34.);

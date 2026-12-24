@@ -962,6 +962,11 @@ impl Context {
     pub fn grab(&mut self, id: Id) {
         self.active = Some(id);
     }
+    /// Drops the widget that owns the current press without releasing the
+    /// pointer, so a surrounding drag can take over.
+    pub fn cancel_press(&mut self) {
+        self.active = None;
+    }
     /// Ends the current press without a click. Call it when the window system
     /// takes over the pointer to move or resize the window, because it keeps
     /// the release to itself. Returns `false` if the button is already up, when
