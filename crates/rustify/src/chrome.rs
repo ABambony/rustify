@@ -7,7 +7,7 @@ const STRIP: f32 = 36.;
 const CONTROLS: f32 = 105.;
 pub const OWN_FRAME: bool = !cfg!(target_os = "macos");
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 #[cfg(windows)]
 use windows::Win32::{
@@ -44,10 +44,22 @@ pub fn show_minimized(w: &Window) {
     w.set_minimized(true);
 }
 
-/// Zoom of the interface in percent. The title strip grows with it, and the hit test below
-/// learns it from here.
-#[cfg(windows)]
+/// Zoom of the interface in percent. On Windows the title strip grows with it, and the hit test
+/// below learns it from here. On macOS the title bar does not.
+#[cfg(any(windows, target_os = "macos"))]
 static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+/// How far a page stays below the top of the window. `own` is the room for the controls Rustify
+/// draws itself. macOS lays its title bar over the page instead, equally tall at any zoom.
+#[cfg(not(target_os = "macos"))]
+pub fn top_inset(own: f32) -> f32 {
+    own
+}
+#[cfg(target_os = "macos")]
+pub fn top_inset(_own: f32) -> f32 {
+    const TITLE_BAR: f32 = 38.;
+    TITLE_BAR * 100. / ZOOM.load(std::sync::atomic::Ordering::Relaxed) as f32
+}
 
 // Native non-client hit tests run before press/move events can be batched
 // by the frame limiter. No Rust pointers are retained by the window.
@@ -75,7 +87,65 @@ pub fn native_frame(w: &Window, enabled: bool) {
     }
 }
 
-#[cfg(not(windows))]
+/// The page reaches under a clear title bar, which the traffic lights share with an empty toolbar.
+/// Full screen goes without the toolbar: there it would lie over the page.
+#[cfg(target_os = "macos")]
+pub fn native_frame(w: &Window, enabled: bool) {
+    title_bar(w, true, enabled)
+}
+
+/// The controls of the mini player reach into the corners, so it keeps an ordinary title bar.
+#[cfg(target_os = "macos")]
+pub fn compact(w: &Window, on: bool) {
+    title_bar(w, !on, !on)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn compact(_w: &Window, _on: bool) {}
+
+#[cfg(target_os = "macos")]
+fn title_bar(w: &Window, clear: bool, toolbar: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSTitlebarSeparatorStyle, NSToolbar, NSView, NSWindowStyleMask, NSWindowTitleVisibility,
+        NSWindowToolbarStyle,
+    };
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Ok(handle) = w.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(raw) = handle.as_raw() else {
+        return;
+    };
+    let view = unsafe { &*raw.ns_view.as_ptr().cast::<NSView>() };
+    let Some(window) = view.window() else {
+        return;
+    };
+    let mask = window.styleMask();
+    if mask.contains(NSWindowStyleMask::FullSizeContentView) != clear {
+        window.setStyleMask(mask ^ NSWindowStyleMask::FullSizeContentView);
+        // Without this the keyboard is dead until the next click.
+        window.makeFirstResponder(Some(view));
+    }
+    window.setTitlebarAppearsTransparent(clear);
+    let (title, line) = if clear {
+        (NSWindowTitleVisibility::Hidden, NSTitlebarSeparatorStyle::None)
+    } else {
+        (NSWindowTitleVisibility::Visible, NSTitlebarSeparatorStyle::Automatic)
+    };
+    window.setTitleVisibility(title);
+    window.setTitlebarSeparatorStyle(line);
+    if window.toolbar().is_some() != toolbar {
+        let empty = toolbar.then(|| NSToolbar::new(mtm));
+        window.setToolbar(empty.as_deref());
+    }
+    window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn native_frame(_w: &Window, _enabled: bool) {}
 
 #[cfg(windows)]
@@ -341,7 +411,7 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
 
 /// Draws the window controls and carries out what they ask for.
 pub fn controls(ctx: &mut Context, w: &Window) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let zoom = ctx.pixels_per_point / w.scale_factor() as f32;
         ZOOM.store((zoom * 100.).round() as u32, std::sync::atomic::Ordering::Relaxed);

@@ -212,6 +212,7 @@ impl MiniWindow {
             MINI_MIN_H.min(f64::from(p.height) / scale),
         )));
         w.set_window_level(WindowLevel::AlwaysOnTop);
+        chrome::compact(w, true);
         request(w, p);
         true
     }
@@ -222,6 +223,7 @@ impl MiniWindow {
         let Some(saved) = self.saved.take() else { return; };
         self.lyrics_compact=None;
         w.set_window_level(WindowLevel::Normal);
+        chrome::compact(w, false);
         let old_monitor = saved.monitor.and_then(|old| w.available_monitors()
             .map(|m| monitor_placement(&m))
             .find(|m| m.x == old.x && m.y == old.y));
