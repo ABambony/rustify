@@ -79,7 +79,7 @@ impl Widget for Segmented<'_> {
             widths.push(w);
         }
         let mut r = ui.allocate_response(vec2(w, h), Sense::Drag);
-        ui.ctx.focusable(r.id);
+        ui.focusable(r.id);
         let rect = r.rect;
         let mut x = rect.min.x;
         let cells: Vec<Rect> = widths
@@ -107,7 +107,7 @@ impl Widget for Segmented<'_> {
                 })
                 .unwrap_or(0)
         };
-        if r.released {
+        if r.released && !ui.ctx.input.canceled {
             let p = r.pointer.map_or(d.pos.value + ox, |p| p.x);
             *self.selected = if let Some(x) = drag.drop_x {
                 nearest(x)

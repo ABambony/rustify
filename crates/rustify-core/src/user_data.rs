@@ -10,8 +10,10 @@ use crate::catalog::Track;
 use crate::error::SpotifyError;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 pub fn data_dir() -> PathBuf {
     #[cfg(windows)]
@@ -34,7 +36,8 @@ pub fn data_dir() -> PathBuf {
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            if !xdg.is_empty() {
+            // The specification has a relative path ignored.
+            if Path::new(&xdg).is_absolute() {
                 return PathBuf::from(xdg).join("rustify");
             }
         }
@@ -149,9 +152,11 @@ impl Preferences {
         if cfg!(any(windows, target_os = "macos")) { a.eq_ignore_ascii_case(b) } else { a == b }
     }
 
-    /// Notes one audio file. `false` when it is known, or a folder has it anyway.
+    /// Notes one audio file. `false` when it is known, or a folder has it anyway. The scan of a
+    /// folder passes over links.
     pub fn add_local_file(&mut self, path: &Path) -> bool {
-        let known = self.local_folders.iter().any(|f| path.starts_with(f)) || self.local_files.iter().any(|f| Path::new(f) == path);
+        let known = !path.is_symlink() && self.local_folders.iter().any(|f| path.starts_with(f))
+            || self.local_files.iter().any(|f| Path::new(f) == path);
         if !known {
             self.local_files.push(path.to_string_lossy().into_owned())
         }
@@ -160,7 +165,7 @@ impl Preferences {
 
     /// Notes a folder, which takes over the single files in it.
     pub fn add_local_folder(&mut self, path: String) -> bool {
-        self.local_files.retain(|f| !Path::new(f).starts_with(&path));
+        self.local_files.retain(|f| !Path::new(f).starts_with(&path) || Path::new(f).is_symlink());
         let known = self.local_folders.iter().any(|x| Self::same_folder(x, &path));
         if !known {
             self.local_folders.push(path)
@@ -173,11 +178,56 @@ pub fn preferences_path() -> PathBuf {
     data_dir().join("prefs.json")
 }
 
-pub fn load_preferences_from(path: &Path) -> Preferences {
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => Preferences::default(),
+/// Settings files that are there but could not be read.
+static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Reads a settings file, `None` when there is none. A virus scanner or a backup may hold it for a
+/// moment, so a failed read is repeated. While it keeps failing, [`write_settings`] refuses to put
+/// defaults in its place.
+pub fn read_settings(path: &Path) -> Option<Vec<u8>> {
+    let mut tries = 0;
+    let read = loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound && tries < 4 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            read => break read,
+        }
+    };
+    let mut unread = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
+    unread.retain(|p| p != path);
+    if let Err(e) = &read {
+        if e.kind() != ErrorKind::NotFound {
+            eprintln!("{} is left alone: {e}", path.display());
+            unread.push(path.into())
+        }
     }
+    read.ok()
+}
+
+/// Replaces a settings file in one step.
+pub fn write_settings(path: &Path, bytes: &[u8]) -> Result<(), SpotifyError> {
+    if UNREAD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path) {
+        return Err(std::io::Error::other("the settings could not be read").into());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub fn load_preferences_from(path: &Path) -> Preferences {
+    let Some(bytes) = read_settings(path) else {
+        return Preferences::default();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        let _ = fs::write(path.with_extension("json.bak"), &bytes);
+        Preferences::default()
+    })
 }
 
 pub fn load_preferences() -> Preferences {
@@ -185,14 +235,7 @@ pub fn load_preferences() -> Preferences {
 }
 
 pub fn save_preferences_to(path: &Path, prefs: &Preferences) -> Result<(), SpotifyError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(prefs)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
-    Ok(())
+    write_settings(path, &serde_json::to_vec_pretty(prefs)?)
 }
 
 pub fn save_preferences(prefs: &Preferences) {
@@ -218,6 +261,23 @@ mod tests {
         assert_eq!(prefs.local_folders, ["/music", "/other"]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_does_not_take_over_a_link() {
+        let dir = std::env::temp_dir().join(format!("rustify-link-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("a.wav");
+        std::os::unix::fs::symlink("/elsewhere/a.wav", &link).unwrap();
+        let mut prefs = Preferences::default();
+        assert!(prefs.add_local_file(&link));
+        assert!(prefs.add_local_folder(dir.to_string_lossy().into()));
+        assert_eq!(prefs.local_files.len(), 1);
+        prefs.local_files.clear();
+        assert!(prefs.add_local_file(&link));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn liked_roundtrip_and_missing_file() {
         let dir = std::env::temp_dir().join(format!("rustify-liked-test-{}", std::process::id()));
@@ -234,6 +294,31 @@ mod tests {
         let loaded = load_liked_from(&path);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].uri, "spotify:track:a");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_are_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("rustify-unread-test-{}", std::process::id()));
+        let path = dir.join("prefs.json");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(read_settings(&path).is_none());
+        write_settings(&path, b"first").unwrap();
+
+        // Reading a folder fails on every system, and not because nothing is there.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert_eq!(load_preferences_from(&path).volume, 0.8);
+        // The file can be read again, but what is in memory did not come from it.
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, "kept").unwrap();
+        assert!(save_preferences_to(&path, &Preferences::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"kept");
+
+        // Damaged settings are copied before they are replaced.
+        load_preferences_from(&path);
+        save_preferences_to(&path, &Preferences::default()).unwrap();
+        assert_eq!(fs::read(path.with_extension("json.bak")).unwrap(), b"kept");
         let _ = fs::remove_dir_all(&dir);
     }
 

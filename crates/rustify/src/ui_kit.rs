@@ -577,7 +577,7 @@ pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32)
     if r.hovered {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer
     }
-    ui.ctx.focusable(id);
+    ui.focusable(id);
     if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Button, a) {
         n.label(label);
     }
@@ -679,7 +679,7 @@ pub fn download_button(ui: &mut Ui, key: impl Hash, a: Rect, state: DownloadButt
     if r.hovered {
         ui.ctx.cursor = rust_glass::context::Cursor::Pointer
     }
-    ui.ctx.focusable(id);
+    ui.focusable(id);
     if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Button, a) {
         n.label(&label);
     }

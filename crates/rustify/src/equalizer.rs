@@ -667,7 +667,7 @@ impl Desk {
             let id = ui.make_id(("eq-point", i));
             let hit = Rect::from_center_size(vec2(x, mid), vec2(dx - 1., graph.height() + 24.));
             let r = ui.interact(id, hit, Sense::Drag);
-            ui.ctx.focusable(id);
+            ui.focusable(id);
             if r.pressed {
                 self.v.eq.ignore_drag =
                     (r.double_clicked && self.v.eq.last_press == Some(i)).then_some(i);
@@ -873,7 +873,7 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32, inspected: &mut
     }
     let id = ui.make_id("eq-inspect");
     let r = ui.interact(id, g, Sense::Hover);
-    ui.ctx.focusable(id);
+    ui.focusable(id);
     let mut i = inspected.unwrap_or(145);
     if let Some(pos) = r.pointer.filter(|_| r.hovered) {
         i = (((pos.x - g.left()) / g.width()).clamp(0., 1.) * 256.).round() as usize;

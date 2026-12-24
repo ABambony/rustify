@@ -53,7 +53,7 @@ impl Widget for MenuItem<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let w = ui.available_width();
         let mut r = ui.allocate_response(vec2(w, 36.0), Sense::Click);
-        ui.ctx.focusable(r.id);
+        ui.focusable(r.id);
         if let Some(n) = ui.access(r.id, Role::MenuItem, r.rect) {
             n.label(self.label);
             if self.checked {
@@ -63,6 +63,7 @@ impl Widget for MenuItem<'_> {
         // Press on the menu button, slide, release on an item.
         if r.rect.contains(ui.ctx.pointer_or(vec2(-1.0, -1.0)))
             && ui.ctx.input.released
+            && !ui.ctx.input.canceled
             && ui.ctx.input.press_origin != ui.ctx.pointer_or(Vec2::ZERO)
             && ui.opacity > 0.6
             && (ui.ctx.input.press_origin - ui.ctx.pointer_or(Vec2::ZERO)).length() > 12.0
@@ -148,7 +149,7 @@ impl<'a> MenuButton<'a> {
         let cw = if self.chevron { 18.0 } else { 0.0 };
         let w = if has_text { (l.size.x + iw + gap + cw + 30.0).max(self.min_width) } else { h };
         let r = ui.allocate_response(vec2(w, h), Sense::Click);
-        ui.ctx.focusable(r.id);
+        ui.focusable(r.id);
         if r.hovered {
             ui.ctx.cursor = Cursor::Pointer;
         }
@@ -273,4 +274,42 @@ pub fn context_menu(ctx: &mut Context, target: &Response, width: f32, f: impl Fn
     }
     let at: Vec2 = ctx.get(id);
     popup(ctx, id, Rect::from_center_size(at, Vec2::splat(18.0)), width, f);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{Event, Key};
+    use crate::widgets::panel::region;
+
+    #[test]
+    fn a_closing_combo_box_does_not_react() {
+        for (escape, want) in [(false, 1), (true, 0)] {
+            let (mut ctx, mut selected) = (Context::new(), 0);
+            ctx.set_accessibility(true);
+            let mut frame = |ctx: &mut Context, ev: &[Event]| {
+                ctx.begin_frame(vec2(400.0, 400.0), 1.0, ctx.time + 1.0 / 60.0, ev);
+                region(ctx, "page", crate::geometry::rect(0.0, 0.0, 400.0, 400.0), |ui| {
+                    ComboBox::new(&mut selected, &["One", "Two"]).show(ui);
+                });
+                ctx.end_frame();
+            };
+            frame(&mut ctx, &[]);
+            for ev in [Event::PointerMoved(vec2(60.0, 15.0)), Event::PointerDown, Event::PointerUp] {
+                frame(&mut ctx, &[ev]);
+            }
+            for _ in 0..90 {
+                frame(&mut ctx, &[]);
+            }
+            let two = ctx.access_nodes().iter().find(|n| n.label == "Two").unwrap().rect.center();
+            frame(&mut ctx, &[Event::PointerMoved(two)]);
+            if escape {
+                frame(&mut ctx, &[Event::Key(Key::Escape)]);
+            }
+            for ev in [Event::PointerDown, Event::PointerUp] {
+                frame(&mut ctx, &[ev]);
+            }
+            assert_eq!(selected, want, "escape: {escape}");
+        }
+    }
 }

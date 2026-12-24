@@ -35,7 +35,6 @@ struct Grab {
 #[derive(Clone, Copy)]
 struct Reorder {
     list: Id,
-    from: usize,
 }
 
 impl Ui<'_> {
@@ -220,7 +219,9 @@ impl Ui<'_> {
             ui.reserve(min_size);
             out
         });
-        let over = self.ctx.drag_over::<P>(rect);
+        // Only the part that can be seen, and none of a disabled one.
+        let target = if self.enabled { rect.intersect(self.clip) } else { Rect::NOTHING };
+        let over = self.ctx.drag_over::<P>(target);
         let t = self.ctx.animate_bool(id.with("over"), over, Tuning::SNAP);
         if t > 0.005 {
             let c = self.ctx.theme.accent;
@@ -228,7 +229,7 @@ impl Ui<'_> {
             p.fill(rect.expand(4.0), 14.0, c.alpha(0.10 * t));
             p.stroke(rect.expand(4.0), 14.0, 2.0, c.alpha(0.65 * t));
         }
-        (out, self.ctx.take_drop::<P>(rect))
+        (out, self.ctx.take_drop::<P>(target))
     }
 
     /// A vertical list whose items can be dragged into a new order. While an
@@ -263,8 +264,9 @@ impl Ui<'_> {
     ) -> (bool, Vec<Response>) {
         let list = self.make_id(id);
         let ids: Vec<Id> = items.iter().map(|item| self.make_id((list, item))).collect();
-        let dragged =
-            self.ctx.dragged::<Reorder>().filter(|d| d.list == list && d.from < items.len()).map(|d| d.from);
+        // Found by its id, because the app may change the list during the drag.
+        let source = self.ctx.dragged::<Reorder>().filter(|d| d.list == list).and(self.ctx.dragged_id());
+        let dragged = ids.iter().position(|id| Some(*id) == source);
         let mut state: ReorderState = self.ctx.get(list);
         let gap_id = |slot: usize| list.with(("gap", slot));
 
@@ -279,7 +281,7 @@ impl Ui<'_> {
             }
             let mut responses = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
-                responses.push(self.drag_source_with_id(ids[i], Reorder { list, from: i }, |ui| f(ui, item)));
+                responses.push(self.drag_source_with_id(ids[i], Reorder { list }, |ui| f(ui, item)));
             }
             return (false, responses);
         };
@@ -306,13 +308,13 @@ impl Ui<'_> {
                 let rest = Rect::from_min_size(self.next_pos(), vec2(self.available_width(), 1.0e5));
                 let response = self.in_rect(("dragged", i), rest, |ui| {
                     ui.opacity = 0.0;
-                    ui.drag_source_with_id(ids[i], Reorder { list, from: i }, |ui| f(ui, item))
+                    ui.drag_source_with_id(ids[i], Reorder { list }, |ui| f(ui, item))
                 });
                 responses.push(response);
                 continue;
             }
             gaps += self.reorder_gap(gap_id(slot), state.slot == slot, state.height);
-            let response = self.drag_source_with_id(ids[i], Reorder { list, from: i }, |ui| f(ui, item));
+            let response = self.drag_source_with_id(ids[i], Reorder { list }, |ui| f(ui, item));
             let rect = response.rect;
             responses.push(response);
             let below_dragged = if i > from { state.height } else { 0.0 };
@@ -367,4 +369,68 @@ struct ReorderState {
     slot: usize,
     /// Height of the gap: the dragged item and one spacing.
     height: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::Context;
+    use crate::geometry::rect;
+    use crate::input::Event;
+    use crate::widgets::panel::region;
+
+    fn frame(ctx: &mut Context, ev: &[Event], f: impl FnOnce(&mut Ui)) {
+        ctx.begin_frame(vec2(200.0, 400.0), 1.0, ctx.time + 1.0 / 60.0, ev);
+        region(ctx, "page", rect(0.0, 0.0, 200.0, 400.0), f);
+        ctx.end_frame();
+    }
+
+    #[test]
+    fn a_dragged_item_stays_the_same_when_the_list_changes() {
+        let mut ctx = Context::new();
+        let mut items = vec!["a", "b", "c"];
+        let mut run = |ev: &[Event], items: &mut Vec<&'static str>| {
+            frame(&mut ctx, ev, |ui| {
+                ui.spacing = 0.0;
+                ui.reorder("list", items, |ui, _| {
+                    ui.allocate(vec2(200.0, 40.0));
+                });
+            });
+        };
+        run(&[], &mut items);
+        run(&[Event::PointerMoved(vec2(20.0, 60.0))], &mut items);
+        run(&[Event::PointerDown], &mut items);
+        run(&[Event::PointerMoved(vec2(20.0, 75.0))], &mut items);
+        items.insert(0, "x");
+        // Below the last one.
+        run(&[Event::PointerMoved(vec2(20.0, 170.0))], &mut items);
+        run(&[Event::PointerUp], &mut items);
+        assert_eq!(items, ["x", "a", "c", "b"]);
+    }
+
+    #[test]
+    fn only_a_visible_and_enabled_zone_takes_a_drop() {
+        for (enabled, clipped, want) in [(true, false, Some(7)), (false, false, None), (true, true, None)] {
+            let mut ctx = Context::new();
+            let mut got = None;
+            let mut run = |ev: &[Event]| {
+                frame(&mut ctx, ev, |ui| {
+                    ui.drag_source("item", 7, |ui| {
+                        ui.allocate(vec2(200.0, 40.0));
+                    });
+                    ui.enabled = enabled;
+                    if clipped {
+                        ui.clip = rect(0.0, 0.0, 200.0, 60.0);
+                    }
+                    got = got.or(ui.drop_zone::<i32, _>("zone", vec2(200.0, 200.0), |_| ()).1);
+                });
+            };
+            run(&[]);
+            run(&[Event::PointerMoved(vec2(20.0, 20.0))]);
+            run(&[Event::PointerDown]);
+            run(&[Event::PointerMoved(vec2(20.0, 150.0))]);
+            run(&[Event::PointerUp]);
+            assert_eq!(got, want, "enabled: {enabled}, clipped: {clipped}");
+        }
+    }
 }

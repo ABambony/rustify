@@ -517,9 +517,13 @@ impl Context {
             self.drag = None;
             self.active = None;
         }
-        if self.input.take_key(Key::Tab) {
-            self.move_focus(if self.input.modifiers.shift { -1 } else { 1 });
+        // Each with the Shift it was pressed with, which may be up again by now.
+        for (key, m) in self.input.keys.clone() {
+            if key == Key::Tab {
+                self.move_focus(if m.shift { -1 } else { 1 });
+            }
         }
+        self.input.take_key(Key::Tab);
         self.focus_list.clear();
         self.focus_seen = false;
 
@@ -579,7 +583,7 @@ impl Context {
         d.time = self.time as f32;
         d.ppp = self.pixels_per_point;
         d.quality = self.quality;
-        if self.input.pending() || self.text.needs_rebuild() {
+        if self.input.unfinished() || self.text.needs_rebuild() {
             self.repaint = true;
         }
         // Glyphs drawn before the atlas grew point at the old layout of it.
@@ -859,7 +863,9 @@ impl Context {
         let pointer_click = match sense {
             Sense::Hover => false,
             Sense::Press => held && self.input.pressed,
-            Sense::Click | Sense::Drag => held && self.input.released && hovered,
+            Sense::Click | Sense::Drag => {
+                held && self.input.released && !self.input.canceled && hovered
+            }
         };
         // The app reacts to a click after this frame has laid out what it
         // showed before, so the next frame has to follow without waiting for
@@ -1289,7 +1295,7 @@ impl Context {
     /// Returns the payload when it is released over `rect`. Only the first caller
     /// gets it.
     pub fn take_drop<P: 'static>(&mut self, rect: Rect) -> Option<P> {
-        if !self.input.released || !self.drag_over::<P>(rect) {
+        if !self.input.released || self.input.canceled || !self.drag_over::<P>(rect) {
             return None;
         }
         let d = self.drag.take()?;
@@ -1439,6 +1445,55 @@ mod tests {
         run(&mut c, &[Event::PointerDown]);
         run(&mut c, &[Event::PointerUp]);
         assert_eq!(got, (false, true));
+    }
+
+    #[test]
+    fn every_tab_moves_the_focus_its_own_way() {
+        let shift = |on| Event::Modifiers(crate::input::Modifiers { shift: on, ..Default::default() });
+        let tab = Event::Key(Key::Tab);
+        for (events, want) in [
+            (vec![tab.clone(), tab.clone()], "c"),
+            (vec![shift(true), tab.clone(), shift(false)], "c"),
+            (vec![tab.clone(), shift(true), tab.clone(), shift(false)], "a"),
+        ] {
+            let mut c = Context::new();
+            c.set_focus(Some(Id::new("a")));
+            let mut run = |ev: &[Event]| {
+                frame(&mut c, ev, |c| {
+                    for id in ["a", "b", "c"] {
+                        c.focusable(Id::new(id));
+                    }
+                });
+            };
+            run(&[]);
+            run(&events);
+            assert_eq!(c.focus, Some(Id::new(want)), "{events:?}");
+        }
+    }
+
+    #[test]
+    fn a_tap_clicks_and_a_canceled_press_does_not() {
+        let up = [Event::PointerUp, Event::PointerLeft];
+        for (end, want) in [
+            (&up[..], true),
+            (&[Event::Focus(false)], false),
+            (&[Event::PointerCanceled, Event::PointerLeft], false),
+        ] {
+            let mut c = Context::new();
+            let mut clicked = false;
+            let mut run = |c: &mut Context, ev: &[Event]| {
+                frame(c, ev, |c| {
+                    let l = c.layer(Id::new("l"), Order::Content);
+                    let r = rect(0.0, 0.0, 100.0, 100.0);
+                    clicked |= c.interact(Id::new("a"), r, r, l, Sense::Click).clicked;
+                });
+            };
+            run(&mut c, &[]);
+            run(&mut c, &[Event::PointerMoved(vec2(10.0, 10.0)), Event::PointerDown]);
+            run(&mut c, end);
+            run(&mut c, &[]);
+            assert_eq!(clicked, want, "{end:?}");
+        }
     }
 
     #[test]

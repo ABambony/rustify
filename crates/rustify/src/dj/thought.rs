@@ -161,7 +161,7 @@ impl Thought {
                 a.height(),
             );
             let r = ui.interact(id, target, Sense::Click);
-            ui.ctx.focusable(id);
+            ui.focusable(id);
             if r.clicked() {
                 self.open = !self.open;
             }

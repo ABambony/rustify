@@ -101,16 +101,16 @@ impl Language {
         {
             let env = ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"]
                 .iter()
-                .find_map(|k| std::env::var(k).ok())
+                .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
                 .unwrap_or_default();
             let locale = if env.is_empty() || env == "C" || env == "POSIX" {
+                // `AppleLocale` is the region, which sets the format of dates and numbers.
                 #[cfg(target_os = "macos")]
                 {
                     std::process::Command::new("defaults")
-                        .args(["read", "-g", "AppleLocale"])
+                        .args(["read", "-g", "AppleLanguages"])
                         .output()
-                        .ok()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                        .map(|o| first_language(&String::from_utf8_lossy(&o.stdout)).to_owned())
                         .unwrap_or_default()
                 }
                 #[cfg(not(target_os = "macos"))]
@@ -121,6 +121,12 @@ impl Language {
             Self::from_locale(&locale)
         }
     }
+}
+
+/// The first entry of a list as `defaults` prints it, one quoted language on each line.
+#[cfg(any(target_os = "macos", test))]
+fn first_language(list: &str) -> &str {
+    list.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').find(|s| !s.is_empty()).unwrap_or("")
 }
 
 type Catalog = HashMap<String, String>;
@@ -279,6 +285,15 @@ mod tests {
         assert_eq!(Language::from_locale("fr_FR"), Language::French);
         assert_eq!(Language::from_locale("en_US"), Language::English);
         assert_eq!(Language::from_locale("ja_JP"), Language::English);
+    }
+
+    #[test]
+    fn the_first_language_of_macos_counts() {
+        let first = |list| Language::from_locale(first_language(list));
+        assert_eq!(first("(\n    \"en-PL\",\n    \"pl-PL\"\n)\n"), Language::English);
+        assert_eq!(first("(\n    \"ru-RU\",\n    en\n)\n"), Language::Russian);
+        assert_eq!(first("(\n    fr\n)\n"), Language::French);
+        assert_eq!(first(""), Language::English);
     }
 
     #[test]

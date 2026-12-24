@@ -218,8 +218,8 @@ impl Desk {
     }
     pub fn new(s: AuthSession) -> Self {
         let prefs = user_data::load_preferences();
-        let mut extra: Extras = match std::fs::read(extras_path()) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
+        let mut extra: Extras = match user_data::read_settings(&extras_path()) {
+            Some(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(extra) => extra,
                 Err(_) => {
                     let _ = std::fs::write(extras_path().with_extension("json.bak"), &bytes);
@@ -229,7 +229,7 @@ impl Desk {
                     }
                 }
             },
-            Err(_) => Extras {
+            None => Extras {
                 lyric_size: 1,
                 ..Default::default()
             },
@@ -531,11 +531,7 @@ impl Desk {
         }
         user_data::save_preferences(p);
         if let Ok(bytes) = serde_json::to_vec(&self.extra) {
-            let path = extras_path();
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
+            let _ = user_data::write_settings(&extras_path(), &bytes);
         }
     }
     pub fn shutdown(&mut self, ctx: &mut Context) {
@@ -556,11 +552,7 @@ impl Desk {
         self.art.clear(ctx);
         self.extra.history.clear();
         if let Ok(b) = serde_json::to_vec(&self.extra) {
-            let path = extras_path();
-            let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, b).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
+            let _ = user_data::write_settings(&extras_path(), &b);
         }
     }
     pub fn reload(&mut self, r: Route) {
@@ -1432,9 +1424,18 @@ impl Desk {
         self.player.play_track(t.clone())
     }
     pub fn choose_playlist_cover(&mut self, ctx: &mut Context, uri: &str) {
-        if let Some(path) = native::pick_image() {
-            self.set_playlist_cover(ctx, uri, Some(&path));
+        if self.can_pick(ctx) {
+            self.jobs.pick_cover(uri.into())
         }
+    }
+
+    /// Says what is missing when there is no file dialog.
+    pub fn can_pick(&self, ctx: &mut Context) -> bool {
+        let can = native::can_pick();
+        if !can {
+            ctx.toast(Some(Icon::Warning), tr("Install zenity or kdialog to choose files."))
+        }
+        can
     }
 
     pub fn set_playlist_cover(&mut self, ctx: &mut Context, uri: &str, source: Option<&str>) {
@@ -1898,6 +1899,8 @@ impl Desk {
                         self.reload(Route::Files);
                         ctx.toast(Some(Icon::Check), tr("Local files updated"))
                     } else {
+                        // The folders that could be read are up to date all the same.
+                        self.reload(Route::Files);
                         ctx.toast(
                             Some(Icon::Warning),
                             tr("Scan failed. Check your music folders."),
@@ -1997,6 +2000,11 @@ impl Desk {
                 }
                 Event::ExportDone(id, outcome) => {
                     self.export_done(ctx, id, outcome);
+                }
+                Event::PickedCover(playlist, path) => {
+                    if path.is_some() {
+                        self.set_playlist_cover(ctx, &playlist, path.as_deref())
+                    }
                 }
                 Event::PickedDownloadFolder(path) => {
                     self.picked_download_folder(ctx, path);

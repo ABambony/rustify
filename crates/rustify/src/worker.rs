@@ -52,6 +52,7 @@ pub enum Event {
     ExportDone(u64, ExportOutcome),
     ProfileSaved(String, String, Result<(), ()>),
     PickedDownloadFolder(Option<String>),
+    PickedCover(String, Option<String>),
 }
 #[derive(Clone)]
 pub struct Jobs {
@@ -355,9 +356,8 @@ impl Jobs {
         let j = self.clone();
         tokio::task::spawn_blocking(move || {
             let paths: Vec<_> = dirs.into_iter().map(PathBuf::from).collect();
-            j.send(Event::Scanned(
-                local_files::scan_and_register(&paths).is_ok(),
-            ));
+            let done = local_files::scan_and_register(&paths);
+            j.send(Event::Scanned(done.is_ok_and(|(_, missed)| missed.is_none())));
         });
     }
     pub fn pick_folder(&self) {
@@ -367,6 +367,10 @@ impl Jobs {
     pub fn pick_download_folder(&self) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::PickedDownloadFolder(native::pick_folder())));
+    }
+    pub fn pick_cover(&self, playlist: String) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::PickedCover(playlist, native::pick_image())));
     }
     pub fn export_tracks(
         &self,

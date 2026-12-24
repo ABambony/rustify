@@ -154,6 +154,7 @@
  "Couldn’t close the open Rustify window.": "No se pudo cerrar la ventana abierta de Rustify.",
  "Couldn’t download the update": "No se pudo descargar la actualización",
  "Couldn’t install the update": "No se pudo instalar la actualización",
+ "Install zenity or kdialog to choose files.": "Instala zenity o kdialog para elegir archivos.",
  "Couldn’t load this item. Check your connection and try again.": "No se pudo cargar este elemento. Comprueba tu conexión e inténtalo de nuevo.",
  "Couldn’t open Setup.": "No se pudo abrir el instalador.",
  "Couldn’t open this page": "No se pudo abrir esta página",

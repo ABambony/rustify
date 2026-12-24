@@ -212,7 +212,7 @@ impl ScrollArea {
             let max = (s.axes[a].content - size[a]).max(0.0);
             if restored { max.max(s.axes[a].target) } else { max }
         });
-        let wheel = ui.ctx.scroll_area_axes(id, view.intersect(ui.clip), ui.layer, self.x, self.y);
+        let wheel = ui.scroll_wheel(id, view, self.x, self.y);
         let wheel = [wheel.x, wheel.y];
         let limit = if ui.ctx.theme.reduce_motion { 0.5 } else { 46.0 };
         let mut shown = [0.0; 2];
@@ -447,6 +447,7 @@ mod tests {
     use super::*;
     use crate::context::Context;
     use crate::geometry::rect;
+    use crate::input::Event;
     use crate::widgets::panel::region;
 
     #[test]
@@ -462,6 +463,25 @@ mod tests {
                 });
             });
             ctx.end_frame();
+        }
+    }
+
+    #[test]
+    fn only_an_enabled_area_takes_the_wheel() {
+        for enabled in [true, false] {
+            let mut ctx = Context::new();
+            let mut offset = 0.0;
+            for t in 0..30 {
+                let ev = [Event::PointerMoved(vec2(50.0, 50.0)), Event::Scroll(vec2(0.0, -20.0))];
+                ctx.begin_frame(vec2(400.0, 300.0), 1.0, t as f64 / 60.0, &ev);
+                region(&mut ctx, "page", rect(0.0, 0.0, 400.0, 300.0), |ui| {
+                    ui.enabled = enabled;
+                    ScrollArea::new().show(ui, |ui| ui.space(2000.0));
+                    offset = scroll_offset(ui, "scroll").y;
+                });
+                ctx.end_frame();
+            }
+            assert_eq!(offset > 0.0, enabled, "{offset}");
         }
     }
 

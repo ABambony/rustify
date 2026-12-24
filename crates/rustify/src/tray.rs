@@ -793,12 +793,12 @@ mod imp {
                     NOTIFYICONDATAW,
                 },
                 WindowsAndMessaging::{
-                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW,
+                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, KillTimer, LoadIconW,
                     PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SendMessageW,
-                    SetForegroundWindow, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION,
+                    SetForegroundWindow, SetTimer, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION,
                     MF_SEPARATOR, MF_STRING, SMTO_ABORTIFHUNG, TPM_BOTTOMALIGN, TPM_RETURNCMD,
                     TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_GETICON, WM_LBUTTONDBLCLK,
-                    WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP,
+                    WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WM_TIMER,
                 },
             },
         },
@@ -809,6 +809,7 @@ mod imp {
     const QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
     const SHOW: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
     const SUBCLASS_ID: usize = 2;
+    const RETRY: usize = 0x5254;
 
     static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
     static HICON_RAW: AtomicIsize = AtomicIsize::new(0);
@@ -857,6 +858,19 @@ mod imp {
         }
         let data = icon_data();
         unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() }
+    }
+
+    /// Explorer may not be ready for the icon yet, and a window in the tray has no other way back.
+    fn place_icon(window: HWND) {
+        let placed = add_icon();
+        ACTIVE.store(placed, Ordering::Relaxed);
+        unsafe {
+            if placed {
+                let _ = KillTimer(Some(window), RETRY);
+            } else {
+                SetTimer(Some(window), RETRY, 3000, None);
+            }
+        }
     }
 
     fn shown() -> bool {
@@ -1008,8 +1022,8 @@ mod imp {
             return LRESULT(1);
         }
         let taskbar = TASKBAR_CREATED.load(Ordering::Relaxed);
-        if taskbar != 0 && msg == taskbar {
-            ACTIVE.store(add_icon(), Ordering::Relaxed);
+        if taskbar != 0 && msg == taskbar || msg == WM_TIMER && wp.0 == RETRY {
+            place_icon(window);
             return LRESULT(0);
         }
         if msg == WM_NCDESTROY {
@@ -1053,7 +1067,7 @@ mod imp {
         // The taskbar thumbnail works even if the notification icon is unavailable.
         if unsafe { SetWindowSubclass(hwnd, Some(tray_proc), SUBCLASS_ID, 0) }.as_bool() {
             WINDOW.with(|slot| *slot.borrow_mut() = Some(window));
-            ACTIVE.store(add_icon(), Ordering::Relaxed);
+            place_icon(hwnd);
         }
     }
 

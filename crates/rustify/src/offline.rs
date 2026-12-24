@@ -84,6 +84,9 @@ impl Desk {
     }
 
     pub fn pick_download_folder(&mut self, ctx: &mut Context, pending: Option<ExportPick>) {
+        if !self.can_pick(ctx) {
+            return;
+        }
         self.v.pending_download_pick = pending;
         self.jobs.pick_download_folder();
         ctx.request_repaint();
@@ -530,7 +533,7 @@ impl Desk {
         if r.hovered {
             ui.ctx.cursor = rust_glass::context::Cursor::Pointer
         }
-        ui.ctx.focusable(id);
+        ui.focusable(id);
         if let Some(n) = ui.access(id, rust_glass::accessibility::Role::Button, b) {
             n.label(&label);
         }

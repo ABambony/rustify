@@ -29,25 +29,36 @@ pub fn tune_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn tune_allocator() {}
 
+/// Whether there is a program that shows a file dialog. Only Linux has none of its own.
+pub fn can_pick() -> bool {
+    !cfg!(target_os = "linux")
+        || std::env::var_os("PATH").is_some_and(|dirs| {
+            std::env::split_paths(&dirs).any(|d| d.join("zenity").is_file() || d.join("kdialog").is_file())
+        })
+}
+
 #[cfg(all(not(windows), not(target_os = "macos")))]
-pub fn pick_folder() -> Option<String> {
-    use std::process::Command;
-    for (bin, args) in [
-        ("zenity", vec!["--file-selection", "--directory"]),
-        ("kdialog", vec!["--getexistingdirectory", "."]),
-    ] {
-        let Ok(out) = Command::new(bin).args(args).output() else {
+fn dialog(zenity: &[&str], kdialog: &[&str]) -> Option<String> {
+    for (bin, args) in [("zenity", zenity), ("kdialog", kdialog)] {
+        let Ok(out) = std::process::Command::new(bin).args(args).output() else {
             continue;
         };
-        if !out.status.success() {
-            continue;
-        }
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !path.is_empty() {
-            return Some(path);
+        match out.status.code() {
+            Some(0) => {
+                let path = String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string();
+                return (!path.is_empty()).then_some(path);
+            }
+            // Closed without a choice, so the other one has nothing to ask.
+            Some(1) => return None,
+            _ => {}
         }
     }
     None
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_folder() -> Option<String> {
+    dialog(&["--file-selection", "--directory"], &["--getexistingdirectory", "."])
 }
 
 #[cfg(target_os = "macos")]
@@ -107,8 +118,14 @@ impl Drop for Media {
 
 #[cfg(windows)]
 pub fn pick_folder() -> Option<String> {
+    pick_folder_over(0)
+}
+
+/// Shows the dialog above the window `owner`, which has to keep handling messages meanwhile.
+#[cfg(windows)]
+pub fn pick_folder_over(owner: isize) -> Option<String> {
     // A fresh STA avoids inheriting a media worker's MTA.
-    std::thread::spawn(|| unsafe {
+    std::thread::spawn(move || unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
         let _apt = Apartment;
         let dialog: IFileOpenDialog =
@@ -116,7 +133,8 @@ pub fn pick_folder() -> Option<String> {
         dialog
             .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
             .ok()?;
-        dialog.Show(None).ok()?;
+        let owner = windows::Win32::Foundation::HWND(owner as _);
+        dialog.Show((!owner.is_invalid()).then_some(owner)).ok()?;
         let path = dialog
             .GetResult()
             .ok()?
@@ -158,23 +176,10 @@ pub fn pick_image() -> Option<String> {
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn pick_image() -> Option<String> {
-    use std::process::Command;
-    for (bin, args) in [
-        ("zenity", vec!["--file-selection", "--file-filter=Images | *.png *.jpg *.jpeg"]),
-        ("kdialog", vec!["--getopenfilename", ".", "*.png *.jpg *.jpeg"]),
-    ] {
-        let Ok(out) = Command::new(bin).args(args).output() else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !path.is_empty() {
-            return Some(path);
-        }
-    }
-    None
+    dialog(
+        &["--file-selection", "--file-filter=Images | *.png *.jpg *.jpeg"],
+        &["--getopenfilename", ".", "*.png *.jpg *.jpeg"],
+    )
 }
 
 #[cfg(target_os = "macos")]

@@ -521,7 +521,7 @@ impl Desk {
             node.label(display);
         }
         if n == self.v.shelf_row {
-            ui.ctx.focusable(id)
+            ui.focusable(id)
         }
         let h = ui.ctx.animate_bool(id.with("hover"), r.hovered, Tuning::SNAP);
         let route = item_route(i);
@@ -1067,7 +1067,7 @@ impl Desk {
         }
         let folders = self.prefs.local_folders.clone();
         if folders.is_empty() && ts.is_empty() {
-            if state(ui, Icon::Folder, tr("No music folders yet"), tr("Add one or drop it here: MP3, M4A, AAC, FLAC, Ogg, WAV"), Some((tr("Add folder"), Icon::Plus))) {
+            if state(ui, Icon::Folder, tr("No music folders yet"), tr("Add one or drop it here: MP3, M4A, AAC, FLAC, Ogg, WAV"), Some((tr("Add folder"), Icon::Plus))) && self.can_pick(ui.ctx) {
                 self.jobs.pick_folder()
             }
             return;
@@ -1101,7 +1101,7 @@ impl Desk {
         // The filter needs its 120 points more than this button its words.
         let words = a.width() >= add + rescan + 144.;
         let rescan = if words { rescan } else { 36. };
-        if pill(ui, "add", sub(a, 0., 0., add, 36.), tr("Add folder"), Some(Icon::Plus), false) {
+        if pill(ui, "add", sub(a, 0., 0., add, 36.), tr("Add folder"), Some(Icon::Plus), false) && self.can_pick(ui.ctx) {
             self.jobs.pick_folder()
         }
         let b = sub(a, add + 8., 0., rescan, 36.);
@@ -1226,9 +1226,11 @@ impl Desk {
         self.v.scanning = true;
         let keep: Vec<_> = self.prefs.local_folders.iter().chain(&self.prefs.local_files).map(PathBuf::from).collect();
         tokio::task::spawn_blocking(move || {
-            let mut files = local_files::load_registry();
-            files.retain(|f| !gone.iter().any(|g| f.path.starts_with(g)) || keep.iter().any(|k| f.path.starts_with(k)));
-            jobs.send(Event::Scanned(local_files::save_registry(&files).is_ok()))
+            let done = local_files::registry_to_update().and_then(|mut files| {
+                files.retain(|f| !gone.iter().any(|g| f.path.starts_with(g)) || keep.iter().any(|k| f.path.starts_with(k)));
+                local_files::save_registry(&files)
+            });
+            jobs.send(Event::Scanned(done.is_ok()))
         });
     }
     pub fn settings(&mut self, ui: &mut Ui) {
@@ -1935,7 +1937,7 @@ impl Desk {
             center(ui, sub(b, 0., 28., step, 20.), &name, 12.5, Weight::Medium, color(h, t));
             // One Tab stop for all of them: the chosen one.
             if n == now {
-                ui.ctx.focusable(r.id)
+                ui.focusable(r.id)
             } else if r.focused {
                 ui.ctx.set_focus(Some(ui.make_id(("zoom", now))))
             }

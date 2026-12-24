@@ -298,10 +298,19 @@ pub fn open_folder(path: &Path) {
         } else {
             open.arg(parent);
         }
-        let _ = open.spawn();
+        launch(&mut open)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = Command::new("xdg-open").arg(parent).spawn();
+    launch(Command::new("xdg-open").arg(parent))
+}
+
+/// Starts a program and waits for it on the side. Without that it stays in the process list until
+/// Rustify ends.
+#[cfg(unix)]
+fn launch(command: &mut std::process::Command) {
+    if let Ok(mut child) = command.spawn() {
+        std::thread::spawn(move || child.wait());
+    }
 }
 
 /// Open a local file with the system default application.
@@ -339,13 +348,9 @@ pub fn open_file(path: &Path) {
         }
     }
     #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
+    launch(std::process::Command::new("open").arg(path));
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
+    launch(std::process::Command::new("xdg-open").arg(path));
 }
 
 fn file_signature(path: &Path) -> Option<(SystemTime, u64)> {

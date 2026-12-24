@@ -209,11 +209,19 @@ impl<'a> Ui<'a> {
     /// Senses input on `rect` without taking space.
     pub fn interact(&mut self, id: Id, rect: Rect, sense: Sense) -> Response {
         if !self.enabled {
-            let mut res = self.ctx.interact(id, rect, self.clip, self.layer, Sense::Hover);
-            res.hovered = false;
-            return res;
+            // It still covers what is below it.
+            let res = self.ctx.interact(id, rect, self.clip, self.layer, Sense::Hover);
+            return Response::idle(id, rect, res.pointer);
         }
         self.ctx.interact(id, rect, self.clip, self.layer, sense)
+    }
+
+    /// Lets `id` take keyboard focus with Tab while this `Ui` is enabled. Call it every frame the
+    /// widget is visible.
+    pub fn focusable(&mut self, id: Id) {
+        if self.enabled {
+            self.ctx.focusable(id);
+        }
     }
 
     /// Registers `rect` as a scroll area for the wheel on the axes `x` and `y`

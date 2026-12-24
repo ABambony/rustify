@@ -51,7 +51,8 @@ pub fn startup() -> Option<Result<(), String>> {
         let _ = INSTALLED.set(install::sync_version(&exe));
         return None;
     }
-    let existing = install::registered();
+    // A copy on a drive that is gone can be neither updated nor removed, so Setup starts afresh.
+    let existing = install::registered().filter(|exe| exe.parent().is_some_and(Path::is_dir));
     if remove && !install::installed(&exe) {
         return Some(Err(tr("Rustify is not installed here.").into()));
     }
@@ -95,6 +96,7 @@ struct Setup {
     glow: Option<ImageId>,
     since: Option<f64>,
     task: Option<mpsc::Receiver<Result<(), String>>>,
+    browsing: Option<mpsc::Receiver<Option<String>>>,
     finishing: bool,
     started: f64,
     drives: drives::Picker,
@@ -124,7 +126,36 @@ impl Setup {
         ctx.request_repaint();
     }
 
+    fn browse(&mut self) {
+        use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if self.browsing.is_some() {
+            return;
+        }
+        let owner = match self.window.as_ref().and_then(|w| w.window_handle().ok()).map(|h| h.as_raw()) {
+            Some(RawWindowHandle::Win32(raw)) => raw.hwnd.get(),
+            _ => 0,
+        };
+        let (tx, rx) = mpsc::channel();
+        self.browsing = Some(rx);
+        std::thread::spawn(move || tx.send(native::pick_folder_over(owner)));
+    }
+
     fn poll(&mut self, ctx: &mut Context) {
+        match self.browsing.as_ref().map(|rx| rx.try_recv()) {
+            Some(Err(mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(Duration::from_millis(50)),
+            Some(selected) => {
+                self.browsing = None;
+                if let Ok(Some(selected)) = selected {
+                    let mut path = PathBuf::from(selected);
+                    if path.file_name().is_none_or(|n| !n.eq_ignore_ascii_case("Rustify")) {
+                        path.push("Rustify");
+                    }
+                    self.dir = path.display().to_string();
+                    self.error.clear();
+                }
+            }
+            None => {}
+        }
         let Some(rx) = &self.task else { return };
         if !ctx.theme.reduce_motion && ctx.time - self.started < 0.42 {
             ctx.request_repaint();
@@ -198,17 +229,8 @@ impl Setup {
                 None,
                 false,
             ) {
-                if let Some(selected) = native::pick_folder() {
-                    let mut path = PathBuf::from(selected);
-                    if path
-                        .file_name()
-                        .is_none_or(|n| !n.eq_ignore_ascii_case("Rustify"))
-                    {
-                        path.push("Rustify");
-                    }
-                    self.dir = path.display().to_string();
-                    self.error.clear();
-                }
+                self.browse();
+                ui.ctx.request_repaint();
             }
         }
         ui.in_rect("desktop", sub(a, 0., 234., w, 32.), |ui| {

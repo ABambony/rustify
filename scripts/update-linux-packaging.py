@@ -67,8 +67,9 @@ def sync_metadata() -> list[str]:
 def update_metainfo(version: str, date: str) -> list[str]:
     path = LINUX_DIR / METAINFO
     text = path.read_text(encoding="utf-8")
-    pattern = re.compile(r'<release version="[^"]*" date="[^"]*"')
-    replacement = f'<release version="{version}" date="{date}"'
+    pattern = re.compile(r'<release version="[^"]*" date="[^"]*"( type="[^"]*")?')
+    kind = ' type="development"' if "-" in version else ""
+    replacement = f'<release version="{version}" date="{date}"{kind}'
     new_text, count = pattern.subn(replacement, text, count=1)
     if count != 1:
         raise SystemExit(f"{path}: could not find a <release version=... date=.../> entry")

@@ -974,8 +974,12 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 match t.phase {
                     winit::event::TouchPhase::Started => self.events.push(Event::PointerDown),
                     winit::event::TouchPhase::Moved => {}
-                    _ => {
+                    winit::event::TouchPhase::Ended => {
                         self.events.push(Event::PointerUp);
+                        self.events.push(Event::PointerLeft);
+                    }
+                    winit::event::TouchPhase::Cancelled => {
+                        self.events.push(Event::PointerCanceled);
                         self.events.push(Event::PointerLeft);
                     }
                 }
@@ -1014,7 +1018,8 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                         if let Some(t) = self.clipboard.as_mut().and_then(Clipboard::text) {
                             self.events.push(Event::Paste(t));
                         }
-                    } else {
+                    } else if !(event.repeat && k == Key::F11) {
+                        // Holding F11 would switch full screen on and off.
                         self.events.push(Event::Key(k));
                     }
                 }
@@ -1162,16 +1167,12 @@ fn open_url(u: &str) {
     }
     #[cfg(target_os = "windows")]
     let r = open_url_windows(u);
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open")
+    // Something has to wait for the program, or it stays in the process list until this one ends.
+    #[cfg(not(target_os = "windows"))]
+    let r = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" })
         .arg(u)
         .spawn()
-        .map(|_| ());
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open")
-        .arg(u)
-        .spawn()
-        .map(|_| ());
+        .map(|mut child| drop(std::thread::spawn(move || child.wait())));
     if let Err(e) = r {
         log::warn!("could not open {u}: {e}");
     }
