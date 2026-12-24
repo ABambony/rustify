@@ -160,10 +160,16 @@ impl Desk {
             if strip_mode && expand < 0.5 {
                 // It goes on beyond the window, so only its left corners are round.
                 let a = Rect { min: vec2(s.right() - closed, top), max: vec2(s.right(), bottom) };
-                // The divider travels with the peeking strip, over the page edge.
+                // The divider and the strip peek travel over the page edge; clip
+                // the page visually to its new rounded edge without reflowing it.
+                let page_right = s.right() - closed - gap;
                 let layer = ctx.layer(Id::new("side-strip-gap"), Order::Bar);
                 let shade = css::active().bg_top.unwrap_or(BLACK).fade((1. - expand).clamp(0., 1.));
-                ctx.painter(layer, s).fill(rect(a.left() - gap, a.top(), gap, a.height()), 0., shade);
+                let mut p = ctx.painter(layer, s);
+                let page_area = Rect { min: vec2(main.left(), top), max: vec2(page_right, bottom) };
+                let outside = p.add_mask(page_area, 8., true, Feather::default());
+                let x = (page_right - 8.).max(main.left());
+                p.with_mask(outside, |p| p.fill(rect(x, top, s.right() - x, bottom - top), 0., shade));
                 slab("inspector", Rect { max: a.max + vec2(24., 0.), ..a }).presence(1. - expand).show(ctx, |ui| self.side_strip(ui, a, peek));
             } else {
                 self.v.side_peek = false
