@@ -201,8 +201,17 @@ impl Desk {
     }
     /// The look of the version, and what the listener's own style changes about it. The first part
     /// takes back what a style no longer says, so the two belong together.
-    pub fn apply_look(&self, ctx: &mut Context) {
-        css::set_skin(self.extra.skin.unwrap_or_default());
+    pub fn apply_look(&mut self, ctx: &mut Context) {
+        let skin = self.extra.skin.unwrap_or_default();
+        css::set_skin(skin);
+        let from = Some((skin, self.extra.glass, css::active().sizes()));
+        if self.v.look_from != from {
+            // The first one is there already.
+            if self.v.look_from.is_some() {
+                self.look = Look::of(skin, &self.extra.glass)
+            }
+            self.v.look_from = from
+        }
         self.look.apply(ctx);
         css::apply_to_context(ctx, ACCENT);
         self.extra.glass.apply(ctx)

@@ -1647,6 +1647,7 @@ impl Desk {
         }
         // These two are on the page with the themes.
         if searching {
+            self.theme_backdrop(ui);
             self.color_settings(ui, &q);
             self.own_style(ui, &q)
         }
@@ -2056,7 +2057,7 @@ impl Desk {
             self.startup = None;
         }
     }
-    fn setting(&self, ui: &mut Ui, label: &str) -> Option<Rect> {
+    pub fn setting(&self, ui: &mut Ui, label: &str) -> Option<Rect> {
         let size = control_width(ui);
         self.setting_with(ui, label, size)
     }
@@ -2111,7 +2112,6 @@ impl Desk {
             }
         }
         if before != self.extra.glass {
-            self.look = Look::of(Skin::Glass, &self.extra.glass);
             ui.ctx.request_repaint()
         }
         if done {

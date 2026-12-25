@@ -51,7 +51,7 @@ impl Desk {
         self.v.floating[1..4].copy_from_slice(&[back, home.union(field), me]);
         afloat(ctx, "history", back, shown, |ui| self.history_pair(ui, back));
         afloat(ctx, "home", home, shown, |ui| self.home_button(ui, home));
-        Panel::new("search", field).presence(shown).corner(Corner::Capsule).padding(4.).show(ctx, |ui| {
+        Panel::new("search", field).presence(shown).corner(button_corner(field.height())).padding(4.).show(ctx, |ui| {
             let opacity = ui.opacity;
             ui.opacity = opacity * lang_alpha;
             let w = field.width();
@@ -126,7 +126,7 @@ impl Desk {
         }
         ui.ctx.set(id, light);
 
-        let mut glass = Glass::new(bar, Corner::Capsule, ui.ctx.theme.thick).presence(ui.opacity);
+        let mut glass = Glass::new(bar, button_corner(bar.height()), ui.ctx.theme.thick).presence(ui.opacity);
         ui.ctx.prepare_glass(ui.make_id("glass"), &mut glass, false);
         glass.brightness = 0.02 * press;
         glass.light_bend = bend;
@@ -139,7 +139,7 @@ impl Desk {
             // Straight where it rests against the line, and round like a drop on the way.
             let rest = (right - mid).abs().min((left - mid).abs());
             let round = smoothstep(0., 9., rest) * bar.height() * 0.5;
-            let inside = p.add_mask(bar.shrink(1.), Corner::Capsule, false, Default::default());
+            let inside = p.add_mask(bar.shrink(1.), button_corner(bar.height()), false, Default::default());
             let drop = Rect { min: vec2(left, bar.top()), max: vec2(right.max(left + 1.), bar.bottom()) };
             p.with_mask(inside, |p| p.gradient(drop, Corner::Circular(round), Color::white(0.21 * shown), Color::white(0.13 * shown), vec2(0., 1.)))
         }
@@ -164,12 +164,12 @@ impl Desk {
         let gel = PressEffect::update(ui.ctx, &r, 1.);
         let on = matches!(self.route, Route::Home(_));
         let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
-        let mut glass = Glass::new(gel.rect, Corner::Capsule, ui.ctx.theme.thick).presence(ui.opacity);
+        let mut glass = Glass::new(gel.rect, button_corner(gel.rect.height()), ui.ctx.theme.thick).presence(ui.opacity);
         ui.ctx.prepare_glass(r.id, &mut glass, false);
         gel.apply(&mut glass);
         let mut p = ui.painter();
         p.glass(&glass);
-        p.fill(gel.rect.shrink(1.), Corner::Capsule, Color::white(0.1 * h * (1. - t)).lerp(accent_color().fade(0.2), t));
+        p.fill(gel.rect.shrink(1.), button_corner(gel.rect.height()), Color::white(0.1 * h * (1. - t)).lerp(accent_color().fade(0.2), t));
         let color = muted_color().lerp(text_color(), h).lerp(accent_color(), t);
         p.icon(gel.rect.center(), lerp(20., 21., t) * gel.scale, Icon::Home, color);
         drop(p);

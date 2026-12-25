@@ -210,7 +210,7 @@ impl Widget for TextEdit<'_> {
         if r.hovered {
             ui.ctx.cursor = Cursor::Text;
         }
-        let corner = if multi { Corner::Radius(16.0) } else { Corner::Capsule };
+        let corner = if multi { Corner::Radius(16.0) } else { ui.ctx.theme.control_corner };
         let mut left = 14.0;
         if self.icon.is_some() {
             left += 22.0;

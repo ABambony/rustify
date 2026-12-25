@@ -13,6 +13,8 @@ pub enum Route {
     Recents(u64),
     Files,
     Themes,
+    /// One theme, by the name of its file. Without a name it is the usual colors.
+    Theme(String),
     Settings,
     Profile,
     Lyrics(String),
@@ -32,7 +34,7 @@ impl Route {
     }
     /// Whether it needs nothing from Spotify, so that there is no page to load.
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::Settings | Self::Themes)
+        matches!(self, Self::Settings | Self::Themes | Self::Theme(_))
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -574,9 +576,15 @@ pub struct Extras {
     pub hotkeys: bool,
     pub no_connect: bool,
     pub custom_css: bool,
-    /// The file name of the chosen theme.
+    /// The file name of the theme over the version. Without one the version is as it comes.
+    #[serde(default)]
+    pub custom: Option<String>,
+    /// The file name of the chosen color theme. Without one the theme has its own colors.
     #[serde(default)]
     pub theme: Option<String>,
+    /// Their background instead of the cover of the song, in the glass version.
+    #[serde(default)]
+    pub theme_background: bool,
     /// Element color overrides shared by both interface versions.
     #[serde(default)]
     pub colors: crate::css::ThemeColors,
@@ -908,6 +916,8 @@ pub struct View {
     pub started: bool,
     pub outputs: Option<Vec<(String, String)>>,
     pub fullscreen: bool,
+    /// What `Desk::look` was made from.
+    pub look_from: Option<(Skin, glass::GlassStyle, [Option<f32>; crate::css::SIZES.len()])>,
     pub media_tried: bool,
     pub hotkeys_tried: bool,
     pub media_error: bool,
@@ -1201,7 +1211,7 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Item(u, _) if u == LIKED => Some(2),
         Route::Recents(_) => Some(3),
         Route::Files => Some(4),
-        Route::Themes => Some(5),
+        Route::Themes | Route::Theme(_) => Some(5),
         Route::Library(_) => Some(6),
         _ => None,
     }
