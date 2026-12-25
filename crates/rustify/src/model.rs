@@ -134,6 +134,24 @@ pub struct CardPage {
     pub title: String,
     pub subtitle: String,
     pub cards: Vec<Card>,
+    /// The page it was opened from, when that has a shelf of them.
+    pub from: Option<(Route, Shelf)>,
+}
+/// Where a shelf has its title and the covers in view.
+#[derive(Clone, Default)]
+pub struct Shelf {
+    pub title: Rect,
+    pub tiles: Vec<(usize, Rect)>,
+}
+/// The covers of a shelf on their way to the page with all of them, or back.
+#[derive(Clone)]
+pub struct Flight {
+    /// The page with all of them.
+    pub page: Route,
+    /// Title of the shelf.
+    pub title: String,
+    pub shelf: Shelf,
+    pub back: bool,
 }
 impl Page {
     pub fn playback(&self) -> Option<(&str, &str, &[Track])> {
@@ -220,7 +238,7 @@ pub fn apply_playlist_covers(page: &mut Page, covers: &HashMap<String, String>) 
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Pane {
     #[default]
     None,
@@ -238,8 +256,13 @@ pub enum Transition {
     Slide(f32),
     SlideX(f32),
     Morph,
+    /// Covers fly between a shelf and the page with all of them, see [`Flight`].
+    Unfold,
 }
 pub const MORPH_DURATION: f64 = 0.26;
+/// How long a cover flies, and all of them together: one starts after the other.
+pub const FLIGHT: f64 = 0.36;
+pub const UNFOLD: f64 = 0.54;
 pub const PAGE_FADE: f64 = 0.26;
 pub const SPINNER_FADE: f64 = 0.26;
 #[derive(Clone)]
@@ -539,6 +562,8 @@ pub struct Extras {
     #[serde(default)]
     pub language: Option<Language>,
     pub no_keys: bool,
+    /// Keys the listener gave to actions in the window.
+    pub shortcuts: shortcuts::Shortcuts,
     /// Shortcuts that work in other windows too.
     #[serde(default)]
     pub hotkeys: bool,
@@ -874,6 +899,9 @@ pub struct View {
     pub page_in_at: f64,
     pub cover_morph: Option<CoverMorph>,
     pub morph_back: Option<MorphBack>,
+    pub flight: Option<Flight>,
+    /// The action that waits for its new keys.
+    pub recording: Option<shortcuts::Action>,
     pub hero_current: Option<(Route, Rect)>,
     pub rendering_old: bool,
     pub search_history_open: bool,

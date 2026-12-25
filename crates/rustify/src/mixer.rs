@@ -530,7 +530,7 @@ impl Desk {
         };
         let available = mixable(from) && mixable(to);
         let label = tr(if available { transition_name(stored.as_ref()) } else { "Content cannot be mixed" });
-        let w = ui.ctx.measure(label, 13.5, Weight::Medium).x + 42.;
+        let w = ui.ctx.measure(label, 13.5, Weight::Medium).x + 24.;
         let b = sub(a, 0., 4., w, 28.);
         let line = |y: f32| sub(a, 19., y, 1., 3.5);
         ui.painter().fill(line(0.), 0., Color::white(0.1));
@@ -539,9 +539,8 @@ impl Desk {
         let bg = if editing { Color::WHITE } else { Color::white(0.1 + 0.07 * h) };
         ui.painter().fill(b, 8., bg);
         let c = if editing { Color::hex(0x121212) } else if available { text_color() } else { MUTED };
-        ui.painter().icon(vec2(b.left() + 18., b.center().y), 15., if editing { Icon::Pencil } else { Icon::Transition }, c);
         let l = ui.layout_text(label, &TextStyle::new(13.5).weight(Weight::Medium));
-        ui.painter().text(vec2(b.left() + 32., (b.center().y - l.size.y * 0.5).round()), &l, c);
+        ui.painter().text(vec2(b.left() + 12., (b.center().y - l.size.y * 0.5).round()), &l, c);
         if !available && r.hovered {
             ui.ctx.cursor = rust_glass::context::Cursor::NotAllowed;
             tooltip(ui.ctx, r.id, b, label);

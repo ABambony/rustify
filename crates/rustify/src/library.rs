@@ -49,23 +49,6 @@ const SMALL_COVER: f32 = 80.;
 /// Height of a place in the column, and how high the column has to be for that.
 const PLACE: f32 = 38.;
 const TALL: f32 = 560.;
-const SHORTCUTS: [(&str, &str); 15] = [
-    ("Space", "Play or pause"),
-    ("Ctrl ← →", "Previous or next"),
-    ("Shift ← →", "5 seconds back or ahead"),
-    ("Ctrl S", "Shuffle"),
-    ("Ctrl R", "Repeat"),
-    ("Ctrl ↑ ↓", "Volume"),
-    ("M", "Mute"),
-    ("Ctrl K", "Search"),
-    ("Alt ← →", "Back or forward"),
-    ("L", "Lyrics"),
-    ("Q", "Queue"),
-    ("F11", "Full screen"),
-    ("Esc", "Close"),
-    ("Ctrl + −", "Zoom"),
-    ("Ctrl 0", "Default size"),
-];
 
 /// A filtered and sorted library, kept until something it is made of changes.
 pub struct Found {
@@ -1855,23 +1838,15 @@ impl Desk {
             }
         }
         if !searching { group(ui, tr("Keyboard")); }
-        let shortcuts: Vec<(&str, &str)> = SHORTCUTS
-            .iter()
-            .copied()
-            .filter(|&(key, what)| !searching || settings_hit_any(&q, &[key, what]))
-            .collect();
-        if searching && !shortcuts.is_empty() {
-            settings_mark();
+        let mut actions: Vec<_> = shortcuts::Action::all().collect();
+        if searching {
+            actions.retain(|a| settings_hit_any(&q, &[a.label(), &self.extra.shortcuts.label(*a), "Keyboard", "Keyboard shortcuts"]));
         }
-        let columns = if ui.available_width() < 560. { 1 } else { 2 };
-        let half = ui.available_width() / columns as f32;
-        for pair in shortcuts.chunks(columns) {
-            let a = row(ui, 26.);
-            for (n, (key, what)) in pair.iter().enumerate() {
-                let x = n as f32 * half;
-                text(ui, sub(a, x, 0., 98., 26.), tr(key), 14., Weight::Medium, WHITE);
-                text(ui, sub(a, x + 102., 0., half - 110., 26.), tr(what), 14., Weight::Regular, MUTED);
+        if !actions.is_empty() {
+            if searching {
+                settings_mark();
             }
+            self.shortcut_lines(ui, &actions)
         }
         if !searching { group(ui, tr("About Rustify")); }
         if !searching || settings_hit_any(&q, &["About Rustify", "debug", "update", "license", "version", "bug"]) {
@@ -1934,7 +1909,10 @@ impl Desk {
     fn zoom_level(&mut self, ui: &mut Ui) {
         let now = self.extra.zoom.clamp(-ZOOM_STEPS, ZOOM_STEPS);
         let w = ui.available_width();
-        let hint = ui.layout_text(tr("Ctrl + and Ctrl − change it anywhere, Ctrl 0 goes back to 100%."), &TextStyle::new(13.).wrap(w - 122.));
+        let [larger, smaller, usual] = [shortcuts::Action::Larger, shortcuts::Action::Smaller, shortcuts::Action::UsualSize].map(|a| self.extra.shortcuts.caps(a).join(" "));
+        let keys = [("larger", larger.as_str()), ("smaller", &smaller), ("usual", &usual)];
+        let hint = if keys.iter().all(|k| !k.1.is_empty()) { tf("{larger} and {smaller} change it anywhere, {usual} goes back to 100%.", &keys) } else { String::new() };
+        let hint = ui.layout_text(&hint, &TextStyle::new(13.).wrap(w - 122.));
         let a = row(ui, hint.size.y + 224.);
         ui.painter().fill(a, 13., Color::white(0.044));
         text(ui, sub(a, 15., 12., w - 122., 22.), tr("Zoom level"), 15., Weight::Medium, WHITE);

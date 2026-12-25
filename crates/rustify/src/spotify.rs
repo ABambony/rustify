@@ -501,9 +501,9 @@ impl Desk {
         if !speaking {
             self.progress(ui, sub(a, (w - mid) * 0.5, 45., mid, 32.));
         }
-        // The volume slider takes 134 more pixels from the right-hand tools, so
-        // only draw it when the timeline still clears them by a small gap.
-        let loud = w - 382. - (w + mid) * 0.5 >= 8.;
+        // What the other tools leave next to the timeline. The slider gets shorter before it goes.
+        let room = (w - 214. - (w + mid) * 0.5 - 8.).min(134.);
+        let loud = room >= 90.;
         let mut x = w - 44.;
         self.more_button(ui, sub(a, x, 23., 34., 34.), loud);
         x -= 34.;
@@ -517,8 +517,8 @@ impl Desk {
         x -= 34.;
         self.mini_button(ui, sub(a, x, 23., 34., 34.));
         if loud {
-            x -= 134.;
-            self.volume(ui, sub(a, x, 23., 128., 34.))
+            x -= room;
+            self.volume(ui, sub(a, x, 23., room - 6., 34.))
         }
         for (i, label, pane) in [(Icon::Connect, "Devices", Pane::Connect), (Icon::MusicQueue, "Queue", Pane::Queue), (Icon::Lyrics, "Lyrics", Pane::Lyrics)] {
             x -= 34.;

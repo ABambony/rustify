@@ -313,7 +313,7 @@ async fn every_size() {
         w.tap(Key::Char('l'));
         w.wait().await;
         w.save(&format!("37-{tag}-stage-lyrics"));
-        w.tap(Key::F11);
+        w.tap(Key::F(11));
         w.wait().await;
         w.save(&format!("38-{tag}-full-screen"));
         w.tap(Key::Escape);
@@ -1561,7 +1561,7 @@ async fn impatient() {
     assert_eq!(w.desk().route, Route::Search("glass".into()));
     // The big player in and out.
     for _ in 0..3 {
-        w.tap(Key::F11);
+        w.tap(Key::F(11));
         w.frames(4);
     }
     for _ in 0..3 {
@@ -1847,7 +1847,7 @@ async fn equalizer() {
     let mut w = Walk::new(NORMAL).await;
     play_sound(&mut w, "water").await;
     w.go(Route::Settings).await;
-    w.scroll_to("Equalizer", 60.).await;
+    w.scroll_to("Equalizer", 110.).await;
     let rest = vec2(330., 40.);
     w.at(rest);
     w.wait().await;
@@ -2169,7 +2169,7 @@ async fn playback_shortcuts() {
     w.wait().await;
     let end = w.desk().audio.duration_ms;
     near(&mut w, end - 1000);
-    w.tap(Key::F11);
+    w.tap(Key::F(11));
     w.wait().await;
     for _ in 0..60 {
         w.key(Key::Left, false, true);
@@ -2247,11 +2247,14 @@ async fn covers_and_debug_info_in_settings() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn glass_layout() {
-    const RIGHT: [&str; 6] = ["Spotify DJ", "Lyrics", "Queue", "Mini player", "Full screen", "More controls"];
+    const RIGHT: [&str; 4] = ["Spotify DJ", "Lyrics", "Queue", "More controls"];
     for (size, tag) in [(SMALL, "small"), ((1000, 640), "medium"), (NORMAL, "normal"), (WIDE, "wide")] {
         let mut w = Walk::playing(size).await;
         w.save(&format!("85-{tag}-home"));
-        let places = |w: &Walk| RIGHT.map(|n| w.node(n).unwrap_or_else(|| panic!("{tag}: no {n:?}")).rect);
+        let places = |w: &Walk| {
+            let bar = w.app.0.v.floating[0];
+            RIGHT.map(|name| w.host.ctx.access_nodes().iter().find(|n| n.label == name && bar.contains(n.rect.center())).unwrap_or_else(|| panic!("{tag}: no {name:?}")).rect)
+        };
         let before = places(&w);
         assert!(before.is_sorted_by(|a, b| a.right() <= b.left() + 1.), "{tag}: {before:?}");
         assert!(before.iter().all(|r| w.app.0.v.floating[0].contains(r.center())), "{tag}: {before:?}");
@@ -2271,6 +2274,9 @@ async fn glass_layout() {
         let dj = w.desk().dj.anchor;
         assert!(dj.right() <= size.0 as f32 && dj.top() < 120., "{tag}: the DJ moves into the big player, {dj:?}");
         w.desk().v.expanded = false;
+        w.wait().await;
+        assert!(w.node("Mini player").is_none() && w.node("Full screen").is_none(), "{tag}: they are in the menu");
+        w.click("More controls");
         w.wait().await;
         w.click("Mini player");
         assert!(w.desk().v.mini_requested);
@@ -2331,13 +2337,157 @@ async fn glass_layout() {
         let mut w = Walk::playing(size).await;
         i18n::set(i18n::Language::Russian);
         w.wait().await;
-        assert!(w.find("Мини-плеер").is_some());
+        assert!(w.find("Очередь").is_some());
         w.save(&format!("88-russian-{tag}"));
         w.go(Route::Settings).await;
         w.desk().v.settings_query = tr("Glass").into();
         w.wait().await;
         w.save(&format!("88-russian-{tag}-glass"));
         i18n::set(i18n::Language::English);
+    }
+}
+
+/// Covers are as large in one version as in the other, and a page that is scrolled does not run
+/// into the search.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn both_versions_have_one_size() {
+    let mut sizes = Vec::new();
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "spotify")] {
+        let mut w = Walk::playing((1147, 722)).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        w.wait().await;
+        w.save(&format!("89-size-{tag}"));
+        let nodes = w.host.ctx.access_nodes();
+        let of = |name: &str| nodes.iter().find(|n| n.label == name && n.rect.left() > 330.).unwrap_or_else(|| panic!("{tag}: no {name:?}")).rect;
+        sizes.push((of("Daily Mix 2").width(), of("Juno Vale").height()));
+        let (seek, volume, lyrics) = (w.node("Seek").unwrap().rect, w.node("Volume").expect("the volume").rect, w.node("Lyrics").unwrap().rect);
+        assert!(volume.width() > 40. && lyrics.left() > seek.right(), "{tag}: {seek:?} {volume:?} {lyrics:?}");
+        for n in 0..3 {
+            w.at(vec2(700., 400.));
+            w.events(&[E::Scroll(vec2(0., -70.))]);
+            w.wait().await;
+            w.save(&format!("89-size-{tag}-{n}"));
+        }
+    }
+    assert_eq!(sizes[0], sizes[1]);
+}
+
+/// "Show all" sends the covers of a shelf to their places on the page, going back returns them, and
+/// lyrics in the big player push the cover aside.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn covers_and_lyrics_move_to_their_places() {
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "spotify")] {
+        let mut w = Walk::playing(NORMAL).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        w.wait().await;
+        let all = |w: &Walk, name: &str| {
+            let nodes = w.host.ctx.access_nodes();
+            nodes.iter().filter(|n| n.label == name && n.rect.left() > 330. && n.rect.width() > 100.).map(|n| n.rect).collect::<Vec<_>>()
+        };
+        let shelf = all(&w, "Daily Mix 1")[0];
+        let p = w.top("Show all");
+        w.press(p);
+        w.at(Vec2::ZERO);
+        for n in 0..5 {
+            w.save(&format!("90-all-{tag}-{n}"));
+            w.frames(6);
+        }
+        w.wait().await;
+        w.save(&format!("90-all-{tag}-9"));
+        let grid = all(&w, "Daily Mix 1")[0];
+        assert!(grid.top() < shelf.top() && w.desk().v.flight.is_none(), "{tag}: {shelf:?} {grid:?}");
+        w.desk().history_back();
+        for n in 0..5 {
+            w.save(&format!("91-back-{tag}-{n}"));
+            w.frames(6);
+        }
+        w.wait().await;
+        w.save(&format!("91-back-{tag}-9"));
+        assert_eq!(all(&w, "Daily Mix 1"), [shelf], "{tag}: the shelf is as it was");
+        w.desk().history_forward();
+        w.frames(4);
+        assert!(w.desk().v.flight.as_ref().is_some_and(|f| !f.back && !f.shelf.tiles.is_empty()), "{tag}");
+        w.wait().await;
+        assert_eq!(all(&w, "Daily Mix 1"), [grid], "{tag}");
+    }
+    for (size, tag) in [(NORMAL, "normal"), (SMALL, "small"), (SMALL, "narrow")] {
+        let mut w = Walk::playing(size).await;
+        if tag == "narrow" {
+            // With no room for the cover next to the lyrics.
+            w.desk().v.pane = Pane::Queue
+        }
+        w.desk().expand_player();
+        w.wait().await;
+        for (way, from) in [("in", 0), ("out", 1)] {
+            assert_eq!(w.desk().v.stage.mode, from);
+            // The one in the big player, not the tab of the panel.
+            let p = w.host.ctx.access_nodes().iter().filter(|n| n.label == "Lyrics").map(|n| n.rect.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+            w.press(p);
+            w.at(Vec2::ZERO);
+            for n in 0..6 {
+                w.save(&format!("92-words-{tag}-{way}-{n}"));
+                w.frames(5);
+            }
+            w.wait().await;
+            w.save(&format!("92-words-{tag}-{way}-9"));
+        }
+    }
+}
+
+/// Keys of an action are changed in the settings, and what is pressed then does it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn keys_of_the_listener() {
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(Route::Settings).await;
+    w.scroll_to("Play or pause, Space", 260.).await;
+    w.save("93-keys");
+    let (muted, route) = (w.desk().audio.volume, w.desk().route.clone());
+    w.click("Queue, Q");
+    w.wait().await;
+    w.save("93-keys-waiting");
+    w.events(&[E::Modifiers(Modifiers { alt: true, shift: true, ..Default::default() })]);
+    w.save("93-keys-held");
+    w.events(&[E::Modifiers(Modifiers::default())]);
+    w.tap(Key::Char('m'));
+    w.wait().await;
+    w.save("93-keys-taken");
+    assert_eq!((w.desk().audio.volume, w.desk().v.pane), (muted, Pane::None), "only the keys change");
+    assert!(w.node("Queue, M").is_some() && w.node("Mute, No keys").is_some());
+    w.tap(Key::Char('q'));
+    assert_eq!(w.desk().v.pane, Pane::None);
+    w.tap(Key::Char('m'));
+    assert_eq!((w.desk().audio.volume, w.desk().v.pane), (muted, Pane::Queue));
+    w.desk().v.pane = Pane::None;
+    w.wait().await;
+    // Esc keeps the keys and closes nothing, a press elsewhere ends the wait too.
+    w.click("Lyrics, L");
+    w.frames(2);
+    w.tap(Key::Escape);
+    w.frames(2);
+    assert!(w.desk().v.recording.is_none() && w.desk().route == route && w.node("Lyrics, L").is_some());
+    w.click("Lyrics, L");
+    w.press(vec2(w.page().left() + 2., 300.));
+    w.tap(Key::Char('j'));
+    assert!(w.node("Lyrics, L").is_some());
+    w.click("Lyrics, L");
+    w.frames(2);
+    w.tap(Key::Backspace);
+    w.wait().await;
+    assert!(w.node("Lyrics, No keys").is_some());
+    w.scroll_to("Default keys", 600.).await;
+    w.click("Default keys");
+    w.wait().await;
+    assert!(w.node("Default keys").is_none() && w.node("Mute, M").is_some() && w.node("Lyrics, L").is_some());
+    for size in [SMALL, WIDE] {
+        let mut w = Walk::playing(size).await;
+        crate::i18n::set(crate::i18n::Language::German);
+        w.go(Route::Settings).await;
+        w.scroll_to(&format!("{}, {}", tr("Play or pause"), tr("Space")), 200.).await;
+        w.save(&format!("93-keys-{}", size.0));
+        crate::i18n::set(crate::i18n::Language::English);
     }
 }
 

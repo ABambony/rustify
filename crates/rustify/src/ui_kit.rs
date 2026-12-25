@@ -51,7 +51,7 @@ pub struct Look {
 }
 impl Default for Look {
     fn default() -> Self {
-        Self { blur: 28., tint: 0.22, light: 54., radius: 26., gap: 12., side: 304., row: 48., card: 168., space: 18. }
+        Self { blur: 28., tint: 0.22, light: 54., radius: 26., gap: 12., side: 304., row: 48., card: 155., space: 18. }
     }
 }
 impl Look {
@@ -61,7 +61,7 @@ impl Look {
                 let usual = Self::default();
                 Self { radius: glass.radius().unwrap_or(usual.radius), ..usual }
             }
-            Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
+            Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 50., space: 20., ..Self::default() },
         }
     }
     pub fn apply(&self, ctx: &mut Context) {
