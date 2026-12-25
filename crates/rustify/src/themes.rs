@@ -14,8 +14,9 @@ const SHARE: &str = "https://github.com/Davidonchik/rustify/new/main/themes";
 const GUIDE: &str = include_str!("../../../themes/AGENTS.md");
 const MOST_BYTES: u64 = 64 << 10;
 const MOST_THEMES: usize = 500;
-/// Seconds until the gallery is loaded again.
+/// Seconds until the gallery is loaded again, and until that is tried again after it failed.
 const FRESH: f64 = 900.;
+const RETRY: f64 = 30.;
 /// The least width of a card, and the space between two.
 const CARD: f32 = 208.;
 const GAP: f32 = 18.;
@@ -176,6 +177,9 @@ fn fetch() -> Option<Vec<u8>> {
     if cfg!(test) {
         return None;
     }
+    download()
+}
+fn download() -> Option<Vec<u8>> {
     let answer = updater::http_client(20).ok()?.get(GALLERY).send().ok()?.error_for_status().ok()?;
     let mut bytes = Vec::new();
     answer.take(8 << 20).read_to_end(&mut bytes).ok()?;
@@ -263,7 +267,13 @@ impl Themes {
                 (self.shared, self.load) = (themes, Load::Done)
             }
         }
-        if self.load == Load::Not || self.load == Load::Done && now - self.loaded > FRESH {
+        let wait = match self.load {
+            Load::Not => 0.,
+            Load::Running => return,
+            Load::Done => FRESH,
+            Load::Failed => RETRY,
+        };
+        if now - self.loaded > wait {
             self.load_again(now)
         }
     }
@@ -860,6 +870,12 @@ mod tests {
             assert!(url.starts_with(&format!("{SHARE}?filename={}.css&value=%2F%2A%2A%0A", t.id)) && !url.contains([' ', '#', '\n']));
         }
         assert!(proposal(&Theme { css: "x".repeat(9000), ..Default::default() }).is_none());
+    }
+    #[test]
+    #[ignore = "loads the gallery from GitHub"]
+    fn the_published_gallery_can_be_read() {
+        let themes = gallery(&download().expect("an answer")).expect("a gallery");
+        assert!(themes.len() >= 11 && themes.iter().all(|t| t.fits() && t.colors != CustomTheme::default()));
     }
     #[test]
     fn a_theme_says_what_it_needs() {
