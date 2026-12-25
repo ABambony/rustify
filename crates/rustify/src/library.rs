@@ -274,13 +274,12 @@ impl Desk {
         self.navigate_side(route, index)
     }
     pub fn fold_library(&mut self, fold: bool) {
-        if self.v.library_narrow {
-            self.v.library_open = !fold;
-        }
         if fold {
             self.v.searching = false;
         }
-        if self.extra.compact != fold {
+        if self.v.library_narrow {
+            self.v.library_open = !fold;
+        } else if self.extra.compact != fold {
             self.extra.compact = fold;
             self.save()
         }
