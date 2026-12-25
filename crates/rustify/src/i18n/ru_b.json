@@ -380,6 +380,7 @@
  "Choose another filter, or clear the search": "Выберите другой фильтр или очистите поиск",
  "Choose another one above": "Выберите другую категорию выше",
  "Clear cache, {size} MB": "Очистить кеш, {size} МБ",
+ "Cancel search": "Отменить поиск",
  "Clear search": "Очистить поиск",
  "Close button should minimize the Rustify window": "Кнопка закрытия сворачивает окно Rustify",
  "Close panel": "Закрыть панель",

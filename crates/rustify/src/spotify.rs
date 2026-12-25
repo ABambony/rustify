@@ -372,7 +372,7 @@ impl Desk {
         let y = 72. + shift + self.kinds(ui, sub(a, 16., 64. + shift, w, 28.));
         let c = sub(a, 16., y, w, 36.);
         if self.v.library_search {
-            self.library_field(ui, sub(c, 0., 0., w - 76., 36.));
+            self.library_field(ui, sub(c, 0., 0., w - 76., 36.), tr("Name or creator"), true);
             if icon(ui, "close-search", sub(c, w - 68., 2., 32., 32.), Icon::Close, tr("Close"), false) {
                 self.search_library(ui.ctx, false)
             }
