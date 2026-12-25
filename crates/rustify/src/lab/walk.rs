@@ -2883,6 +2883,33 @@ async fn themes_of_the_gallery() {
     }
     css::set_theme(Default::default(), false);
 }
+/// Songs that share a word in their names are no list to listen to: the other results of a search
+/// stay out of the queue, wherever on its page the song was pressed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn a_song_from_the_search_comes_alone() {
+    let mut w = Walk::new(NORMAL).await;
+    w.go(Route::Search("vera".into())).await;
+    let page = w.desk().pages[&Route::Search("vera".into())].clone();
+    let Page::Search(found) = page.as_ref() else { panic!("results") };
+    assert!(found.tracks.len() > 3 && page.playback().is_none());
+    for filter in [0, 1] {
+        w.desk().v.search_filter = filter;
+        // The second song has the name of its album, which is on the page too.
+        for song in [&found.tracks[0], &found.tracks[2]] {
+            w.wait().await;
+            let row = w.host.ctx.access_nodes().iter().find(|n| n.label.contains(&song.title) && n.rect.left() > 330. && n.rect.height() > 30.).expect("a row").rect;
+            // The album in the middle of the row is a link.
+            w.press(vec2(row.left() + 300., row.center().y));
+            w.wait().await;
+            let audio = w.desk().audio.clone();
+            assert_eq!(audio.now_playing.as_ref().map(|t| &t.uri), Some(&song.uri), "filter {filter}");
+            let next: Vec<_> = audio.upcoming.iter().map(|i| i.track.title.clone()).collect();
+            assert!(next.is_empty() && audio.context_uri.is_empty(), "{next:?} would follow");
+            assert_eq!(audio.context_label, song.title);
+        }
+    }
+}
 /// Back and forward are two halves of one button, and Home stands next to the search.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
