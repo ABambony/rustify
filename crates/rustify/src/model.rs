@@ -908,12 +908,17 @@ pub struct View {
     pub loading_out_from: f32,
     pub loading_since: Option<f64>,
     pub page_in_at: f64,
+    /// The last page that was there, which the background goes by.
+    pub wall_route: Option<Route>,
     pub cover_morph: Option<CoverMorph>,
     pub morph_back: Option<MorphBack>,
     pub flight: Option<Flight>,
     /// The action that waits for its new keys.
     pub recording: Option<shortcuts::Action>,
     pub hero_current: Option<(Route, Rect)>,
+    /// The picture that flew to the head of a page, and until when. It stays there until the page
+    /// has loaded its own, which may be another file.
+    pub hero_stand: Option<(Route, ImageId, f64)>,
     pub rendering_old: bool,
     pub search_history_open: bool,
     pub search_rect: Rect,

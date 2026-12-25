@@ -69,6 +69,9 @@ impl Walk {
     fn desk(&mut self) -> &mut Desk {
         &mut self.app.0
     }
+    fn desk_ref(&self) -> &Desk {
+        &self.app.0
+    }
     fn events(&mut self, events: &[E]) {
         self.host.step(&mut self.app, 1. / 60., events);
     }
@@ -2606,6 +2609,110 @@ async fn discord_activity_in_settings() {
     }
 }
 
+/// A panel next to the page leaves what is on the page where it is, whatever the scale.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn a_panel_does_not_move_the_page() {
+    for ppp in [1., 1.09, 1.1, 1.25] {
+        let mut w = Walk::scaled((1500, 900), ppp).await;
+        w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+        w.play("water", 1, 74_000, true).await;
+        for (route, name) in [(Route::home(), "Daily Mix 1"), (list("kitchen"), "The Other Shore"), (Route::Search("water".into()), "All")] {
+            w.go(route).await;
+            for n in 0..20 {
+                w.desk().extra.library_width = 281. + n as f32 * 0.7;
+                let [closed, open] = [Pane::None, Pane::Details].map(|pane| {
+                    w.desk().v.pane = pane;
+                    w.frames(4);
+                    let page = w.desk().v.library_edge.right();
+                    let all = w.host.ctx.access_nodes().iter().filter(|n| n.label == name && n.rect.left() > page);
+                    all.map(|n| n.rect.left()).reduce(f32::min).unwrap_or_else(|| panic!("no widget named {name:?}"))
+                });
+                assert!((closed - open).abs() < 0.05, "{name} at {ppp}, library {n}: {closed} {open}");
+            }
+        }
+    }
+}
+/// The cover of a card lands where the page has it, also when the page comes late, and nothing
+/// about it changes at once after that.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn covers_land_without_a_jolt() {
+    for (skin, ppp) in [(Skin::Spotify, 1.), (Skin::Spotify, 1.09), (Skin::Glass, 1.), (Skin::Glass, 1.25)] {
+        for name in ["Daily Mix 3", "Juno Vale"] {
+            let mut w = Walk::scaled((1500, 1000), ppp).await;
+            w.app.0.set_skin(&mut w.host.ctx, skin);
+            w.wait().await;
+            let p = w.host.ctx.access_nodes().iter().find(|n| n.label == name && n.rect.left() > 330.).expect("a card").rect.center();
+            w.press(p);
+            w.at(Vec2::ZERO);
+            let (mut old, mut landed): (Vec<u8>, _) = (Vec::new(), 0);
+            for n in 0..90 {
+                w.frames(1);
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                let v = &w.desk_ref().v;
+                let Some(hero) = v.hero_current.as_ref().map(|h| h.1) else { continue };
+                if let Some(to) = v.cover_morph.as_ref().map(|m| m.to) {
+                    assert!((hero.min - to.min).length() < 0.01 && (hero.size() - to.size()).length() < 0.01, "{skin:?} {ppp} {name}: {hero:?} {to:?}");
+                }
+                let now = w.host.pixels();
+                // Within the circle of an artist too.
+                let a = Rect::from_center_size(hero.center() * ppp, hero.size() * ppp * 0.7);
+                let (x, y) = (a.left() as usize..a.right() as usize, a.top() as usize..a.bottom() as usize);
+                let width = w.size.0 as usize;
+                let most = y.flat_map(|y| x.clone().map(move |x| (y * width + x) * 4)).filter(|_| !old.is_empty()).map(|i| (0..3).map(|c| now[i + c].abs_diff(old[i + c])).max().unwrap()).max();
+                old = now;
+                // The page is there and the cover has flown for longer than it takes.
+                landed += 1;
+                if landed > 18 {
+                    assert!(most.unwrap_or(0) < 40, "{skin:?} {ppp} {name}, frame {n}: a jump of {most:?}")
+                }
+            }
+            assert!(landed > 40 && w.desk().v.cover_morph.is_none(), "{skin:?} {ppp} {name}: {landed}")
+        }
+    }
+}
+/// The lyrics of the big player are in their place from the first frame to the last, at the line
+/// that is sung, however the rest moves.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn lyrics_stay_while_the_player_moves() {
+    for (skin, full, size) in [(Skin::Spotify, true, NORMAL), (Skin::Glass, true, NORMAL), (Skin::Glass, false, NORMAL), (Skin::Spotify, false, SMALL), (Skin::Glass, false, SMALL)] {
+        let mut w = Walk::playing(size).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        if full { w.desk().full_screen() } else { w.desk().expand_player() }
+        w.wait().await;
+        let lines = ["It's a long wa", "A long way dow", "I count the st", "And start agai", "Your coat stil", "The kettle cli", "I leave the ha", "The road is th", "The river does"];
+        let words = |w: &Walk| {
+            let all = w.host.ctx.access_nodes().iter().filter_map(|n| Some((lines.iter().position(|l| n.label.starts_with(l))?, n.rect)));
+            all.map(|(n, r)| (n, (r.left() * 50.).round() as i32, (r.top() * 50.).round() as i32)).collect::<Vec<_>>()
+        };
+        for ms in [74_000, 20_000] {
+            w.desk().player.seek_ms(ms);
+            w.wait().await;
+            let mut seen: Vec<Vec<_>> = Vec::new();
+            for part in ["open", "close", "again", "leave", "enter"] {
+                match part {
+                    "leave" | "enter" => w.desk().v.expanded = part == "enter",
+                    _ => {
+                        let mode = w.desk().v.stage.mode;
+                        w.desk().show_mode(1 - mode)
+                    }
+                }
+                for _ in 0..40 {
+                    w.frames(1);
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    seen.push(words(&w))
+                }
+                w.wait().await;
+            }
+            w.desk().show_mode(0);
+            w.wait().await;
+            seen.retain(|v| !v.is_empty());
+            assert!(seen.len() > 60 && seen.iter().all(|v| *v == seen[0]), "{skin:?} {full} {size:?} {ms}: {:?}", seen.iter().collect::<HashSet<_>>());
+        }
+    }
+}
 /// Menus come out of the button or the line they belong to and flow back into it, also after a choice.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]

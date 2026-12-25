@@ -2,7 +2,7 @@
 use super::*;
 use rust_glass::{
     text::TextLayout,
-    widgets::scroll::{scroll_to, set_scroll_offset},
+    widgets::scroll::{restore_scroll_offset, scroll_to},
 };
 use rustify_core::readings::{self, LineReading};
 use std::rc::Rc;
@@ -211,10 +211,25 @@ impl Desk {
             if ui.ctx.input.scroll.y != 0. && ui.ctx.input.pointer.is_some_and(|p| b.contains(p)) {
                 ui.ctx.set(manual, ui.ctx.time + 3.)
             }
+            // Lyrics that come into sight are at their line already and have it lit. Only one that
+            // comes next rolls and lights up.
+            let (drawn, frame) = (id.with("drawn"), ui.ctx.frame);
+            let opens = ui.ctx.try_get::<u64>(drawn).is_none_or(|f| f + 1 < frame);
+            ui.ctx.set(drawn, frame);
+            if opens {
+                ui.ctx.set(manual, 0f64);
+                for n in 0..laid.len() {
+                    ui.ctx.set(id.with(("focus", n)), Spring::new((active == Some(n)) as u8 as f32))
+                }
+            }
             let resume = ui.ctx.try_get::<f64>(manual).unwrap_or(0.);
             let n = active.unwrap_or(0);
-            let last = ui.ctx.try_get::<usize>(id.with("last"));
+            let last = ui.ctx.try_get::<usize>(id.with("last")).filter(|_| !opens);
             let follow = synced && ui.ctx.time >= resume && (last != Some(n) || resume > 0.);
+            let line_y = (lead + (0..n).map(height).sum::<f32>() + (height(n) - b.height()) * 0.5).max(0.);
+            if follow && last.is_none() {
+                restore_scroll_offset(ui, "lines", vec2(0., line_y))
+            }
             let mode = if self.extra.reduce { LyricMode::Line } else { self.extra.lyric_mode };
             let tint = song.color.map(Color::hex).unwrap_or(accent_color()).lerp(WHITE, 0.80);
             let mut next = laid.get(active.map_or(0, |n| n + 1)).map(|r| r.0.from.saturating_sub(now).max(1));
@@ -342,12 +357,8 @@ impl Desk {
                 ui.ctx.request_repaint_after(Duration::from_millis(ms.max(if self.extra.eco { 33 } else { 8 })))
             }
             if follow {
-                let y = (lead + (0..n).map(height).sum::<f32>() + (height(n) - b.height()) * 0.5).max(0.);
-                if last.is_none() {
-                    set_scroll_offset(ui, "lines", vec2(0., y));
-                    ui.ctx.request_repaint()
-                } else {
-                    scroll_to(ui, "lines", vec2(0., y))
+                if last.is_some() {
+                    scroll_to(ui, "lines", vec2(0., line_y))
                 }
                 ui.ctx.set(id.with("last"), n);
                 ui.ctx.set(manual, 0f64)

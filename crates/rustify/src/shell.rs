@@ -160,7 +160,11 @@ impl Desk {
     }
     /// Blurred artwork behind everything.
     fn backdrop(&mut self, ctx: &mut Context, g: ImageId) {
-        let p = self.pages.get(&self.route).cloned();
+        // While a page loads there is no telling what it looks like, so all stays as it was.
+        if self.pages.contains_key(&self.route) && self.v.wall_route.as_ref() != Some(&self.route) {
+            self.v.wall_route = Some(self.route.clone())
+        }
+        let p = self.v.wall_route.as_ref().and_then(|r| self.pages.get(r)).cloned();
         let color = self
             .audio
             .now_playing
@@ -311,7 +315,11 @@ impl Desk {
             });
         }
         if expand > 0.001 {
-            self.stage(ctx, Rect { min: vec2(page.left(), top), max: vec2(page.right(), s.bottom() - gap) }, expand)
+            let area = |left: f32, right: f32| Rect { min: vec2(left, top), max: vec2(right, s.bottom() - gap) };
+            // The same once the library and the panel have come to rest.
+            let left = if self.v.fullscreen { 0. } else { gap + if self.v.rail { RAIL } else { self.library_width(room) } };
+            let right = s.right() - if side_open { t.side + gap } else { 0. };
+            self.stage(ctx, area(page.left(), page.right()), area(left + gap + GUTTER, right - gap - GUTTER), expand)
         }
         if editing && mix_t > 0.001 && expand < 0.999 {
             if mix_full < 0.001 && mix_t >= 0.999 {
@@ -484,6 +492,11 @@ impl Desk {
         lang_alpha: f32,
         lang_slide: f32,
     ) {
+        // Everything on the page moves by whole pixels, or each part of it would round its own way
+        // and tremble against the others.
+        let ppp = ctx.pixels_per_point;
+        let whole = |v: f32| (v * ppp).round() / ppp;
+        let body = body.snap(ppp);
         let p = self.pages.get(&self.route).cloned();
         if let Some(m) = self.v.cover_morph.clone() {
             let ready = p.is_some();
@@ -608,6 +621,8 @@ impl Desk {
             return;
         }
         let hero = Self::hero_slot(body, insets.0);
+        let hero = Rect::from_min_size(hero.snap(ppp).min, hero.size());
+        let (old_by, new_by) = (vec2(whole(old_dx), whole(old_dy)), vec2(whole(new_dx), whole(new_dy + lang_slide)));
         let mut page_scroll = 0.;
         // Between the library and the page a cover flies over the glass, not under it.
         let over = self.v.cover_morph.as_ref().is_some_and(|m| [m.from, m.to].iter().any(|r| r.width() > 1. && r.left() < body.left() - GUTTER));
@@ -625,7 +640,7 @@ impl Desk {
                 self.v.prev_page = None;
                 self.v.prev_route = None;
             }
-            let old = (body.translate(vec2(old_dx, old_dy)), ((1. - t) * chrome * old_a).clamp(0., 1.));
+            let old = (body.translate(old_by), ((1. - t) * chrome * old_a).clamp(0., 1.));
             if slide.is_some() && !landing {
                 self.old_page(ui, old, old_insets, fade)
             }
@@ -635,7 +650,7 @@ impl Desk {
                 ui,
                 &route,
                 p.as_deref(),
-                body.translate(vec2(new_dx, new_dy + lang_slide)),
+                body.translate(new_by),
                 insets,
                 fade,
             );
@@ -645,13 +660,13 @@ impl Desk {
             }
             ui.opacity = 1.;
             if !over {
-                self.draw_cover_morph(ui, Some(body), hero, p.is_some(), page_scroll)
+                self.draw_cover_morph(ui, Some(body), hero, p.is_some(), page_scroll, new_by)
             }
         });
         if over {
             let id = Id::new("flying-cover");
             let (layer, all) = (ctx.layer(id, Order::Window), ctx.screen);
-            self.draw_cover_morph(&mut Ui::new(ctx, layer, id, all), None, hero, p.is_some(), page_scroll)
+            self.draw_cover_morph(&mut Ui::new(ctx, layer, id, all), None, hero, p.is_some(), page_scroll, new_by)
         }
         let spinner_alpha = if let Some(done) = self.v.loading_done {
             let v = ((ctx.time - done) / SPINNER_FADE).clamp(0., 1.) as f32;

@@ -651,6 +651,7 @@ impl Desk {
         self.v.loading_out_from = 0.;
         self.v.page_in_at = 0.;
         self.v.hero_current = None;
+        self.v.hero_stand = None;
         self.v.rendering_old = false;
         if matches!(
             transition,
