@@ -382,6 +382,7 @@
  "Choose another filter, or clear the search": "Choisissez un autre filtre ou effacez la recherche",
  "Choose another one above": "Choisissez-en une autre ci-dessus",
  "Clear cache, {size} MB": "Vider le cache, {size} Mo",
+ "Cancel search": "Annuler la recherche",
  "Clear search": "Effacer la recherche",
  "Close button should minimize the Rustify window": "Le bouton Fermer réduit la fenêtre Rustify",
  "Close panel": "Fermer le panneau",

@@ -1402,7 +1402,7 @@ async fn the_library_sorts_and_searches() {
     w.click("Library width");
     w.wait().await;
     // Closed and opened again it starts empty.
-    w.click("Search in Library");
+    w.click("Cancel search");
     w.wait().await;
     w.click("Search in Library");
     w.wait().await;
@@ -2609,6 +2609,88 @@ async fn discord_activity_in_settings() {
     }
 }
 
+/// The search of the library opens in the line with its name and goes back the same way. The order
+/// stays where it is, works on what was found, and the list does not move.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn library_search_opens_in_its_line() {
+    for (size, ppp, width, tag) in [(NORMAL, 1., 0., "usual"), ((1500, 900), 1.25, 0., "125"), (NORMAL, 1., 420., "wide"), (SMALL, 1., 0., "low")] {
+        let mut w = Walk::scaled(size, ppp).await;
+        w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
+        w.desk().extra.library_width = width;
+        if tag == "low" {
+            w.desk().fold_library(false)
+        }
+        w.wait().await;
+        let place = |w: &Walk, label: &str| {
+            let edge = w.desk_ref().v.library_edge.right();
+            w.host.ctx.access_nodes().iter().filter(|n| n.label == label && n.rect.right() <= edge).map(|n| n.rect).max_by(|a, b| a.top().total_cmp(&b.top()))
+        };
+        let still = |w: &Walk| ["Sort and view", "Create playlist or folder", "Albums"].map(|n| place(w, n));
+        let (rest, name) = (still(&w), place(&w, "Library").expect("the name"));
+        let start = place(&w, "Search in Library").expect("the magnifier");
+        assert!(rest.iter().all(|r| r.is_some()), "{tag}: {rest:?}");
+        w.press(start.center());
+        // The field takes what is typed long before it is all there.
+        w.frames(1);
+        w.text("v");
+        let mut last = start.left();
+        for n in 0..36 {
+            w.frames(1);
+            let cross = place(&w, "Cancel search").expect("the cross").left();
+            assert!(cross <= last && still(&w) == rest, "{tag} {n}: {cross} after {last}, {:?}", still(&w));
+            last = cross;
+            if n % 4 == 1 && n < 24 {
+                w.save(&format!("94-find-{tag}-{:02}", n))
+            }
+        }
+        w.text("era");
+        w.wait().await;
+        w.at(Vec2::ZERO);
+        w.wait().await;
+        w.save(&format!("94-find-{tag}-30"));
+        let field = place(&w, "Library search").expect("the field");
+        let cross = place(&w, "Cancel search").unwrap();
+        assert!(cross.left() < name.left() + 12. && field.left() > cross.right() && field.right() < rest[0].unwrap().left(), "{tag}: {cross:?} {field:?}");
+        assert!(name.top() <= field.top() && field.bottom() <= name.bottom() && place(&w, "Library").is_none(), "{tag}: in the line, in place of the name");
+        assert_eq!(w.desk().v.library_query, "vera");
+        // The order works on what was found.
+        w.desk().v.library_query = "r".into();
+        let mut found = Vec::new();
+        for sort in [LibrarySort::Name, LibrarySort::Recents] {
+            w.desk().extra.library_sort = sort;
+            w.frames(2);
+            found.push(w.desk().found(false).unwrap().iter().map(|i| i.name.clone()).collect::<Vec<_>>())
+        }
+        assert!(found[0].len() > 1 && found[0].len() == found[1].len() && found[0] != found[1], "{found:?}");
+        w.desk().v.library_query = "vera".into();
+        w.press(rest[0].unwrap().center());
+        w.wait().await;
+        w.save(&format!("94-find-{tag}-31"));
+        assert!(w.node("Creator").is_some() && w.desk().v.library_search, "{tag}");
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert!(w.desk().v.library_search, "Escape closes the menu first");
+        w.press(cross.center());
+        for n in 0..36 {
+            w.frames(1);
+            assert!(still(&w) == rest, "{tag} {n}");
+            if n % 4 == 1 && n < 24 {
+                w.save(&format!("95-back-{tag}-{:02}", n))
+            }
+        }
+        w.wait().await;
+        assert_eq!((place(&w, "Search in Library"), place(&w, "Library"), place(&w, "Library search")), (Some(start), Some(name), None), "{tag}: all as before");
+        assert!(w.desk().v.library_query.is_empty() && w.host.ctx.key_focus().is_none() && w.desk().found(false).unwrap().len() > 10);
+        // Turned around on the way.
+        w.press(start.center());
+        w.frames(6);
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert_eq!(place(&w, "Search in Library"), Some(start), "{tag}");
+        assert_eq!(w.uri(), Route::home().uri(), "{tag}: the page is left alone")
+    }
+}
 /// A panel next to the page leaves what is on the page where it is, whatever the scale.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
