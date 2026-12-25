@@ -77,8 +77,11 @@ fn dots(ui: &mut Ui, at: Vec2, size: f32, part: f32, shown: f32, dim: Color, sti
 fn chip(ui: &mut Ui, key: &str, a: Rect, label: &str, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, label);
     let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
-    ui.painter().fill(a, a.height() * 0.5, Color::white(0.08 + 0.07 * h + 0.17 * t));
-    center(ui, a, label, 12., Weight::Semibold, Color::white(0.62 + 0.38 * h.max(t)));
+    let gel = PressEffect::update(ui.ctx, &r, 1.);
+    let mut p = ui.painter();
+    p.fill(gel.rect, Corner::Capsule, Color::white(0.08 + 0.07 * h + 0.17 * t));
+    touch_light(&mut p, &gel, 0.2);
+    button_words(ui, a.expand2(vec2(4., 0.)), &gel, label, None, 12., Weight::Semibold, Color::white(0.62 + 0.38 * h.max(t)));
     r.clicked()
 }
 

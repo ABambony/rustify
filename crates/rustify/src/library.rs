@@ -49,7 +49,7 @@ const COVER: f32 = 124.;
 const SMALL_COVER: f32 = 80.;
 /// Height of a place in the column, and how high the column has to be for that.
 const PLACE: f32 = 38.;
-const TALL: f32 = 560.;
+const TALL: f32 = 522.;
 /// Between the places and the library, with the line in the middle.
 const LIBRARY_GAP: f32 = 17.;
 
@@ -250,7 +250,7 @@ impl Desk {
         self.v.found[slot] = Some(Found { page, pages, kind, sort, q, apart, items: items.clone() });
         Some(items)
     }
-    /// Where [`sidebar_index`] says they are.
+    /// Where [`sidebar_index`] says they are. Home is above the page, next to the search.
     fn places(&self) -> [(Icon, &'static str, Route); 6] {
         [
             (Icon::Home, "Home", Route::home()),
@@ -296,8 +296,8 @@ impl Desk {
         self.v.liked_apart = tall;
         let mut y = 10.;
         if tall {
-            self.place_rows(ui, sub(a, 8., y, a.width() - 16., PLACE * 5.));
-            y += PLACE * 5. + 8.;
+            self.place_rows(ui, sub(a, 8., y, a.width() - 16., PLACE * 4.));
+            y += PLACE * 4. + 8.;
             let b = sub(a, 8., a.height() - PLACE - 8., a.width() - 16., PLACE);
             let on = self.route == Route::Settings;
             let t = ui.ctx.animate_bool(ui.make_id("settings-on"), on, Tuning::SNAP).clamp(0., 1.);
@@ -306,9 +306,9 @@ impl Desk {
                 self.visit(Route::Settings)
             }
         } else {
-            let places = [0, 1, 3, 4].map(|n| self.places()[n].clone());
+            let places = [1, 3, 4].map(|n| self.places()[n].clone());
             let at = sidebar_index(&self.route);
-            let cell = (w - 12.) / 4.;
+            let cell = (w - 8.) / 3.;
             for (n, (i, label, route)) in places.into_iter().enumerate() {
                 let c = sub(a, 16. + n as f32 * (cell + 4.), y, cell, 48.);
                 let (r, h) = hit(ui, label, c, tr(label));
@@ -355,22 +355,8 @@ impl Desk {
             self.visit(Route::library())
         }
         let find = sub(b, w - 92. - gone, 0., 28., 28.);
-        if on || t > 0.001 {
-            let field = Rect { min: vec2(find.right() + 6., b.top() - 1.), max: vec2(b.left() + w - 66., b.bottom() + 1.) };
-            let opacity = ui.opacity;
-            ui.opacity = opacity * smoothstep(0.2, 0.7, t);
-            // What fits once it is open, so that the hint stays the same while it grows.
-            let hint = tr("Name or creator");
-            let fits = ui.ctx.measure(hint, 14., Weight::Regular).x <= w - 100. - 28.;
-            let theme = &mut ui.ctx.theme;
-            let usual = (std::mem::replace(&mut theme.control_height, field.height()), std::mem::replace(&mut theme.body_size, 14.));
-            let width = field.width().max(30.);
-            self.library_field(ui, sub(field, 0., 0., width, field.height()), if fits { hint } else { tr("Search") }, false);
-            (ui.ctx.theme.control_height, ui.ctx.theme.body_size) = usual;
-            ui.opacity = opacity
-        } else if !self.v.library_query.is_empty() {
-            self.v.library_query.clear()
-        }
+        let field = Rect { min: vec2(find.right() + 6., b.top() - 1.), max: vec2(b.left() + w - 66., b.bottom() + 1.) };
+        self.library_field(ui, field, w - 100., t);
         if search_cross(ui, find, t, on) {
             self.search_library(ui.ctx, !on)
         }
@@ -383,28 +369,41 @@ impl Desk {
     /// below them.
     fn place_rows(&mut self, ui: &mut Ui, a: Rect) {
         // A folder has a line of its own in the list.
-        let at = sidebar_index(&self.route).filter(|n| *n < 5 || self.route == Route::library());
+        let at = sidebar_index(&self.route).filter(|n| (1..5).contains(n) || self.route == Route::library());
         let last = ui.make_id("place-last");
         if let Some(n) = at {
-            ui.ctx.set(last, n as f32 * PLACE + if n == 5 { LIBRARY_GAP } else { 0. })
+            ui.ctx.set(last, (n - 1) as f32 * PLACE + if n == 5 { LIBRARY_GAP } else { 0. })
         }
         let to: f32 = ui.ctx.get(last);
         let y = ui.ctx.animate(ui.make_id("place-at"), to, Tuning::SNAP);
         let shown = ui.ctx.animate_bool(ui.make_id("place-shown"), at.is_some(), Tuning::SNAP).clamp(0., 1.);
         let mark = sub(a, 0., y, a.width(), PLACE);
         ui.painter().fill(mark, 12., accent_color().fade(0.16 * shown));
-        for (n, (i, label, route)) in self.places().into_iter().enumerate().take(5) {
-            if place(ui, sub(a, 0., n as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
+        for (n, (i, label, route)) in self.places().into_iter().enumerate().take(5).skip(1) {
+            if place(ui, sub(a, 0., (n - 1) as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
                 self.visit(route)
             }
         }
     }
-    /// The search field of the library alone, with a magnifier and a cross of its own or without.
-    pub fn library_field(&mut self, ui: &mut Ui, a: Rect, hint: &str, signs: bool) {
-        let r = ui.in_rect("library-find", a, |ui| {
-            let field = TextEdit::new(&mut self.v.library_query).hint(hint).width(a.width());
-            ui.add(if signs { field.search() } else { field })
-        });
+    /// The search field of the library alone, which is `whole` points wide once `t` is 1.
+    pub fn library_field(&mut self, ui: &mut Ui, a: Rect, whole: f32, t: f32) {
+        if !self.v.library_search && t <= 0.001 {
+            if !self.v.library_query.is_empty() {
+                self.v.library_query.clear()
+            }
+            return;
+        }
+        let opacity = ui.opacity;
+        ui.opacity = opacity * smoothstep(0.2, 0.7, t);
+        // What fits once it is open, so that the hint stays the same while it grows.
+        let hint = tr("Name or creator");
+        let hint = if ui.ctx.measure(hint, 14., Weight::Regular).x <= whole - 28. { hint } else { tr("Search") };
+        let theme = &mut ui.ctx.theme;
+        let usual = (std::mem::replace(&mut theme.control_height, a.height()), std::mem::replace(&mut theme.body_size, 14.));
+        let a = sub(a, 0., 0., a.width().max(30.), a.height());
+        let r = ui.in_rect("library-find", a, |ui| ui.add(TextEdit::new(&mut self.v.library_query).hint(hint).width(a.width())));
+        (ui.ctx.theme.control_height, ui.ctx.theme.body_size) = usual;
+        ui.opacity = opacity;
         ui.ctx.access_label(r.id, tr("Library search"));
         if std::mem::take(&mut self.v.library_focus) {
             ui.ctx.set_focus(Some(r.id))
@@ -695,7 +694,7 @@ impl Desk {
             r.clicked()
         };
         let mut y = 12.;
-        for (n, (i, label, route)) in self.places().into_iter().enumerate() {
+        for (n, (i, label, route)) in self.places().into_iter().enumerate().skip(1) {
             if line(ui, y, i, label, at == Some(n)) {
                 self.visit(route)
             }
@@ -2147,8 +2146,8 @@ impl Desk {
             .button_bg
             .unwrap_or(if spotify { Color::hex(0x2a2a2a) } else { Color::hex(0x4a4163) });
         let button_text = base.button_color.unwrap_or(text);
-        let active_buttons = base.button_active_bg.unwrap_or(WHITE);
-        let active_button_text = base.button_active_color.unwrap_or(ink);
+        let active_buttons = base.button_active_bg.unwrap_or(Color::BLUE);
+        let active_button_text = base.button_active_color.unwrap_or(WHITE);
         let play_button = base.play_bg.unwrap_or(if spotify { Color::hex(0x1ed760) } else { text });
         let play_icon = base.play_color.unwrap_or(ink);
         let names = [
@@ -2247,7 +2246,7 @@ fn place_moved(ui: &mut Ui, a: Rect, i: Icon, label: &'static str, on: bool, (li
 }
 /// A magnifier that becomes a cross as `t` goes from 0 to 1: its handle grows into one stroke, and
 /// its ring is pressed flat into the other. `on` tells which of the two it is for a press.
-fn search_cross(ui: &mut Ui, a: Rect, t: f32, on: bool) -> bool {
+pub fn search_cross(ui: &mut Ui, a: Rect, t: f32, on: bool) -> bool {
     let label = tr(if on { "Cancel search" } else { "Search in Library" });
     let (r, h) = hit(ui, "search", a, label);
     let down = press(ui, &r);

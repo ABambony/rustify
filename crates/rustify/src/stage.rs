@@ -546,7 +546,7 @@ impl Desk {
             }
             // The bar that has it otherwise is gone by now.
             if t > 0.5 && !css::spotify() && !self.v.fullscreen {
-                self.dj_button(sub(a, a.width() - 40., 0., 40., 40.))
+                self.dj_button(ui, sub(a, a.width() - 40., 0., 40., 40.))
             }
             let (label, uri) = (self.audio.context_label.clone(), self.audio.context_uri.clone());
             if !label.is_empty() && link_text_ex(ui, "from", sub(a, 48., 0., a.width() - 96., 40.), &self.source_line(), 14., Weight::Medium, MUTED).0 && !uri.is_empty() {

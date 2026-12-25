@@ -3,6 +3,7 @@
 //! Widgets are found by their accessible name, so the scripts survive changes of layout, and
 //! a control that loses its name fails them.
 use super::*;
+use crate::menus::Menu;
 use rustify_player::{EqBlend, FilterBlend, VolumeBlend};
 use fixture::{BAD_EMPTY, BAD_ENDLESS, BAD_FIELDS, BAD_HUGE, BAD_OFFLINE};
 use rust_glass::{accessibility::{Node, Role}, headless::Headless, input::{Event as E, Modifiers}};
@@ -2690,6 +2691,183 @@ async fn library_search_opens_in_its_line() {
         assert_eq!(place(&w, "Search in Library"), Some(start), "{tag}");
         assert_eq!(w.uri(), Route::home().uri(), "{tag}: the page is left alone")
     }
+}
+/// The same in the Spotify version, where the magnifier is on the left and stays there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn spotify_library_search_opens_in_its_line() {
+    for (width, tag) in [(0., "usual"), (420., "wide"), (280., "narrow")] {
+        let mut w = Walk::new(NORMAL).await;
+        w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+        w.desk().extra.library_width = width;
+        w.at(Vec2::ZERO);
+        w.wait().await;
+        let place = |w: &Walk, label: &str| {
+            let edge = w.desk_ref().v.library_edge.right();
+            w.host.ctx.access_nodes().iter().find(|n| n.label == label && n.rect.right() <= edge).map(|n| n.rect)
+        };
+        let start = place(&w, "Search in Library").expect("the magnifier");
+        let sort = place(&w, "Sort and view").expect("the order");
+        w.press(start.center());
+        w.frames(1);
+        w.text("v");
+        let mut last = 0.;
+        for n in 0..36 {
+            w.frames(1);
+            assert_eq!(place(&w, "Cancel search"), Some(start), "{tag}: the cross stays where the magnifier was");
+            let field = place(&w, "Library search").expect("the field").width();
+            assert!(field >= last, "{tag} {n}: {field} after {last}");
+            last = field;
+            if n % 4 == 1 && n < 24 {
+                w.save(&format!("96-find-{tag}-{n:02}"))
+            }
+        }
+        w.text("era");
+        w.at(Vec2::ZERO);
+        w.wait().await;
+        w.save(&format!("96-find-{tag}-30"));
+        let (field, now) = (place(&w, "Library search").unwrap(), place(&w, "Sort and view").unwrap());
+        assert!(field.left() > start.right() && field.right() < now.left() && now.right() == sort.right(), "{tag}: {field:?} {now:?}");
+        assert!(w.desk().v.library_query == "vera" && w.shelf().len() >= 2);
+        w.press(start.center());
+        for n in 0..36 {
+            w.frames(1);
+            if n % 4 == 1 && n < 24 {
+                w.save(&format!("97-back-{tag}-{n:02}"))
+            }
+        }
+        w.wait().await;
+        assert_eq!((place(&w, "Search in Library"), place(&w, "Sort and view"), place(&w, "Library search")), (Some(start), Some(sort), None), "{tag}: all as before");
+        assert!(w.desk().v.library_query.is_empty() && w.host.ctx.key_focus().is_none());
+    }
+}
+/// Back and forward are two halves of one button, and Home stands next to the search.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn the_line_above_the_page() {
+    let mut w = Walk::scaled((1500, 900), 1.5).await;
+    let (back, forward) = (w.node("Back").is_none(), w.node("Forward").is_none());
+    assert!(back && forward, "there is nowhere to go yet");
+    w.go(list("m_rain")).await;
+    w.go(Route::item("spotify:artist:juno")).await;
+    w.desk().history_back();
+    w.wait().await;
+    let [back, forward, home, field] = ["Back", "Forward", "Home", "Search"].map(|n| {
+        let all = w.host.ctx.access_nodes().iter().filter(|x| x.label == n && x.rect.top() < 70.);
+        all.map(|x| x.rect).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("no {n:?} above the page"))
+    });
+    assert!(back.right() == forward.left() && back.width() == forward.width(), "{back:?} {forward:?}");
+    assert!(forward.right() < home.left() && home.right() < field.left() && field.left() - home.right() < 16., "{home:?} {field:?}");
+    assert!(w.host.ctx.access_nodes().iter().filter(|x| x.label == "Home").count() == 1, "it left the panel");
+    w.at(vec2(700., 500.));
+    w.frames(30);
+    w.save("62-line-rest");
+    w.at(back.center());
+    w.frames(30);
+    w.save("62-line-back");
+    w.at(forward.center());
+    for n in 0..8 {
+        w.frames(2);
+        w.save(&format!("62-line-flows-{n}"))
+    }
+    w.frames(20);
+    w.save("62-line-forward");
+    w.at(back.center());
+    w.events(&[E::PointerDown]);
+    for n in 0..4 {
+        w.frames(4);
+        w.save(&format!("62-line-press-{n}"))
+    }
+    w.events(&[E::PointerUp]);
+    w.wait().await;
+    assert_eq!(w.uri(), Route::home().uri(), "one step back from the playlist");
+    w.save("62-line-home");
+    assert!(w.host.ctx.access_nodes().iter().all(|x| x.label != "Back"));
+    w.press(forward.center());
+    w.wait().await;
+    assert_eq!(w.uri(), "spotify:playlist:m_rain");
+    w.at(home.center());
+    w.events(&[E::PointerDown]);
+    w.frames(12);
+    w.save("62-line-home-held");
+    w.events(&[E::PointerUp]);
+    w.wait().await;
+    assert_eq!(w.uri(), Route::home().uri());
+    // The narrowest page there is.
+    let mut w = Walk::playing(SMALL).await;
+    w.desk().v.pane = Pane::Queue;
+    w.wait().await;
+    w.save("62-line-small");
+    let field = w.desk().v.search_rect;
+    assert!(field.width() > 90., "{field:?}");
+}
+/// The buttons of the dialogs, at rest and under the finger. Red is for what cannot be undone.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn dialogs_have_buttons_of_their_kind() {
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "spotify")] {
+        let mut w = Walk::playing(NORMAL).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        let edit = Menu::Edit { uri: String::new(), name: "Road trip".into(), desc: String::new(), folder: false };
+        for (menu, name, sure) in [
+            (Menu::Logout, "sign-out", "Sign out"),
+            (Menu::Delete("spotify:playlist:m_road".into(), "Дорога домой".into()), "delete", "Delete"),
+            (Menu::Clear, "clear", "Clear"),
+            (edit, "create", "Create"),
+        ] {
+            w.at(Vec2::ZERO);
+            w.app.0.popup(&mut w.host.ctx, menu);
+            w.wait().await;
+            w.save(&format!("59-{tag}-{name}"));
+            let [cancel, sure] = ["Cancel", sure].map(|n| w.node(n).unwrap_or_else(|| panic!("{tag} {name}: no {n:?}")).rect);
+            assert!((cancel.center().y - sure.center().y).abs() < 0.6 && !cancel.intersects(&sure), "{tag} {name}: side by side");
+            // Held a little off the middle, which stretches it. Let go outside, nothing happens.
+            w.at(sure.center());
+            w.events(&[E::PointerDown]);
+            w.at(sure.center() + vec2(12., 3.));
+            w.frames(14);
+            w.save(&format!("59-{tag}-{name}-held"));
+            w.at(vec2(4., 300.));
+            w.events(&[E::PointerUp]);
+            w.frames(2);
+            assert!(w.desk().v.menu.is_some(), "{tag} {name}: still open");
+            w.press(cancel.center());
+            w.wait().await;
+            assert!(w.desk().v.menu.is_none(), "{tag} {name}: closed");
+        }
+    }
+}
+/// What opens above the player covers the DJ button in it, for the eye and for the pointer.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn the_dj_button_lies_below_what_is_open() {
+    let mut w = Walk::playing((900, 640)).await;
+    w.desk().extra.local_recent = fixture::all_tracks()[..14].iter().map(recent_item_from_track).collect();
+    w.wait().await;
+    let dj = w.find("Spotify DJ").expect("the DJ button");
+    let bare = w.host.pixels();
+    w.save("58-dj-bare");
+    w.key(Key::Char('k'), true, false);
+    w.wait().await;
+    w.save("58-dj-covered");
+    let list = w.node("Browse categories").expect("the list is open").rect;
+    let at = ((dj.y as u32 * w.size.0 + dj.x as u32) * 4) as usize;
+    assert!(list.top() > w.desk().v.floating[0].top(), "the list reaches over the player: {list:?} {dj:?}");
+    assert!(w.host.pixels()[at..at + 3] != bare[at..at + 3]);
+    w.press(dj);
+    w.frames(4);
+    assert!(!w.desk().dj.open, "the press belongs to the list");
+    w.tap(Key::Escape);
+    w.wait().await;
+    // Everything the DJ can do is in the panel, which lies above the page and below no bar.
+    w.press(dj);
+    w.wait().await;
+    w.save("58-dj-open");
+    let (b, bar) = (w.desk().dj.bounds, w.desk().v.floating[0]);
+    assert!(w.desk().dj.open && b.bottom() <= bar.top() && b.top() >= 0., "{b:?} {bar:?}");
+    w.key(Key::Char('k'), true, false);
+    w.wait().await;
+    assert!(!w.desk().dj.open && w.desk().v.search_history_open, "the search takes its place");
 }
 /// A panel next to the page leaves what is on the page where it is, whatever the scale.
 #[tokio::test(flavor = "multi_thread")]

@@ -1,5 +1,5 @@
 use super::*;
-use rust_glass::paint::Painter;
+use rust_glass::{paint::Painter, widgets::press::PressEffect};
 use std::{borrow::Cow, hash::Hash};
 pub const WHITE: Color = Color::hex(0xfaf9ff);
 pub const MUTED: Color = Color::hex(0xb9b7cb);
@@ -8,6 +8,8 @@ pub const ACCENT: Color = Color::hex(0xc0adff);
 pub const INK: Color = Color::hex(0x1b1033);
 pub const PINK: Color = Color::hex(0xff83ac);
 pub const SPOTIFY_GREEN: Color = Color::hex(0x1ed760);
+/// Buttons that delete or end something.
+pub const DANGER: Color = Color::hex(0xff3b48);
 pub const UV: Rect = rect(0., 0., 1., 1.);
 pub fn accent_color() -> Color {
     css::active().accent.unwrap_or(ACCENT)
@@ -759,9 +761,9 @@ pub fn download_button(ui: &mut Ui, key: impl Hash, a: Rect, state: DownloadButt
 }
 pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, label);
-    let d = press(ui, &r);
+    let gel = PressEffect::update(ui.ctx, &r, ui.enabled as u8 as f32);
     let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SMOOTH);
-    let b = a.shrink(d * 2.);
+    let b = gel.rect;
     let acc = accent_color();
     let txt = text_color();
     let mut muted = muted_color();
@@ -810,7 +812,8 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
         _ if mode => side.min(40.) * 0.63,
         _ => side * 0.56,
     };
-    p.icon(a.center(), size, i, muted.lerp(txt, h).lerp(c, t));
+    touch_light(&mut p, &gel, 0.16);
+    p.icon(b.center(), size * gel.scale, i, muted.lerp(txt, h).lerp(c, t));
     if r.hovered && !label.is_empty() {
         tooltip(ui.ctx, r.id, r.rect, label)
     }
@@ -822,9 +825,9 @@ pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bo
 /// The play button. `plain` is the one of the player, which Spotify keeps white.
 pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, plain: bool) -> bool {
     let (r, h) = hit(ui, key, a, if on { tr("Pause") } else { tr("Play") });
-    let d = press(ui, &r);
+    let gel = PressEffect::update(ui.ctx, &r, ui.enabled as u8 as f32);
     let t = ui.ctx.animate_bool(r.id.with("play"), on, Tuning::PRESS);
-    let b = a.expand(1.45 * h - 2.8 * d);
+    let b = gel.rect.expand(1.2 * h);
     let theme = css::active();
     let op = theme.button_opacity.unwrap_or(1.0);
     let top = theme
@@ -849,11 +852,11 @@ pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, pl
     p.shadow(b, Corner::Capsule, 12., Color::black(0.28 * op));
     p.gradient(b, Corner::Capsule, top, bottom, vec2(0.25, 1.));
     if !loading {
-        let icon = a.width().min(a.height()) * 0.55;
+        let icon = a.width().min(a.height()) * 0.55 * gel.scale;
         for (i, k) in [(Icon::Pause, t), (Icon::Play, 1. - t)] {
             if k > 0.01 {
                 p.icon(
-                    a.center(),
+                    b.center(),
                     icon * (0.6 + k * 0.4),
                     i,
                     fg.fade(k.min(1.)),
@@ -872,70 +875,97 @@ pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, pl
 pub fn button_width(ui: &mut Ui, s: &str, size: f32, pad: f32, least: f32) -> f32 {
     (ui.ctx.measure(s, size, Weight::Semibold).x + pad).max(least)
 }
-pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: bool) -> bool {
-    let (r, h) = hit(ui, key, a, s);
-    let d = press(ui, &r);
-    let t = ui.ctx.animate_bool(r.id.with("sel"), on, Tuning::SNAP);
-    let b = a.shrink(1.7 * d - 0.7 * h);
-    let theme = css::active();
-    let op = theme.button_opacity.unwrap_or(1.0);
-    let fg_normal = theme.button_color.unwrap_or_else(text_color);
-    let fg_active = theme.button_active_color.unwrap_or_else(ink_color);
-    let c = fg_normal.lerp(fg_active, t).fade(op);
-    let base_top = theme
-        .button_bg
-        .unwrap_or_else(|| Color::white(0.13 + h * 0.1));
-    let base_bottom = theme
-        .button_bg_bottom
-        .or(theme.button_bg)
-        .unwrap_or_else(|| Color::white(0.065 + h * 0.08));
-    let (norm_top, norm_bottom) = if let Some(hov) = theme.button_hover_bg {
-        (base_top.lerp(hov, h), base_bottom.lerp(hov, h))
-    } else if theme.button_bg.is_some() {
-        (
-            base_top.lerp(Color::white(base_top.a), h * 0.18),
-            base_bottom.lerp(Color::white(base_bottom.a), h * 0.18),
-        )
-    } else {
-        (base_top, base_bottom)
+/// What a button is for, which decides its color.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tone {
+    /// What a page or a dialog is there for.
+    Main,
+    /// Something that cannot be taken back.
+    Danger,
+}
+/// The surface of a button: glass over the page, a fill where it lies on glass already. It swells
+/// under the finger, stretches after it and lights up where it is touched. `on` is how much of its
+/// color it has. Returns where it is now and the color of its words.
+pub fn bezel(ui: &mut Ui, r: &Response, tone: Tone, on: f32) -> (PressEffect, Color) {
+    let gel = PressEffect::update(ui.ctx, r, ui.enabled as u8 as f32);
+    let (theme, on) = (css::active(), on.clamp(0., 1.));
+    let op = theme.button_opacity.unwrap_or(1.);
+    let (top, bottom, words) = match tone {
+        Tone::Danger => (DANGER, DANGER, WHITE),
+        Tone::Main => {
+            let top = theme.button_active_bg.unwrap_or(Color::BLUE);
+            (top, theme.button_active_bg_bottom.unwrap_or(top), theme.button_active_color.unwrap_or(WHITE))
+        }
     };
-    let act_top = theme.button_active_bg.unwrap_or_else(text_color);
-    let act_bottom = theme
-        .button_active_bg_bottom
-        .or(theme.button_active_bg)
-        .unwrap_or(Color::hex(0xd8ceff));
-    let border = theme
-        .button_border
-        .unwrap_or_else(|| Color::white(0.13 + h * 0.09))
-        .fade(op);
-    let mut p = ui.painter();
-    p.gradient(
-        b,
-        Corner::Capsule,
-        norm_top.lerp(act_top, t).fade(op),
-        norm_bottom.lerp(act_bottom, t).fade(op),
-        vec2(0.1, 1.),
-    );
-    p.stroke(b, Corner::Capsule, 1., border);
-    let mut label = b.shrink2(vec2(8., 0.));
-    if let Some(i) = i {
-        let width = ui
-            .ctx
-            .measure(s, 14., Weight::Semibold)
-            .x
-            .min(b.width() - 43.);
-        ui.painter().icon(
-            vec2(b.center().x - width * 0.5 - 5., b.center().y),
-            18.,
-            i,
-            c,
-        );
-        label.min.x += 23.;
+    let own = theme.button_bg.is_some();
+    if !own && !ui.surface.is_glass() {
+        let mut m = ui.ctx.theme.regular;
+        if on > 0.01 {
+            m = rust_glass::widgets::button::tinted(m, top);
+            // A color over a dark page stays the color it is.
+            (m.tint, m.tint_follow) = (Some(top.alpha(0.92 * on * op)), 0.25)
+        }
+        let mut glass = Glass::new(gel.rect, Corner::Capsule, m);
+        let back = ui.ctx.prepare_glass(r.id, &mut glass, true);
+        gel.apply(&mut glass);
+        ui.painter().glass(&glass);
+        return (gel, back.surface().text_color().lerp(words, on).fade(op));
     }
-    // Not `center`: a color that a style sheet gives the button is final, even if it is the usual
-    // white of the text around it.
-    draw_text(ui, label, s, 14., Weight::Semibold, c, true);
+    let lit = 0.35 * gel.hover + 0.55 * gel.amount.clamp(0., 1.);
+    let hover = |c: Color| theme.button_hover_bg.map_or(c.lerp(Color::white(c.a), 0.12 * lit), |to| c.lerp(to, lit.min(1.)));
+    let rest = theme.button_bg.unwrap_or(Color::white(0.13 + 0.09 * lit));
+    let below = theme.button_bg_bottom.or(theme.button_bg).unwrap_or(rest);
+    let (rest, below) = if own { (hover(rest), hover(below)) } else { (rest, below) };
+    let color = |c: Color| c.lerp(WHITE, 0.14 * lit);
+    let mut p = ui.painter();
+    p.gradient(gel.rect, Corner::Capsule, rest.lerp(color(top), on).fade(op), below.lerp(color(bottom), on).fade(op), vec2(0., 1.));
+    if let Some(line) = theme.button_border.filter(|c| c.a > 0.) {
+        p.stroke(gel.rect, Corner::Capsule, 1., line.fade(op * (1. - on)))
+    }
+    touch_light(&mut p, &gel, 0.2);
+    (gel, theme.button_color.unwrap_or(text_color()).lerp(words, on).fade(op))
+}
+/// The light under the finger on a button that is not glass.
+pub fn touch_light(p: &mut Painter<'_>, gel: &PressEffect, strength: f32) {
+    if let Some((at, k)) = gel.glow {
+        let h = gel.rect.height();
+        let inside = p.add_mask(gel.rect, Corner::Capsule, false, Default::default());
+        p.with_mask(inside, |p| p.shadow(Rect::from_center_size(at, Vec2::splat(h * 0.7)), Corner::Capsule, h * 0.42, Color::white(strength * k)))
+    }
+}
+/// The words of a button, with an icon in front of them. They grow together with its surface, and
+/// are cut to the size it has at rest.
+pub fn button_words(ui: &mut Ui, a: Rect, gel: &PressEffect, s: &str, i: Option<Icon>, size: f32, weight: Weight, c: Color) {
+    let style = TextStyle::new(size).weight(weight);
+    let (side, gap) = if i.is_some() { (18., 6.) } else { (0., 0.) };
+    let short = fitted(ui, s, &style, a.width() - 16. - side - gap);
+    let l = ui.layout_text(short.as_ref().map_or(s, |t| t.as_str()), &style);
+    let (mid, k) = (gel.rect.center(), gel.scale);
+    let left = mid.x - (l.size.x + side + gap) * k * 0.5;
+    let mut p = ui.painter();
+    if let Some(i) = i {
+        p.icon(vec2(left + side * k * 0.5, mid.y), side * k, i, c)
+    }
+    let words = vec2(left + (side + gap + l.size.x * 0.5) * k, mid.y);
+    p.text_centered(Rect::from_center_size(words, l.size), &l, c, k)
+}
+/// How far `on` has come in. What is there from the start does not fade in.
+fn turned(ui: &mut Ui, id: Id, on: bool) -> f32 {
+    if ui.ctx.try_get::<Spring>(id).is_none() {
+        ui.ctx.set(id, Spring::new(on as u8 as f32))
+    }
+    ui.ctx.animate_bool(id, on, Tuning::SNAP).clamp(0., 1.)
+}
+/// A button with words of `size` in the color of its `tone`.
+pub fn button(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, size: f32, tone: Tone, on: bool) -> bool {
+    let (r, _) = hit(ui, key, a, s);
+    let t = turned(ui, r.id.with("sel"), on);
+    let (gel, c) = bezel(ui, &r, tone, t);
+    button_words(ui, a, &gel, s, i, size, Weight::Semibold, c);
     r.clicked()
+}
+pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: bool) -> bool {
+    button(ui, key, a, s, i, 14., Tone::Main, on)
 }
 /// Height of the button that follows, and the size of its words.
 const FOLLOW: (f32, f32) = (28.8, 12.6);
@@ -952,24 +982,32 @@ pub fn follow_button(ui: &mut Ui, key: impl Hash, at: Vec2, ends: bool, on: bool
     let w = no + (yes - no) * t;
     let a = rect(if ends { at.x - w } else { at.x }, at.y - FOLLOW.0 * 0.5, w, FOLLOW.0);
     let (r, h) = hit(ui, key, a, if on { tr("Following|done") } else { tr("Follow") });
-    let d = press(ui, &r);
-    let b = a.expand(0.6 * h - 0.9 * d);
-    ui.painter().stroke(b, Corner::Capsule, 1., muted_color().fade(0.66).lerp(text_color(), h));
+    let (gel, color) = if css::spotify() {
+        let gel = PressEffect::update(ui.ctx, &r, 1.);
+        ui.painter().stroke(gel.rect, Corner::Capsule, 1., muted_color().fade(0.66).lerp(text_color(), h));
+        (gel, text_color())
+    } else {
+        bezel(ui, &r, Tone::Main, 0.)
+    };
     // Wider than the button, so that the words are not cut while it grows.
-    let words = Rect::from_center_size(b.center(), vec2(no.max(yes), FOLLOW.0));
+    let words = Rect::from_center_size(a.center(), vec2(no.max(yes) + 16., FOLLOW.0));
     // One goes before the other comes.
     for (s, k) in [(tr("Follow"), 1. - 2. * t), (tr("Following|done"), 2. * t - 1.)] {
         if k > 0.01 {
-            center(ui, words, s, FOLLOW.1, Weight::Bold, text_color().fade(k * (1. - 0.3 * d.clamp(0., 1.))))
+            button_words(ui, words, &gel, s, None, FOLLOW.1, Weight::Bold, color.fade(k))
         }
     }
     (w, r.clicked())
 }
 /// A button that is only an outline.
 pub fn outline(ui: &mut Ui, key: impl Hash, a: Rect, s: &str) -> bool {
+    if !css::spotify() {
+        return pill(ui, key, a, s, None, false);
+    }
     let (r, h) = hit(ui, key, a, s);
-    ui.painter().stroke(a.expand(h), Corner::Capsule, 1., muted_color().lerp(text_color(), h));
-    center(ui, a, s, 14., Weight::Bold, WHITE);
+    let gel = PressEffect::update(ui.ctx, &r, 1.);
+    ui.painter().stroke(gel.rect, Corner::Capsule, 1., muted_color().lerp(text_color(), h));
+    button_words(ui, a, &gel, s, None, 14., Weight::Bold, text_color());
     r.clicked()
 }
 pub fn action(ui: &mut Ui, label: &str, i: Icon, primary: bool) -> bool {
@@ -1103,10 +1141,12 @@ pub fn section_title(ui: &mut Ui, s: &str) {
 /// A small choice in a line of choices. The chosen one is filled.
 pub fn chip(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, size: f32, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, s);
-    let d = press(ui, &r);
-    let t = ui.ctx.animate_bool(r.id.with("sel"), on, Tuning::SNAP);
-    ui.painter().fill(a.shrink(d), Corner::Capsule, Color::white(0.09 + 0.07 * h).lerp(text_color(), t));
-    center(ui, a, s, size, Weight::Semibold, text_color().lerp(ink_color(), t));
+    let gel = PressEffect::update(ui.ctx, &r, ui.enabled as u8 as f32);
+    let t = turned(ui, r.id.with("sel"), on);
+    let mut p = ui.painter();
+    p.fill(gel.rect, Corner::Capsule, Color::white(0.1 + 0.07 * h).lerp(text_color(), t));
+    touch_light(&mut p, &gel, 0.2 * (1. - t));
+    button_words(ui, a.expand2(vec2(4., 0.)), &gel, s, None, size, Weight::Semibold, text_color().lerp(ink_color(), t));
     r.clicked()
 }
 

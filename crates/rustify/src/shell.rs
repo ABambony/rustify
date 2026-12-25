@@ -14,9 +14,8 @@ const GUTTER: f32 = 12.;
 /// Narrower windows fold the library by themselves, and with the inspector open already these.
 const NARROW: f32 = 940.;
 const NARROW_WITH_PANE: f32 = 1100.;
-/// Height of the line above the page, and the space between what is in it.
+/// Height of the line above the page.
 const TOOLBAR: f32 = 44.;
-const TOOLS: f32 = 10.;
 pub const SLIDE: Tuning = Tuning::new(0.28, 1.);
 const ZOOM_NEEDS_ROOM: &str = "Make the window larger to zoom in further.";
 
@@ -303,7 +302,7 @@ impl Desk {
             self.content(ctx, body, chrome, insets, insets, (28., 72.), lang_alpha, lang_slide);
         }
         self.v.page_targets = self.v.right_targets.len();
-        self.dj_button(rect(-99., -99., 32., 32.));
+        self.dj.anchor = dj::NOWHERE;
         if expand < 0.999 {
             // Denser than other glass: bright covers scroll right below the times.
             let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
@@ -344,30 +343,6 @@ impl Desk {
         self.library_menu(ctx);
         self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar.width() });
         self.leave_mix(ctx)
-    }
-    /// Above the page: back and forward, the search in the middle, and the listener.
-    fn toolbar(&mut self, ctx: &mut Context, a: Rect, shown: f32, lang_alpha: f32) {
-        let h = a.height();
-        let back = sub(a, 0., 0., 88., h);
-        let me = sub(a, a.width() - h, 0., h, h);
-        let room = me.left() - back.right() - 2. * TOOLS;
-        let w = room.min(520.);
-        let x = (a.center().x - w * 0.5).clamp(back.right() + TOOLS, (me.left() - TOOLS - w).max(back.right() + TOOLS));
-        let field = rect(x, a.top(), w, h);
-        self.v.floating[1..4].copy_from_slice(&[back, field, me]);
-        let pill = |id: &str, a: Rect| Panel::new(id, a).presence(shown).corner(Corner::Capsule);
-        pill("history", back).padding(0.).show(ctx, |ui| self.history_buttons(ui, back.shrink2(vec2(6., 3.))));
-        pill("search", field).padding(4.).show(ctx, |ui| {
-            let opacity = ui.opacity;
-            ui.opacity = opacity * lang_alpha;
-            let hint = if w < 380. { tr("Search or paste a link") } else { tr("Search songs, artists, podcasts or paste a link") };
-            self.search_box(ui, w - 8., hint);
-            ui.opacity = opacity;
-        });
-        region(ctx, "me", me, |ui| {
-            ui.opacity = shown;
-            self.me(ui, me.shrink(3.))
-        })
     }
     /// Folds the library where the window has no room for it. `most` is what it may take while no
     /// side panel is open, and `side` what an open one takes away from that. Returns its edge,
@@ -729,6 +704,10 @@ impl Desk {
         // Enter takes the focus from the field, so look at the frame before as well.
         let had = std::mem::replace(&mut self.v.searching, r.focused);
         self.v.editing |= r.focused;
+        if r.focused && !had {
+            // The keys can bring one here while the DJ is open, which would lie above the results.
+            self.dj_close()
+        }
         if r.focused && !had && self.v.query.trim().is_empty() {
             self.v.search_history_open = true;
             self.refresh_history(ui.ctx.time, false)
