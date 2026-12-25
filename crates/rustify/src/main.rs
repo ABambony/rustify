@@ -45,6 +45,7 @@ mod skin;
 #[cfg(test)]
 mod smoke;
 mod spotify;
+mod toolbar;
 mod tray;
 mod ui_kit;
 mod updater;

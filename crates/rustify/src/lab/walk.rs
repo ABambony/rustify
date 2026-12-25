@@ -2741,6 +2741,66 @@ async fn spotify_library_search_opens_in_its_line() {
         assert!(w.desk().v.library_query.is_empty() && w.host.ctx.key_focus().is_none());
     }
 }
+/// Back and forward are two halves of one button, and Home stands next to the search.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn the_line_above_the_page() {
+    let mut w = Walk::scaled((1500, 900), 1.5).await;
+    let (back, forward) = (w.node("Back").is_none(), w.node("Forward").is_none());
+    assert!(back && forward, "there is nowhere to go yet");
+    w.go(list("m_rain")).await;
+    w.go(Route::item("spotify:artist:juno")).await;
+    w.desk().history_back();
+    w.wait().await;
+    let [back, forward, home, field] = ["Back", "Forward", "Home", "Search"].map(|n| {
+        let all = w.host.ctx.access_nodes().iter().filter(|x| x.label == n && x.rect.top() < 70.);
+        all.map(|x| x.rect).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("no {n:?} above the page"))
+    });
+    assert!(back.right() == forward.left() && back.width() == forward.width(), "{back:?} {forward:?}");
+    assert!(forward.right() < home.left() && home.right() < field.left() && field.left() - home.right() < 16., "{home:?} {field:?}");
+    assert!(w.host.ctx.access_nodes().iter().filter(|x| x.label == "Home").count() == 1, "it left the panel");
+    w.at(vec2(700., 500.));
+    w.frames(30);
+    w.save("62-line-rest");
+    w.at(back.center());
+    w.frames(30);
+    w.save("62-line-back");
+    w.at(forward.center());
+    for n in 0..8 {
+        w.frames(2);
+        w.save(&format!("62-line-flows-{n}"))
+    }
+    w.frames(20);
+    w.save("62-line-forward");
+    w.at(back.center());
+    w.events(&[E::PointerDown]);
+    for n in 0..4 {
+        w.frames(4);
+        w.save(&format!("62-line-press-{n}"))
+    }
+    w.events(&[E::PointerUp]);
+    w.wait().await;
+    assert_eq!(w.uri(), Route::home().uri(), "one step back from the playlist");
+    w.save("62-line-home");
+    assert!(w.host.ctx.access_nodes().iter().all(|x| x.label != "Back"));
+    w.press(forward.center());
+    w.wait().await;
+    assert_eq!(w.uri(), "spotify:playlist:m_rain");
+    w.at(home.center());
+    w.events(&[E::PointerDown]);
+    w.frames(12);
+    w.save("62-line-home-held");
+    w.events(&[E::PointerUp]);
+    w.wait().await;
+    assert_eq!(w.uri(), Route::home().uri());
+    // The narrowest page there is.
+    let mut w = Walk::playing(SMALL).await;
+    w.desk().v.pane = Pane::Queue;
+    w.wait().await;
+    w.save("62-line-small");
+    let field = w.desk().v.search_rect;
+    assert!(field.width() > 90., "{field:?}");
+}
 /// The buttons of the dialogs, at rest and under the finger. Red is for what cannot be undone.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
