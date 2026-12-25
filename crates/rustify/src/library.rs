@@ -1222,7 +1222,8 @@ impl Desk {
         let keep: Vec<_> = self.prefs.local_folders.iter().chain(&self.prefs.local_files).filter(|p| !gone.contains(p)).cloned().collect();
         tokio::task::spawn_blocking(move || {
             let done = local_files::change_registry(|files| {
-                files.retain(|f| !gone.iter().any(|g| f.path.starts_with(g)) || keep.iter().any(|k| f.path.starts_with(k)));
+                let any = |list: &[String], f: &local_files::LocalFile| list.iter().any(|p| local_files::within(&f.path, p.as_ref()));
+                files.retain(|f| !any(&gone, f) || any(&keep, f));
                 Ok(())
             });
             jobs.send(match done {

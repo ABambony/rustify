@@ -8,6 +8,7 @@
 
 use crate::catalog::Track;
 use crate::error::SpotifyError;
+use crate::local_files::{same_path, within};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::ErrorKind;
@@ -147,32 +148,12 @@ impl Default for Preferences {
     }
 }
 
-/// What tells one folder that exists from another, however they are written.
-#[cfg(windows)]
-fn place(path: &str) -> Option<PathBuf> {
-    fs::canonicalize(path).ok()
-}
-
-#[cfg(not(windows))]
-fn place(path: &str) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
-}
-
 impl Preferences {
-    fn same_folder(a: &str, b: &str) -> bool {
-        a == b
-            || cfg!(any(windows, target_os = "macos"))
-                && a.to_lowercase() == b.to_lowercase()
-                // Some disks and folders tell upper and lower case apart.
-                && !matches!((place(a), place(b)), (Some(a), Some(b)) if a != b)
-    }
-
     /// Notes one audio file. `false` when it is known, or a folder has it anyway. The scan of a
     /// folder passes over links.
     pub fn add_local_file(&mut self, path: &Path) -> bool {
-        let known = !path.is_symlink() && self.local_folders.iter().any(|f| path.starts_with(f))
-            || self.local_files.iter().any(|f| Path::new(f) == path);
+        let known = !path.is_symlink() && self.local_folders.iter().any(|f| within(path, Path::new(f)))
+            || self.local_files.iter().any(|f| same_path(Path::new(f), path));
         if !known {
             self.local_files.push(path.to_string_lossy().into_owned())
         }
@@ -181,8 +162,8 @@ impl Preferences {
 
     /// Notes a folder, which takes over the single files in it.
     pub fn add_local_folder(&mut self, path: String) -> bool {
-        self.local_files.retain(|f| !Path::new(f).starts_with(&path) || Path::new(f).is_symlink());
-        let known = self.local_folders.iter().any(|x| Self::same_folder(x, &path));
+        self.local_files.retain(|f| !within(Path::new(f), Path::new(&path)) || Path::new(f).is_symlink());
+        let known = self.local_folders.iter().any(|x| same_path(Path::new(x), Path::new(&path)));
         if !known {
             self.local_folders.push(path)
         }
@@ -288,6 +269,18 @@ mod tests {
         // Fails where the first one is found under this name too.
         let another = fs::create_dir(dir.join("rock")).is_ok();
         assert_eq!(prefs.add_local_folder(path("rock")), another);
+
+        // So are the files in them.
+        for name in ["Rock", "rock"] {
+            fs::write(dir.join(name).join("One.mp3"), b"").unwrap();
+        }
+        let mut prefs = Preferences::default();
+        assert!(prefs.add_local_file(&dir.join("Rock").join("One.mp3")));
+        assert_eq!(prefs.add_local_file(&dir.join("rock").join("One.mp3")), another);
+        assert!(prefs.add_local_folder(path("rock")));
+        assert_eq!(prefs.local_files.len(), another as usize);
+        assert!(!prefs.add_local_file(&dir.join("Rock").join("One.mp3")));
+        assert!(!prefs.add_local_file(&dir.join("rock").join("Two.mp3")));
         let _ = fs::remove_dir_all(&dir);
     }
 

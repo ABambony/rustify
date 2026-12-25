@@ -29,6 +29,9 @@ pub struct LocalFile {
     /// Whether it could be decoded. An empty or damaged file is listed all the same.
     #[serde(default = "yes")]
     pub playable: bool,
+    /// Where the disk of a single file is mounted, see [`disk_of`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk: Option<String>,
 }
 
 fn yes() -> bool {
@@ -235,6 +238,73 @@ fn make_uri(artist: &str, album: &str, title: &str, duration_ms: u64) -> String 
     )
 }
 
+/// What tells a file or folder that exists from another, however they are written.
+#[cfg(windows)]
+fn place(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok()
+}
+
+#[cfg(not(windows))]
+fn place(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+fn lowercase(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// Whether both lead to the same place. It is up to the disk, on every system, whether upper and
+/// lower case are told apart. Where there is nothing to look at, it is as usual on the system.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || lowercase(a) == lowercase(b)
+            && match (place(a), place(b)) {
+                (Some(a), Some(b)) => a == b,
+                _ => cfg!(any(windows, target_os = "macos")),
+            }
+}
+
+/// Whether `path` is `folder` or something in it, as [`same_path`] sees it.
+pub fn within(path: &Path, folder: &Path) -> bool {
+    let deeper = path.components().count().checked_sub(folder.components().count());
+    path.starts_with(folder) || deeper.and_then(|n| path.ancestors().nth(n)).is_some_and(|up| same_path(up, folder))
+}
+
+/// The folder where the disk of a file is mounted, of the file itself when `path` is a link.
+#[cfg(windows)]
+fn disk_of(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok()?.ancestors().last().map(Path::to_path_buf)
+}
+
+#[cfg(not(windows))]
+fn disk_of(path: &Path) -> Option<PathBuf> {
+    let path = path.canonicalize().ok()?;
+    let own = place(&path)?.0;
+    path.ancestors().take_while(|p| place(p).is_some_and(|at| at.0 == own)).last().map(Path::to_path_buf)
+}
+
+/// Whether a file that is missing was deleted. Otherwise its disk is not connected. `disk` is what
+/// [`disk_of`] said when the file was there.
+#[cfg(windows)]
+fn deleted(path: &Path, disk: Option<&str>) -> bool {
+    path.ancestors().last().is_some_and(Path::exists) && disk.is_none_or(|d| Path::new(d).exists())
+}
+
+#[cfg(not(windows))]
+fn deleted(path: &Path, disk: Option<&str>) -> bool {
+    let device = |p: &Path| place(p).map(|at| at.0);
+    if let Some(disk) = disk.map(Path::new) {
+        // The folder may stay without the disk, and is then part of the one around it.
+        return disk.exists() && disk.parent().is_none_or(|up| device(up) != device(disk));
+    }
+    // Not noted by older versions. Disks are mounted in these folders, or in an empty one.
+    const DISKS: [&str; 6] = ["/", "/Volumes", "/media", "/mnt", "/net", "/run"];
+    let Some(near) = path.ancestors().skip(1).find(|p| p.exists()) else { return false };
+    let of_disks = DISKS.iter().any(|d| near == Path::new(d)) || near.starts_with("/media") || near.starts_with("/run");
+    Some(near) == path.parent() || !of_disks && fs::read_dir(near).is_ok_and(|mut all| all.next().is_some())
+}
+
 /// Whether the name is that of a format [`scan_and_register`] takes.
 pub fn is_audio_file(path: &Path) -> bool {
     path.extension()
@@ -312,6 +382,7 @@ fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<
         duration_ms,
         // One that another program holds right now says nothing about itself.
         playable: rustify_audio::local::playable(path) || fs::File::open(path).is_err(),
+        disk: None,
     }
 }
 
@@ -341,27 +412,33 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Scanned, Sp
     let folders: Vec<&PathBuf> = folders
         .iter()
         .filter(|p| {
-            !single(p)
-                || p.exists()
-                || p.parent().is_some_and(Path::exists)
-                || cfg!(windows) && p.ancestors().last().is_some_and(Path::exists)
+            let disk = || existing.iter().find(|f| f.path == **p).and_then(|f| f.disk.as_deref());
+            !single(p) || p.exists() || deleted(p, disk())
         })
         .collect();
-    // Windows finds "C:\Music" as "c:\music" too. What is inside another folder comes with it.
-    let real: Vec<_> = folders.iter().map(|p| p.canonicalize().ok()).collect();
+    // Many disks find "Music" as "music" too. What is inside another folder comes with it.
+    let real: Vec<Vec<_>> = folders
+        .iter()
+        .map(|p| p.canonicalize().map_or(vec![], |p| p.ancestors().map(place).collect()))
+        .collect();
     let covered = |i: usize| {
-        real.iter().enumerate().any(|(j, other)| match (&real[i], other) {
-            (Some(path), Some(other)) if i != j => path.starts_with(other) && (path != other || j < i),
+        real.iter().enumerate().any(|(j, other)| match other.first() {
+            Some(Some(other)) if i != j => real[i].iter().position(|p| p.as_ref() == Some(other)).is_some_and(|up| up > 0 || j < i),
             _ => false,
         })
     };
+    let noted: HashMap<String, &PathBuf> = existing.iter().map(|f| (lowercase(&f.path), &f.path)).collect();
+    let mut singles: HashSet<PathBuf> = HashSet::new();
     for (i, &folder) in folders.iter().enumerate() {
         if covered(i) {
             continue;
         }
         if single(folder) {
             if folder.is_file() {
-                paths.push(folder.clone())
+                // It stays under the name it is known by, or it could not be found once it is deleted.
+                let path = noted.get(&lowercase(folder)).filter(|p| same_path(p, folder)).map_or(folder, |p| *p);
+                singles.insert(path.clone());
+                paths.push(path.clone())
             }
             read = true;
             continue;
@@ -381,12 +458,20 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Scanned, Sp
     }
     paths.sort();
     paths.dedup();
-    let mut known: HashMap<PathBuf, LocalFile> = existing.iter().map(|f| (f.path.clone(), f.clone())).collect();
+    let names: HashMap<String, &PathBuf> = paths.iter().map(|p| (lowercase(p), p)).collect();
+    let mut known: HashMap<PathBuf, LocalFile> = HashMap::new();
     // Remove old entries that belong to the rescanned folders.
     existing.retain(|f| {
-        paths.binary_search(&f.path).is_err()
-            && (unread.iter().any(|gone| f.path.starts_with(gone))
-                || !folders.iter().any(|folder| f.path.starts_with(folder)))
+        if paths.binary_search(&f.path).is_ok() {
+            known.insert(f.path.clone(), f.clone());
+            return false;
+        }
+        // The same file, noted under another spelling.
+        if let Some(path) = names.get(&lowercase(&f.path)).filter(|p| same_path(p, &f.path)) {
+            known.entry(path.to_path_buf()).or_insert_with(|| f.clone());
+            return false;
+        }
+        unread.iter().any(|gone| within(&f.path, gone)) || !folders.iter().any(|folder| within(&f.path, folder))
     });
     let mut ids: HashSet<_> = existing.iter().map(|f| f.uri.clone()).collect();
     // Known files keep their uri, also when a new one with the same tags sorts before them.
@@ -395,12 +480,13 @@ fn scan(mut existing: Vec<LocalFile>, folders: &[PathBuf]) -> Result<Scanned, Sp
             known.remove(path);
         }
     }
-    for path in paths {
-        let entry = match known.get(&path) {
+    for path in &paths {
+        let mut entry = match known.get(path) {
             // While another program holds it, its tags are what they were.
-            Some(old) if fs::File::open(&path).is_err() => old.clone(),
-            old => local_file_from_path(&path, old.map(|f| &f.uri), &ids),
+            Some(old) if fs::File::open(path).is_err() => LocalFile { path: path.clone(), ..old.clone() },
+            old => local_file_from_path(path, old.map(|f| &f.uri), &ids),
         };
+        entry.disk = if singles.contains(path) { disk_of(path).and_then(|d| d.to_str().map(Into::into)) } else { None };
         ids.insert(entry.uri.clone());
         existing.push(entry);
     }
@@ -601,10 +687,58 @@ mod tests {
             true => ('A'..='Z').map(|c| PathBuf::from(format!("{c}:\\"))).find(|p| !p.exists()).unwrap(),
             false => dir.join("away"),
         };
-        let away = LocalFile { path: drive.join("x.mp3"), ..found[0].clone() };
+        let disk = drive.to_str().map(Into::into);
+        let away = LocalFile { path: drive.join("x.mp3"), disk, ..found[0].clone() };
         let kept = scan(vec![away.clone()], &[away.path.clone()]).unwrap();
-        assert_eq!(paths(&kept), [away.path]);
+        assert_eq!(paths(&kept), [away.path.clone()]);
+        // So it does when an empty folder is left where the drive was.
+        if cfg!(unix) {
+            fs::create_dir(&drive).unwrap();
+            assert_eq!(paths(&scan(kept, &[away.path.clone()]).unwrap()), [away.path]);
+        }
         assert!(scan(vec![], &[dir.join("missing")]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_single_file_goes_with_its_folder() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let folder = dir.join("Album").join("Disc");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(dir.join("else.txt"), b"").unwrap();
+        let path = folder.join("One.mp3");
+        fs::write(&path, b"").unwrap();
+        let (found, _) = scan(vec![], &[path.clone()]).unwrap();
+        assert!(dir.canonicalize().unwrap().starts_with(found[0].disk.as_deref().unwrap()));
+        assert!(scan(vec![], &[dir.clone()]).unwrap().0[0].disk.is_none(), "a folder looks after its own");
+        fs::remove_dir_all(dir.join("Album")).unwrap();
+        // An older version did not note the disk.
+        let old = LocalFile { disk: None, ..found[0].clone() };
+        for file in [found[0].clone(), old.clone()] {
+            assert!(scan(vec![file], &[path.clone()]).unwrap().0.is_empty());
+        }
+        #[cfg(unix)]
+        for away in ["/media/someone/Disk/One.mp3", "/run/media/someone/Disk/One.mp3", "/Volumes/Rustify test/One.mp3", "/rustify-test/One.mp3"] {
+            let old = LocalFile { path: away.into(), ..old.clone() };
+            assert_eq!(scan(vec![old], &[away.into()]).unwrap().0.len(), 1, "{away}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_missing_disk_stays() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("disk")).unwrap();
+        let link = dir.join("One.mp3");
+        std::os::unix::fs::symlink(dir.join("disk").join("One.mp3"), &link).unwrap();
+        fs::write(dir.join("disk").join("One.mp3"), b"").unwrap();
+        let (mut found, _) = scan(vec![], &[link.clone()]).unwrap();
+        fs::remove_dir_all(dir.join("disk")).unwrap();
+        found[0].disk = dir.join("disk").to_str().map(Into::into);
+        assert_eq!(scan(found, &[link]).unwrap().0.len(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -676,7 +810,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn one_file_under_two_spellings_comes_once() {
         let dir = std::env::temp_dir().join(format!("rustify-local-case-{}", std::process::id()));
@@ -691,6 +824,39 @@ mod tests {
         let (found, missed) = scan(vec![], &[other.join("sub"), folder.clone(), other.join("one.mp3")]).unwrap();
         assert_eq!((found.len(), missed.is_none()), (2, same));
         assert!(found.iter().all(|f| f.path.starts_with(&folder)));
+
+        // One that was noted alone keeps its uri when its folder is added under another name.
+        let one = |files: &[LocalFile]| files.iter().find(|f| f.title == "One").unwrap().uri.clone();
+        let (mut alone, _) = scan(vec![], &[folder.join("One.mp3")]).unwrap();
+        alone[0].uri += ":before";
+        if same {
+            let (found, _) = scan(alone.clone(), &[other.clone()]).unwrap();
+            assert_eq!((found.len(), one(&found)), (2, alone[0].uri.clone()));
+            assert!(found.iter().all(|f| f.path.starts_with(&other)));
+            assert!(within(&folder.join("Sub"), &other) && !within(&folder, &other.join("sub")));
+            let (found, _) = scan(alone.clone(), &[other.join("one.MP3")]).unwrap();
+            assert_eq!((found.len(), &found[0].path), (1, &alone[0].path));
+        } else {
+            fs::create_dir(&other).unwrap();
+            fs::write(other.join("One.mp3"), b"").unwrap();
+            let (found, _) = scan(alone, &[folder.join("One.mp3"), other.clone()]).unwrap();
+            assert_eq!(found.len(), 2, "they are different files here");
+            assert!(!within(&folder.join("One.mp3"), &other));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Names on a Mac can be written with the accent as a letter of its own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn one_file_under_two_normal_forms_comes_once() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-form-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let [one, two] = [dir.join("Caf\u{e9}"), dir.join("Cafe\u{301}")];
+        fs::create_dir_all(&one).unwrap();
+        fs::write(one.join("One.mp3"), b"").unwrap();
+        let found = scan(vec![], &[one.clone(), two.clone(), two.join("One.mp3")]).unwrap().0;
+        assert!(found.len() == 1 || !two.exists(), "{found:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -764,6 +930,7 @@ mod tests {
             album: "Alb".into(),
             duration_ms: 100,
             playable: true,
+            disk: None,
         }];
         save_registry_to(&path, &files).unwrap();
         let loaded = load_registry_from(&path);
