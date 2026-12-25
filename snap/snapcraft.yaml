@@ -41,18 +41,24 @@ apps:
       - removable-media
 
 parts:
+  # The Rust plugin installs rustup as a snap and then does not find it.
+  rust-deps:
+    plugin: nil
+    build-packages:
+      - curl
+    override-build: |
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+        sh -s -- -y --profile minimal --default-toolchain stable
   rustify:
+    after: [rust-deps]
     plugin: rust
     source: .
-    rust-channel: stable
+    rust-channel: "none"
+    # Built with --locked.
     rust-path:
       - crates/rustify
       - crates/rustify-cli
-    rust-cargo-parameters:
-      - --locked
     build-packages:
-      # The plugin does not find the snap of it.
-      - rustup
       - build-essential
       - pkg-config
       - libasound2-dev
