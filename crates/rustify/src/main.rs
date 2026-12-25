@@ -756,7 +756,9 @@ fn run_app() -> Result<(), String> {
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
     css::set_colors(stored.as_ref().map_or_else(Default::default, |e| e.colors));
     css::set_backdrop(stored.as_ref().is_some_and(|e| e.theme_background), false);
-    themes::start(stored.as_ref().and_then(|e| e.theme.as_deref()));
+    if let Some(e) = &stored {
+        themes::start(e.custom.as_deref(), e.theme.as_deref())
+    }
     let app = Rustify {
         #[cfg(windows)]
         start_minimized: startup == autostart::Mode::Minimized,

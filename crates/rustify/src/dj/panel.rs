@@ -65,7 +65,7 @@ impl Desk {
             ui.painter().stroke(Rect::from_center_size(mid, Vec2::splat(size + 5.)), Corner::Capsule, 1.6, MINT.fade(0.85 * lit))
         }
         mark::logo(ui, mid, size, time, level);
-        touch_light(&mut ui.painter(), &gel, 0.25);
+        touch_light(&mut ui.painter(), &gel, Corner::Capsule, 0.25);
         if r.hovered && !self.dj.open {
             tooltip(ui.ctx, r.id, home, tr("Spotify DJ"))
         }
@@ -285,7 +285,7 @@ impl Desk {
                         let quiet = if busy && !(skip && n == 0) { 0.45 } else { 1. };
                         let mut p = ui.painter();
                         p.fill(gel.rect, Corner::Capsule, Color::white((0.12 + 0.07 * h) * lerp(0.7, 1., quiet)));
-                        touch_light(&mut p, &gel, 0.2);
+                        touch_light(&mut p, &gel, Corner::Capsule, 0.2);
                         let l = ui.layout_text(s, &TextStyle::new(FONT).weight(Weight::Medium));
                         let mid = gel.rect.center() + if n == 0 { vec2(12. * gel.scale, 0.) } else { Vec2::ZERO };
                         ui.painter().text_centered(Rect::from_center_size(mid, l.size), &l, text_color().fade(quiet), gel.scale);
@@ -391,7 +391,7 @@ impl Desk {
             p.shadow(b.translate(vec2(0., 2.)), Corner::Capsule, 7., paint.send.fade(0.42 * on * (1. - go)))
         }
         p.fill(b, Corner::Capsule, ground);
-        touch_light(&mut p, &gel, 0.3);
+        touch_light(&mut p, &gel, Corner::Capsule, 0.3);
         let inside = p.add_mask(b, Corner::Capsule, false, Default::default());
         p.with_mask(inside, |p| {
             let way = b.height();

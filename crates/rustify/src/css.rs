@@ -59,7 +59,33 @@ pub struct CustomTheme {
     pub glass_tint: Option<f32>,
     pub glass_opacity: Option<f32>,
     pub blur: Option<f32>,
+
+    pub radius: Option<f32>,
+    pub button_radius: Option<f32>,
+    pub cover_radius: Option<f32>,
+    pub gap: Option<f32>,
+    pub library_width: Option<f32>,
+    pub row_height: Option<f32>,
+    pub cover_size: Option<f32>,
+    pub cover_space: Option<f32>,
+    pub refraction: Option<f32>,
+    pub edge_light: Option<f32>,
 }
+
+type Size = (&'static str, fn(&mut CustomTheme) -> &mut Option<f32>, f32, f32);
+/// What a style changes about the shape of the interface, with the least and the most.
+pub const SIZES: [Size; 10] = [
+    ("--radius", |t| &mut t.radius, 0., 42.),
+    ("--button-radius", |t| &mut t.button_radius, 0., 24.),
+    ("--cover-radius", |t| &mut t.cover_radius, 0., 40.),
+    ("--gap", |t| &mut t.gap, 4., 28.),
+    ("--library-width", |t| &mut t.library_width, 240., 420.),
+    ("--row-height", |t| &mut t.row_height, 38., 72.),
+    ("--cover-size", |t| &mut t.cover_size, 110., 260.),
+    ("--cover-space", |t| &mut t.cover_space, 8., 40.),
+    ("--refraction", |t| &mut t.refraction, 0., 2.),
+    ("--edge-light", |t| &mut t.edge_light, 0., 2.),
+];
 
 /// User-chosen colors for common interface elements, stored as `0xRRGGBB`.
 /// Unset fields keep the current version's default color.
@@ -112,6 +138,25 @@ impl ThemeColors {
 }
 
 impl CustomTheme {
+    /// The values of [`SIZES`].
+    pub fn sizes(mut self) -> [Option<f32>; SIZES.len()] {
+        SIZES.map(|(_, field, ..)| *field(&mut self))
+    }
+    /// Without what belongs to the shape of the interface.
+    pub fn colors_only(mut self) -> Self {
+        for (_, field, ..) in SIZES {
+            *field(&mut self) = None
+        }
+        Self { blur: None, ..self }
+    }
+    /// The rest of [`Self::colors_only`], and how milky the glass is.
+    pub fn shape_only(self) -> Self {
+        let mut out = Self { blur: self.blur, glass_tint: self.glass_tint, glass_opacity: self.glass_opacity, ..Self::default() };
+        for ((_, field, ..), value) in SIZES.into_iter().zip(self.sizes()) {
+            *field(&mut out) = value
+        }
+        out
+    }
     pub fn has_custom_bg(&self) -> bool {
         self.bg_top.is_some() || self.bg_bottom.is_some()
     }
@@ -177,7 +222,7 @@ impl CustomTheme {
             play_bg_bottom play_color icon_color icon_hover_bg panel surface_bg surface_bg_bottom surface_border)
     }
     /// These colors, and those of `base` where there are none.
-    fn over(self, base: Self) -> Self {
+    pub fn over(self, base: Self) -> Self {
         macro_rules! merge {
             ($($field:ident)*) => { Self { $($field: self.$field.or(base.$field)),* } };
         }
@@ -185,7 +230,8 @@ impl CustomTheme {
             button_bg button_bg_bottom button_hover_bg button_color button_border button_opacity
             button_active_bg button_active_bg_bottom button_active_color play_bg play_bg_bottom play_color
             icon_color icon_hover_bg panel surface_bg surface_bg_bottom surface_border surface_opacity
-            glass_tint glass_opacity blur)
+            glass_tint glass_opacity blur radius button_radius cover_radius gap library_width row_height
+            cover_size cover_space refraction edge_light)
     }
 }
 
@@ -313,6 +359,7 @@ pub fn set_skin(skin: Skin) {
 pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
     let t = active();
     ctx.theme.accent = t.accent.unwrap_or(default_accent);
+    ctx.theme.control_corner = t.button_radius.map_or(Corner::Capsule, Corner::Radius);
     if let Some(tint) = t.glass_tint.or(t.glass_opacity) {
         ctx.theme.glass_tint = tint.clamp(0.0, 1.0);
     }
@@ -1089,7 +1136,13 @@ fn apply_var(t: &mut CustomTheme, name: &str, val: &str) -> bool {
                 return true;
             }
         }
-        _ => {}
+        _ => {
+            if let (Some((_, field, least, most)), Some(v)) = (SIZES.iter().find(|s| s.0 == name), parse_px(val)) {
+                *field(t) = Some(v.clamp(*least, *most));
+                // Beyond that it is cut, and the author hears about it.
+                return (*least..=*most).contains(&v);
+            }
+        }
     }
     false
 }

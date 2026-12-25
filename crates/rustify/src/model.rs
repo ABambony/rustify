@@ -576,10 +576,13 @@ pub struct Extras {
     pub hotkeys: bool,
     pub no_connect: bool,
     pub custom_css: bool,
-    /// The file name of the chosen theme.
+    /// The file name of the theme over the version. Without one the version is as it comes.
+    #[serde(default)]
+    pub custom: Option<String>,
+    /// The file name of the chosen color theme. Without one the theme has its own colors.
     #[serde(default)]
     pub theme: Option<String>,
-    /// Its background instead of the cover of the song, in the glass version.
+    /// Their background instead of the cover of the song, in the glass version.
     #[serde(default)]
     pub theme_background: bool,
     /// Element color overrides shared by both interface versions.
@@ -913,6 +916,8 @@ pub struct View {
     pub started: bool,
     pub outputs: Option<Vec<(String, String)>>,
     pub fullscreen: bool,
+    /// What `Desk::look` was made from.
+    pub look_from: Option<(Skin, glass::GlassStyle, [Option<f32>; crate::css::SIZES.len()])>,
     pub media_tried: bool,
     pub hotkeys_tried: bool,
     pub media_error: bool,

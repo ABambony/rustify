@@ -1,7 +1,7 @@
 # How to change a few colors of Rustify for one person
 
 This guide is for an AI assistant that somebody asked for a small change: another accent color, darker
-panels, less blur. It goes into one file on their computer, `custom.css`, and nobody else gets it. No
+panels, rounder corners, less blur. It goes into one file on their computer, `custom.css`, and nobody else gets it. No
 pull request, no name, no version.
 
 If they want a whole look with a name, or something others should have too, this is the wrong guide.

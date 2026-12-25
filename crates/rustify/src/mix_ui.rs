@@ -58,7 +58,7 @@ fn green_button(ui: &mut Ui, key: impl Hash, a: Rect, label: &str, enabled: bool
     } else {
         Color::hex(0x174c2c)
     };
-    ui.painter().fill(gel.rect, Corner::Capsule, bg);
+    ui.painter().fill(gel.rect, button_corner(gel.rect.height()), bg);
     button_words(ui, a, &gel, label, None, 14., Weight::Bold, Color::BLACK);
     if r.hovered && !enabled {
         ui.ctx.cursor = Cursor::NotAllowed;
@@ -73,7 +73,7 @@ fn tool(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, enabled: boo
     }
     let (r, h) = hit(ui, key, a, label);
     let gel = PressEffect::update(ui.ctx, &r, 1.);
-    ui.painter().fill(gel.rect, Corner::Capsule, Color::white(0.1 * h));
+    ui.painter().fill(gel.rect, button_corner(gel.rect.height()), Color::white(0.1 * h));
     ui.painter().icon(gel.rect.center(), 18. * gel.scale, i, MUTED.lerp(WHITE, h));
     if r.hovered {
         tooltip(ui.ctx, r.id, a, label);

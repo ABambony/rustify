@@ -2112,7 +2112,6 @@ impl Desk {
             }
         }
         if before != self.extra.glass {
-            self.look = Look::of(Skin::Glass, &self.extra.glass);
             ui.ctx.request_repaint()
         }
         if done {
