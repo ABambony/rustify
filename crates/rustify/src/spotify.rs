@@ -16,6 +16,13 @@ const BAR: f32 = 80.;
 /// From the edge of the page panel to what is on it.
 pub const SIDE: f32 = 24.;
 const BLACK: Color = Color::hex(0);
+/// The buttons next to the search: how large they are, the space between them, their pictures, and where
+/// a name begins.
+const PLACE: f32 = 48.;
+const APART: f32 = 10.;
+const PICTURE: f32 = 24.;
+const LEAD: f32 = (PLACE + PICTURE) * 0.5 + 8.;
+const PLACES: [(Icon, &str, Route); 3] = [(Icon::Clock, "Recents", Route::Recents(0)), (Icon::Folder, "Local files", Route::Files), (Icon::Palette, "Themes", Route::Themes)];
 
 /// Color of the panels.
 pub fn panel_color() -> Color {
@@ -299,8 +306,10 @@ impl Desk {
             ui.opacity = shown;
             let w = a.width();
             self.history_buttons(ui, sub(a, 12., 16., 72., 32.));
-            let field = (w * 0.36).clamp(220., 474.);
-            let x = ((w - field - 56.) * 0.5).max(96.);
+            let field = (w * 0.36).clamp(220., 474.).round();
+            // In the middle, unless that leaves no room for the names on its other side.
+            let names = [0, 1, 2].map(|n| n as f32 * (PLACE + APART) + Self::named_place(ui, n)).into_iter().fold(0., f32::max);
+            let x = ((w - field - 56.) * 0.5).min(w - 52. - names - 8. - field - 56.).max(96.).round();
             let b = sub(a, x, 8., 48., 48.);
             let (r, h) = hit(ui, "Home", b, tr("Home"));
             let on = matches!(self.route, Route::Home(_));
@@ -316,21 +325,25 @@ impl Desk {
             });
             self.me(ui, sub(a, w - 44., 16., 32., 32.));
             let x = x + 56. + field + 8.;
-            self.top_places(ui, sub(a, x, 14., w - x - 12., 36.))
+            self.top_places(ui, sub(a, x, 8., w - x - 12., PLACE))
         })
+    }
+    /// Width of the button at `n` with its name.
+    fn named_place(ui: &mut Ui, n: usize) -> f32 {
+        LEAD + ui.ctx.measure(tr(PLACES[n].1), 15., Weight::Semibold).x.ceil() + 19.
     }
     /// The places next to the search. The name of the one that is pointed at slides out over those
     /// behind it. They stay where they are, and the pointer still finds them below the name.
     fn top_places(&mut self, ui: &mut Ui, a: Rect) {
-        let side = a.height();
         let mut chosen = None;
-        let places = [(Icon::Clock, "Recents", Route::Recents(0)), (Icon::Folder, "Local files", Route::Files), (Icon::Palette, "Themes", Route::Themes)];
-        let mut all: Vec<_> = places
+        let mut all: Vec<_> = PLACES
             .into_iter()
             .enumerate()
             .map(|(n, (i, name, route))| {
-                let b = sub(a, n as f32 * (side + 4.), 0., side, side);
-                let (r, h) = hit(ui, name, b, tr(name));
+                let b = sub(a, n as f32 * (PLACE + APART), 0., PLACE, PLACE);
+                // They take the pointer up to the middle between two of them, and over the whole bar, so
+                // that there is nothing to miss.
+                let (r, h) = hit(ui, name, b.expand2(vec2(APART * 0.5, (TOP - PLACE) * 0.5)), tr(name));
                 let gel = PressEffect::update(ui.ctx, &r, 1.);
                 let out = r.hovered || ui.ctx.shows_focus(r.id);
                 let t = ui.ctx.animate_bool(r.id.with("name"), out, Tuning::SMOOTH).max(0.);
@@ -338,8 +351,7 @@ impl Desk {
                 if r.clicked() {
                     chosen = Some(route)
                 }
-                let words = ui.ctx.measure(tr(name), 14., Weight::Semibold).x.ceil() + 1.;
-                let whole = (side + words + 14.).min(a.right() - b.left());
+                let whole = Self::named_place(ui, n).min(a.right() - b.left());
                 let color = if on { accent_color() } else { css::active().icon_color.unwrap_or_else(muted_color).lerp(text_color(), h) };
                 (out, t, i, tr(name), b, gel, color, whole)
             })
@@ -347,25 +359,26 @@ impl Desk {
         // The one that comes lies above those that go.
         all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         // How far the names reach by now, from where they begin.
-        let names: Vec<(f32, f32)> = all.iter().filter(|p| p.1 > 0.003).map(|p| (p.4.left(), p.4.left() + lerp(side, p.7, p.1))).collect();
+        let names: Vec<(f32, f32)> = all.iter().filter(|p| p.1 > 0.003).map(|p| (p.4.left(), p.4.left() + lerp(PLACE, p.7, p.1))).collect();
         for (_, t, i, name, b, gel, color, whole) in all {
             if t > 0.003 {
-                let pill = Rect { max: vec2(b.left() + lerp(side, whole, t), b.bottom()), ..b };
-                let (corner, shown) = (button_corner(side), smoothstep(0., 0.3, t));
+                let pill = Rect { max: vec2(b.left() + lerp(PLACE, whole, t), b.bottom()), ..b };
+                let (corner, shown) = (button_corner(PLACE), smoothstep(0., 0.3, t));
                 let mut p = ui.painter();
                 p.shadow(pill, corner, 10., Color::black(0.45 * shown));
                 p.fill(pill, corner, card_color().lerp(WHITE, 0.08).fade(shown));
                 drop(p);
                 let clip = ui.clip;
                 ui.clip = clip.intersect(pill.shrink2(vec2(6., 0.)));
-                let at = rect(b.right() - 8. * (1. - t.min(1.)), b.top(), whole - side - 10., side);
-                text(ui, at, name, 14., Weight::Semibold, text_color().fade(smoothstep(0.25, 0.9, t)));
+                let at = rect(b.left() + LEAD - 8. * (1. - t.min(1.)), b.top(), whole - LEAD - 14., PLACE);
+                text(ui, at, name, 15., Weight::Semibold, text_color().fade(smoothstep(0.25, 0.9, t)));
                 ui.clip = clip
             }
             // A picture that a name comes over goes as a whole, so that no half of it looks out.
             let end = names.iter().filter(|n| n.0 < b.left()).map(|n| n.1).fold(a.left(), f32::max);
-            let seen = 1. - smoothstep(b.left() + 2., b.center().x, end) * (1. - t.min(1.));
-            ui.painter().icon(b.center(), side * 0.56 * gel.scale, i, color.fade(seen))
+            let near = b.center().x - PICTURE * 0.5;
+            let seen = 1. - smoothstep(near - 8., near, end) * (1. - t.min(1.));
+            ui.painter().icon(b.center(), PICTURE * gel.scale, i, color.fade(seen))
         }
         if let Some(route) = chosen {
             self.visit(route)

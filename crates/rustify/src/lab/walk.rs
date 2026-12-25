@@ -3170,7 +3170,8 @@ async fn names_slide_out_next_to_the_search() {
         let places = |w: &Walk| PLACES.map(|name| w.node(name).unwrap_or_else(|| panic!("{tag}: no {name:?}")).rect);
         let before = places(&w);
         let field = w.desk().v.search_rect;
-        assert!(field.right() < before[0].left() && before.is_sorted_by(|a, b| a.right() < b.left()), "{tag}: {field:?} {before:?}");
+        assert!(field.right() < before[0].left() && before.is_sorted_by(|a, b| (a.right() - b.left()).abs() < 0.01), "{tag}: {field:?} {before:?}");
+        assert!(before.iter().all(|b| b.height() == 64. && b.width() == 58.), "{tag}: {before:?}");
         assert!(before[2].right() < w.node("Profile and settings").unwrap().rect.left(), "{tag}: {before:?}");
         w.save(&format!("64-{tag}-rest"));
         for (n, a) in before.iter().enumerate() {
@@ -3182,10 +3183,10 @@ async fn names_slide_out_next_to_the_search() {
             assert_eq!(places(&w), before, "{tag}: nothing moves");
         }
         for (n, route) in [(0, Route::Recents(0)), (1, Route::Files), (2, Route::Themes)] {
-            // From the button before it, whose name lies over this one.
+            // From the button before it, whose name lies over this one, and no further than its corner.
             w.at(before[n.max(1) - 1].center());
             w.frames(50);
-            w.press(before[n].center());
+            w.press(before[n].min + vec2(0.5, 0.5));
             w.wait().await;
             assert_eq!(w.desk().route, route, "{tag}");
         }
