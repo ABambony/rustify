@@ -761,5 +761,19 @@
  "Downloaded playlists": "Playlist diunduh",
  "Playlists and albums": "Playlist dan album",
  "No downloaded music yet": "Belum ada musik yang diunduh",
- "Download tracks, playlists or albums to listen offline": "Unduh lagu, playlist, atau album untuk didengarkan secara offline"
+ "Download tracks, playlists or albums to listen offline": "Unduh lagu, playlist, atau album untuk didengarkan secara offline",
+ "Following|done": "Mengikuti",
+ "Collapse Your Library": "Ciutkan Pustaka Anda",
+ "Expand Your Library": "Perluas Pustaka Anda",
+ "{count} follower": "{count} pengikut",
+ "{count} followers|few": "{count} pengikut",
+ "{count} songs|few": "{count} lagu",
+ "{count} chapters|few": "{count} bab",
+ "{count} episodes|few": "{count} episode",
+ "{count} Public Playlist": "{count} playlist publik",
+ "{count} Public Playlists|few": "{count} playlist publik",
+ "{count} Follower": "{count} pengikut",
+ "{count} Followers|few": "{count} pengikut",
+ "{count} Following|one": "{count} mengikuti",
+ "{count} Following|few": "{count} mengikuti"
 }

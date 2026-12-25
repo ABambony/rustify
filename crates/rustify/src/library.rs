@@ -114,14 +114,7 @@ pub fn item_line(i: &LibraryItem) -> String {
         LikedSongs | Other => "",
     };
     let kind = tr(raw_kind);
-    let count = i.count.filter(|_| i.kind == LikedSongs && i.subtitle.is_empty()).map(|n| {
-        let count = n.to_string();
-        if n == 1 {
-            tf("{count} song", &[("count", &count)])
-        } else {
-            tf("{count} songs", &[("count", &count)])
-        }
-    });
+    let count = i.count.filter(|_| i.kind == LikedSongs && i.subtitle.is_empty()).map(|n| i18n::tn("{count} song", "{count} songs", n as u64));
     let more = count.as_deref().unwrap_or(&i.subtitle);
     // Spotify repeats the kind for artists, in English whichever language Rustify speaks.
     let more = if more == kind || more == raw_kind || !readable(more) { "" } else { i18n::label(more) };
@@ -274,13 +267,12 @@ impl Desk {
         self.navigate_side(route, index)
     }
     pub fn fold_library(&mut self, fold: bool) {
-        if self.v.library_narrow {
-            self.v.library_open = !fold;
-        }
         if fold {
             self.v.searching = false;
         }
-        if self.extra.compact != fold {
+        if self.v.library_narrow {
+            self.v.library_open = !fold;
+        } else if self.extra.compact != fold {
             self.extra.compact = fold;
             self.save()
         }
@@ -400,8 +392,8 @@ impl Desk {
             // The page of the library is always a grid.
             if !self.v.rail {
                 title(ui, tr("View as"));
-                for (view, label, i) in LibraryView::ALL {
-                    if ui.add(MenuItem::new(tr(label)).icon(i).checked(view == before.1)).clicked() {
+                for (view, label, _) in LibraryView::ALL {
+                    if ui.add(MenuItem::new(tr(label)).icon(view.icon()).checked(view == before.1)).clicked() {
                         self.extra.library_view = view
                     }
                 }
@@ -565,7 +557,7 @@ impl Desk {
                 text(ui, sub(c, x, y, w, 21.), display, name, weight, color);
                 let pin = if i.pinned { 16. } else { 0. };
                 if i.pinned {
-                    ui.painter().icon(vec2(c.left() + x + 6., c.top() + mid + 10.), 13., Icon::Pin, accent_color())
+                    ui.painter().icon(vec2(c.left() + x + 6., c.top() + mid + 10.), 13., if flat { Icon::Pinned } else { Icon::Pin }, accent_color())
                 }
                 text(ui, sub(c, x + pin, mid + 1., w - pin, 18.), &line, small, Weight::Regular, MUTED)
             }
@@ -578,7 +570,7 @@ impl Desk {
                     text(ui, sub(c, 8. + name, 0.5, w - name, c.height()), &line, 12.5, Weight::Regular, MUTED)
                 }
                 if i.pinned && !plays {
-                    ui.painter().icon(vec2(c.right() - 16., c.center().y), 13., Icon::Pin, accent_color())
+                    ui.painter().icon(vec2(c.right() - 16., c.center().y), 13., if css::spotify() { Icon::Pinned } else { Icon::Pin }, accent_color())
                 }
             }
         }
@@ -1201,7 +1193,7 @@ impl Desk {
                 } else {
                     tr("Playlist")
                 };
-                let count = tf("{count} songs", &[("count", &p.tracks.len().to_string())]);
+                let count = i18n::tn("{count} song", "{count} songs", p.tracks.len() as u64);
                 text(ui, sub(b, 60., 29., b.width() - 120., 18.), &format!("{kind} · {count}"), 12.5, Weight::Regular, MUTED);
                 let remove = sub(b, b.width() - 42., (b.height() - 34.) * 0.5, 34., 34.);
                 if icon(ui, ("dl-remove-list", n, &p.uri), remove, Icon::Trash, tr("Remove download"), false) {

@@ -59,6 +59,9 @@ impl Route {
         }
         let k = parts.next()?;
         let id = parts.next()?;
+        if k == "user" && parts.clone().next().is_none() {
+            return Some(Self::User(format!("spotify:user:{}", person(id)?)));
+        }
         if id.is_empty()
             || !id
                 .chars()
@@ -68,9 +71,6 @@ impl Route {
         }
         if k == "user" && parts.next() == Some("folder") {
             return Some(Self::Library(uri));
-        }
-        if k == "user" {
-            return Some(Self::User(uri));
         }
         matches!(
             k,
@@ -91,6 +91,22 @@ impl Route {
             )
         })
     }
+}
+
+/// The name in a link to a profile. It may hold any letter, which links write as `%C3%A9`.
+fn person(id: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut rest = id.bytes();
+    while let Some(b) = rest.next() {
+        out.push(if b == b'%' {
+            let hex = [rest.next()?, rest.next()?];
+            u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?
+        } else {
+            b
+        });
+    }
+    let name = String::from_utf8(out).ok()?;
+    (!name.is_empty() && !name.contains(|c: char| c.is_control() || c.is_whitespace() || "/:?#%".contains(c))).then_some(name)
 }
 
 #[derive(Clone)]
@@ -346,6 +362,12 @@ impl LibraryView {
         (Self::CompactGrid, "Compact grid", Icon::GridSmall),
         (Self::Grid, "Default grid", Icon::Grid),
     ];
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::List if css::spotify() => Icon::Listing,
+            _ => Self::ALL[self as usize].2,
+        }
+    }
 }
 /// Order of the library. Pinned entries stay on top in all of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -767,6 +789,7 @@ pub struct View {
     pub strip_drag: Option<StripDrag>,
     pub strip_inertia: Option<StripInertia>,
     /// The line of buttons in the head of a list, where the Spotify version puts its sort order.
+    /// What the buttons in the head of a page leave of their line.
     pub head_actions: Rect,
     /// What the sidebar showed last, and what fades out of it since `pane_at`.
     pub pane_seen: Option<Pane>,
@@ -1070,23 +1093,11 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 }
 
 fn ago_key(lang: Language, n: i64, unit: &str) -> String {
-    let one = match lang {
-        Language::Russian => n % 10 == 1 && n % 100 != 11,
-        _ => n == 1,
-    };
-    let few = matches!(lang, Language::Russian | Language::Polish) && {
-        let last = n % 10;
-        let last2 = n % 100;
-        (2..=4).contains(&last) && !(12..=14).contains(&last2)
-    };
-    if one {
-        format!("{{count}} {unit} ago")
-    } else if few {
-        format!("{{count}} {unit}s few ago")
-    } else if matches!(lang, Language::Russian | Language::Polish) {
-        format!("{{count}} {unit}s many ago")
-    } else {
-        format!("{{count}} {unit}s ago")
+    match i18n::plural(lang, n.unsigned_abs()) {
+        i18n::Plural::One => format!("{{count}} {unit} ago"),
+        i18n::Plural::Few => format!("{{count}} {unit}s few ago"),
+        i18n::Plural::Many if matches!(lang, Language::Russian | Language::Polish) => format!("{{count}} {unit}s many ago"),
+        i18n::Plural::Many => format!("{{count}} {unit}s ago"),
     }
 }
 
@@ -1292,6 +1303,13 @@ mod tests {
             Some(Route::item(LIKED))
         );
         assert_eq!(Route::link("other:track:abc"), None);
+        let person = |name: &str| Some(Route::User(format!("spotify:user:{name}")));
+        assert_eq!(Route::link("https://open.spotify.com/user/electropos%C3%A9?si=x"), person("electroposé"));
+        assert_eq!(Route::link("spotify:user:electroposé"), person("electroposé"));
+        assert_eq!(Route::link("spotify:user:some.one_1"), person("some.one_1"));
+        for bad in ["spotify:user:", "spotify:user:a%2Fb", "spotify:user:a%4", "spotify:user:a%FF"] {
+            assert_eq!(Route::link(bad), None, "{bad}");
+        }
         assert_eq!(
             Route::link("spotify:user:a:folder:b"),
             Some(Route::Library("spotify:user:a:folder:b".into()))

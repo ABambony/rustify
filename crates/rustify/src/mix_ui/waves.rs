@@ -473,13 +473,10 @@ impl Desk {
         card: Rect,
         i: usize,
         grid: Option<&Grid>,
-        allow: bool,
+        drag: bool,
     ) {
-        if !allow {
-            return;
-        }
         let id = ui.make_id(("mix-lane", i));
-        let r = ui.interact(id, lane, Sense::Drag);
+        let r = ui.interact(id, lane, if drag { Sense::Drag } else { Sense::Hover });
         let (pos, min, end, speed) = positions(&e.songs[i], i, b);
         ui.focusable(id);
         ui.focus_ring(id, lane, 6.);
@@ -487,15 +484,17 @@ impl Desk {
             node.label(&e.songs[i].title)
                 .numeric(pos as f64, min as f64, end as f64, Some(10.));
         }
-        self.drag_wave(
-            ui,
-            e,
-            i,
-            b,
-            &r,
-            b.length_ms as f32 * speed / card.width(),
-            false,
-        );
+        if drag {
+            self.drag_wave(
+                ui,
+                e,
+                i,
+                b,
+                &r,
+                b.length_ms as f32 * speed / card.width(),
+                false,
+            );
+        }
         if r.focused && !e.is_dragging() {
             let beats = grid
                 .filter(|_| b.bars > 0)
@@ -882,6 +881,23 @@ impl Desk {
             }
         }
 
+        // Before the buttons between them, which are on top.
+        if enabled && e.curve_drag.is_none() && e.editing_curve.is_none() && !clicked_curve {
+            // A press on a curve edits the curve. The wave under it keeps the focus of the keyboard.
+            let drag = e.hover_curve.is_none();
+            for lane_i in 0..2 {
+                self.wave_input(
+                    ui,
+                    lanes[lane_i],
+                    e,
+                    b,
+                    card,
+                    lane_i,
+                    grids[lane_i].as_deref(),
+                    drag,
+                );
+            }
+        }
         if enabled {
             let progress = self.local.mix_preview.or_else(|| self.playing_transition(e));
             let x = card.left() + progress.unwrap_or_default().clamp(0., 1.) * card.width();
@@ -937,26 +953,6 @@ impl Desk {
                         e.change(Some(t));
                     }
                 }
-            }
-        }
-
-        if enabled {
-            let allow_wave = e.curve_drag.is_none()
-                && e.editing_curve.is_none()
-                && e.hover_curve.is_none()
-                && e.dragging.is_none()
-                && !clicked_curve;
-            for lane_i in 0..2 {
-                self.wave_input(
-                    ui,
-                    lanes[lane_i],
-                    e,
-                    b,
-                    card,
-                    lane_i,
-                    grids[lane_i].as_deref(),
-                    allow_wave,
-                );
             }
         }
         ui.clip = clip;

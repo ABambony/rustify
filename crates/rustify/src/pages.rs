@@ -52,10 +52,7 @@ pub struct Head<'a> {
 }
 impl<'a> Head<'a> {
     fn of(p: &'a Page) -> Option<Self> {
-        let count = |n: u64, one: &str, many: &str| {
-            let count = format_count(n);
-            tf(if n == 1 { one } else { many }, &[("count", &count)])
-        };
+        let count = |n: u64, one: &str, many: &str| i18n::tn(one, many, n);
         let long = |ms: u64| if ms < 60_000 { String::new() } else { format_duration_long(ms) };
         let (name, uri, tracks) = p.playback()?;
         let mut h = Head {
@@ -108,7 +105,7 @@ impl<'a> Head<'a> {
                 h.saves = Some(LibraryKind::Artist);
                 h.facts = vec![
                     tf("{count} monthly listeners", &[("count", &format_count(a.monthly_listeners))]),
-                    tf("{count} followers", &[("count", &format_count(a.followers))]),
+                    count(a.followers, "{count} follower", "{count} followers"),
                 ];
             }
             Page::Track(t) => {
@@ -270,7 +267,7 @@ impl Desk {
             if *route == Route::Settings {
                 area.width()
             } else {
-                (area.width() - 2. * (crate::spotify::SIDE + 24.)).max(120.)
+                spotify::page_column(area.width())
             }
         } else {
             0.
@@ -426,13 +423,8 @@ impl Desk {
         let choices: &[PlaylistSort] = if liked { &LIKED_SORTS } else { &PLAYLIST_SORTS };
         let labels: Vec<&str> = choices.iter().map(|k| playlist_sort_label(*k, liked)).collect();
         let mut idx = choices.iter().position(|k| *k == current.key).unwrap_or(0);
-        let flat = css::spotify();
-        // There it stands at the end of the line of buttons above.
-        let a = if flat { self.v.head_actions } else { row(ui, 38.) };
-        self.v.head_actions = a;
-        let combo_w = if flat { 176. } else { (a.width() * 0.4).clamp(150., 240.) };
-        let combo = if flat { sub(a, a.width() - combo_w - 38., 11., combo_w, 34.) } else { sub(a, 0., 2., combo_w, 34.) };
-        if flat && self.mixes(uri) {
+        let combo = self.order_place(ui, 38.);
+        if css::spotify() && self.mixes(uri) {
             let r = ui.interact(ui.make_id(("mixed-sort", uri)), combo, Sense::Hover);
             text(ui, sub(combo, 12., 0., combo.width() - 36., combo.height()), tr("Custom order"), 14., Weight::Medium, MUTED);
             ui.painter().icon(vec2(combo.right() - 12., combo.center().y), 16., Icon::Sliders, MUTED);
@@ -454,7 +446,7 @@ impl Desk {
             }
         }
         if next.key != PlaylistSort::Custom {
-            let dir = sub(combo, combo_w + 6., 1., 32., 32.);
+            let dir = sub(combo, combo.width() + 6., 1., 32., 32.);
             let label = if next.desc { tr("Descending") } else { tr("Ascending") };
             if icon(
                 ui,
@@ -479,11 +471,7 @@ impl Desk {
         let choices = EpisodeSort::ALL;
         let labels: Vec<&str> = choices.iter().map(|k| k.label()).collect();
         let mut idx = choices.iter().position(|k| *k == current).unwrap_or(0);
-        let flat = css::spotify();
-        let a = if flat { self.v.head_actions } else { row(ui, 38.) };
-        self.v.head_actions = a;
-        let w = if flat { 176. } else { (a.width() * 0.4).clamp(150., 240.) };
-        let combo = if flat { sub(a, a.width() - w, 11., w, 34.) } else { sub(a, 0., 2., w, 34.) };
+        let combo = self.order_place(ui, 0.);
         let picked = ui.in_rect(("episode-sort", uri), combo, |ui| {
             ComboBox::new(&mut idx, &labels)
                 .width(combo.width())
@@ -528,7 +516,7 @@ impl Desk {
     fn hero_slot_in(body: Rect, inset: f32, spotify_skin: bool) -> Rect {
         if spotify_skin {
             // The Spotify page is a column centered in its panel.
-            let column = (body.width() - 2. * (spotify::SIDE + 24.)).max(120.).min(body.width());
+            let column = spotify::page_column(body.width()).min(body.width());
             let indent = ((body.width() - column) * 0.5).max(0.);
             let z = spotify::head_cover(column);
             return rect(body.left() + indent, body.top() + inset, z, z);
@@ -576,14 +564,14 @@ impl Desk {
         }
         let more = if x > 0. && !h.facts.is_empty() { ", " } else { "" };
         text(ui, sub(b, x, y, w - x, 20.), &format!("{more}{}", h.facts.join(", ")), 14., Weight::Regular, MUTED);
-        self.actions(ui, sub(b, 0., z - 44., w, 44.), h, order)
+        self.actions(ui, sub(b, 0., z - 44., w, 44.), h, order);
     }
     /// The head of a page without songs: a cover and a name, in one of two `sizes`. Returns what is
     /// next to the cover, its height, and where the lines under the name begin.
     fn small_head(&mut self, ui: &mut Ui, cover: (&ImageSet, bool, Icon), kind: &str, title: &str, sizes: (f32, f32)) -> (Rect, f32, f32) {
         if css::spotify() {
             let below = 92.;
-            return (self.poster(ui, cover, kind, title, false, below), below, 0.);
+            return (self.poster(ui, cover, kind, title, None, below), below, 0.);
         }
         let tight = ui.available_width() < TIGHT;
         let (z, gap, size, line) = if tight { (TIGHT_HEAD, 16., sizes.1, 28.) } else { (HEAD, 24., sizes.0, 40.) };
@@ -609,7 +597,8 @@ impl Desk {
         }
     }
     /// Play, shuffle, save and more, left-aligned in `a`. Its height is that of the play button.
-    pub fn actions(&mut self, ui: &mut Ui, a: Rect, h: &Head, order: Option<&[usize]>) {
+    /// Returns how much of the line they take.
+    pub fn actions(&mut self, ui: &mut Ui, a: Rect, h: &Head, order: Option<&[usize]>) -> f32 {
         let (name, uri, raw) = (h.rows.name, h.rows.uri, h.rows.tracks);
         let ordered: Vec<Track>;
         let ts: &[Track] = if let Some(o) = order {
@@ -652,7 +641,7 @@ impl Desk {
         if let Some(kind) = h.saves {
             let saved = self.saved(uri);
             let label = match (matches!(kind, LibraryKind::Artist | LibraryKind::Show), saved) {
-                (true, true) => tr("Following"),
+                (true, true) => tr("Following|done"),
                 (true, false) => tr("Follow"),
                 (false, true) => tr("Saved"),
                 (false, false) => tr("Save"),
@@ -668,8 +657,16 @@ impl Desk {
             let words = !flat && a.width() >= x + save_w + 48.;
             // People and podcasts are followed, which has a word there too.
             let follow = flat && matches!(kind, LibraryKind::Artist | LibraryKind::Show);
-            let follow_w = ui.ctx.measure(label, 14., Weight::Bold).x + 32.;
-            let pressed = if follow { outline(ui, "save", mid(x + 4., follow_w, 32.), label) } else if words { pill(ui, "save", mid(x, save_w, 36.), label, Some(i), false) } else { icon(ui, "save", mid(x, side, side), i, label, saved) };
+            let mut follow_w = 0.;
+            let pressed = if follow {
+                let (w, pressed) = follow_button(ui, "save", a.min + vec2(x + 4., z * 0.5), false, saved);
+                follow_w = w;
+                pressed
+            } else if words {
+                pill(ui, "save", mid(x, save_w, 36.), label, Some(i), false)
+            } else {
+                icon(ui, "save", mid(x, side, side), i, label, saved)
+            };
             if pressed {
                 let item = LibraryItem { name: name.into(), uri: uri.into(), kind, art: h.art.clone(), ..Default::default() };
                 self.change(ui.ctx, Change::Save(item, !saved))
@@ -710,6 +707,19 @@ impl Desk {
         if icon(ui, "more", mid(x, side, side), Icon::Ellipsis, tr("More options"), false) {
             self.popup(ui.ctx, Menu::Details(uri.into(), name.into(), h.own))
         }
+        x + side
+    }
+    /// Where the choice of an order goes: to the end of the line of buttons above, `spare` before
+    /// its edge, or to a line of its own if the buttons leave no room.
+    fn order_place(&mut self, ui: &mut Ui, spare: f32) -> Rect {
+        const W: f32 = 176.;
+        let (flat, free) = (css::spotify(), self.v.head_actions);
+        if flat && free.width() >= W + spare {
+            return sub(free, free.width() - W - spare, 11., W, 34.);
+        }
+        let a = row(ui, if flat { 46. } else { 38. });
+        self.v.head_actions = a;
+        sub(a, 0., 2., if flat { W } else { (a.width() * 0.4).clamp(150., 240.) }, 34.)
     }
     /// Running text cut to a few lines, with a way to read the rest.
     fn blurb(&mut self, ui: &mut Ui, key: &str, s: &str, lines: usize) {
@@ -1062,7 +1072,9 @@ impl Desk {
         };
         if !p.is_current_user {
             let on = p.is_following;
-            if pill(ui, "follow", sub(b, 0., z - 40., 126., 36.), if on { tr("Following") } else { tr("Follow") }, Some(if on { Icon::Check } else { Icon::Plus }), false) {
+            let label = if on { tr("Following|done") } else { tr("Follow") };
+            let size = button_width(ui, label, 14., 51., 126.);
+            if pill(ui, "follow", sub(b, 0., z - 40., size, 36.), label, Some(if on { Icon::Check } else { Icon::Plus }), false) {
                 let uri = match route {
                     Route::User(u) if p.uri.is_empty() => u.clone(),
                     _ => p.uri.clone(),
@@ -1099,7 +1111,9 @@ impl Desk {
         ui.space(6.);
         let name = [&p.display_name, &p.username].into_iter().find(|n| !n.is_empty()).map_or(tr("Listener"), String::as_str);
         // Name bottom sits a little above the avatar bottom, the facts line over its lower edge.
-        let b = self.poster(ui, (&p.image, true, Icon::User), tr("Profile"), name, false, 30.);
+        let about = [&p.pronouns, &p.location].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+        let seal = p.is_verified.then_some(profile_badge as spotify::Badge);
+        let b = self.poster(ui, (&p.image, true, Icon::User), tr("Profile"), name, seal, if about.is_empty() { 30. } else { 46. });
         let (w, bottom) = (b.width(), b.bottom());
         let lists = p.total_public_playlists.max(p.public_playlists.len() as u64);
         let uname = if !p.username.is_empty() {
@@ -1113,15 +1127,15 @@ impl Desk {
         }
         let mut segs: Vec<(String, Option<StatLink>)> = Vec::new();
         if lists > 0 {
-            segs.push((tf("{count} Public Playlists", &[("count", &format_count(lists))]), None));
+            segs.push((i18n::tn("{count} Public Playlist", "{count} Public Playlists", lists), None));
         }
         if p.followers > 0 {
             let link = (!p.followers_list.is_empty()).then_some(StatLink::Followers);
-            segs.push((tf("{count} Followers", &[("count", &format_count(p.followers))]), link));
+            segs.push((i18n::tn("{count} Follower", "{count} Followers", p.followers), link));
         }
         if p.following > 0 {
             let link = (!p.following_list.is_empty()).then_some(StatLink::Following);
-            segs.push((tf("{count} Following", &[("count", &format_count(p.following))]), link));
+            segs.push((i18n::tn("{count} Following|one", "{count} Following", p.following), link));
         }
         let sy = bottom - 20.;
         let mut x = b.left();
@@ -1131,7 +1145,7 @@ impl Desk {
             let a = rect(x, sy, tw, 20.);
             if let Some(kind) = link {
                 let (r, h) = hit(ui, ("profile-stat", i), a, label);
-                text(ui, a, label, 12.5, Weight::Regular, WHITE);
+                text(ui, a, label, 12.5, Weight::Regular, muted_color().lerp(text_color(), h));
                 if h > 0.01 {
                     let ly = a.center().y + 12.5 * 0.52 + 1.;
                     ui.painter().line(vec2(x, ly), vec2(x + tw, ly), 1.2, WHITE.fade(h));
@@ -1156,7 +1170,6 @@ impl Desk {
         if let Some((title, cards)) = open_people {
             self.open_cards_page(ui.ctx, &title, None, &cards);
         }
-        let about = [&p.pronouns, &p.location].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ");
         if !about.is_empty() {
             text(ui, rect(b.left(), sy - 20., w, 20.), &about, 12.5, Weight::Regular, MUTED);
         }
@@ -1167,7 +1180,8 @@ impl Desk {
             if icon(
                 ui,
                 "profile-settings",
-                sub(bar, 0., 1., 42., 42.),
+                // The drawing, not the space around it, is in line with the picture above.
+                sub(bar, -9., 1., 42., 42.),
                 Icon::Gear,
                 tr("Settings"),
                 false,
@@ -1177,7 +1191,7 @@ impl Desk {
             if icon(
                 ui,
                 "profile-more",
-                sub(bar, 46., 1., 42., 42.),
+                sub(bar, 38., 6., 32., 32.),
                 Icon::Ellipsis,
                 tr("More options"),
                 false,
@@ -1186,14 +1200,8 @@ impl Desk {
             }
         } else {
             let on = p.is_following;
-            if pill(
-                ui,
-                "follow",
-                sub(bar, 0., 4., 126., 36.),
-                if on { tr("Following") } else { tr("Follow") },
-                Some(if on { Icon::Check } else { Icon::Plus }),
-                false,
-            ) {
+            let (size, pressed) = follow_button(ui, "follow", vec2(bar.left(), bar.center().y), false, on);
+            if pressed {
                 let uri = match route {
                     Route::User(u) if p.uri.is_empty() => u.clone(),
                     _ => p.uri.clone(),
@@ -1203,7 +1211,7 @@ impl Desk {
             if icon(
                 ui,
                 "profile-more",
-                sub(bar, 136., 1., 42., 42.),
+                sub(bar, size + 18., 6., 32., 32.),
                 Icon::Ellipsis,
                 tr("More options"),
                 false,

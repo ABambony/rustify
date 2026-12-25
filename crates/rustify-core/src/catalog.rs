@@ -3098,10 +3098,16 @@ fn parse_profile_playlist(bytes: &[u8]) -> Option<Card> {
     let name = proto_string(&fields, 2);
     let url = proto_string(&fields, 3);
     let owner = proto_string(&fields, 5);
+    // Everything on the page is by the same person, so Spotify shows who listens instead.
+    let subtitle = match first_varint(&fields, 4) {
+        Some(followers) if followers > 0 => format!("{followers} followers"),
+        _ if owner.is_empty() => "Playlist".into(),
+        _ => owner,
+    };
     let mut card = card_from_url(
         uri,
         if name.is_empty() { "Playlist".into() } else { name },
-        if owner.is_empty() { "Playlist".into() } else { owner },
+        subtitle,
         &url,
         false,
     );
@@ -4091,6 +4097,10 @@ mod tests {
         field_string(&mut playlist, 2, "Mix");
         field_string(&mut playlist, 3, "spotify:mosaic:aa:bb:cc:dd");
         field_string(&mut playlist, 5, "Owner");
+        let mut popular = Vec::new();
+        field_string(&mut popular, 1, "spotify:playlist:p2");
+        field_varint(&mut popular, 4, 1_699_330);
+        field_string(&mut popular, 5, "Owner");
         let mut main = Vec::new();
         field_string(&mut main, 1, "spotify:user:bob");
         field_string(&mut main, 2, "Bob");
@@ -4099,6 +4109,7 @@ mod tests {
         field_varint(&mut main, 5, 7);
         field_varint(&mut main, 6, 1);
         field_bytes(&mut main, 8, &playlist);
+        field_bytes(&mut main, 8, &popular);
         field_varint(&mut main, 9, 3);
         field_varint(&mut main, 11, 1);
         field_varint(&mut main, 23, 1);
@@ -4112,12 +4123,13 @@ mod tests {
         assert_eq!(view.following, 7);
         assert!(view.is_following);
         assert!(view.is_verified);
-        assert_eq!(view.public_playlists.len(), 1);
+        assert_eq!(view.public_playlists.len(), 2);
         assert_eq!(
             view.public_playlists[0].art.sources[0].url,
             "https://mosaic.scdn.co/300/aabbccdd"
         );
         assert_eq!(view.public_playlists[0].subtitle, "Owner");
+        assert_eq!(view.public_playlists[1].subtitle, "1699330 followers");
         assert_eq!(view.total_public_playlists, 3);
         assert_eq!(view.pronouns, "he/him");
         assert_eq!(view.bio, "bio");

@@ -64,6 +64,11 @@ pub fn load(url: &str) -> Option<Vec<u8>> {
     load_at(&dir(), url)
 }
 
+/// Drops a file that turned out to be no picture, so that it is loaded again.
+pub fn forget(url: &str) {
+    let _ = fs::remove_file(dir().join(key(url)));
+}
+
 pub fn store(url: &str, bytes: &[u8]) {
     let prune_now = WRITES.fetch_add(1, Ordering::Relaxed) % 8 == 7;
     store_at(&dir(), url, bytes, prune_now);

@@ -315,6 +315,9 @@ impl Jobs {
             .await
             .ok()
             .flatten();
+            if img.is_none() && cached {
+                cover_cache::forget(&url)
+            }
             j.send(Event::Art(url, img.ok_or(gone), cached));
         });
     }
@@ -829,3 +832,19 @@ fn download_error(e: &SpotifyError) -> String {
 pub const VW: u32 = 288;
 pub const VH: u32 = 512;
 pub const FPS: f64 = 20.;
+
+#[cfg(test)]
+mod tests {
+    /// Spotify sends covers of some playlists as WebP.
+    #[test]
+    fn covers_come_in_three_formats() {
+        let webp = [
+            82, 73, 70, 70, 34, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 32, 22, 0, 0, 0, 48, 1, 0, 157, 1, 42, 1, 0, 1, 0, 14, 192, 254, 37, 164, 0, 3, 112,
+            0, 0, 0, 0,
+        ];
+        assert!(image::load_from_memory(&webp).is_ok());
+        for format in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
+            assert!(format.reading_enabled(), "{format:?}");
+        }
+    }
+}

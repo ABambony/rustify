@@ -753,5 +753,19 @@
  "Downloaded playlists": "Playlists téléchargées",
  "Playlists and albums": "Playlists et albums",
  "No downloaded music yet": "Aucune musique téléchargée",
- "Download tracks, playlists or albums to listen offline": "Téléchargez des titres, des playlists ou des albums pour les écouter hors ligne"
+ "Download tracks, playlists or albums to listen offline": "Téléchargez des titres, des playlists ou des albums pour les écouter hors ligne",
+ "Following|done": "Suivi",
+ "Collapse Your Library": "Réduire votre bibliothèque",
+ "Expand Your Library": "Développer votre bibliothèque",
+ "{count} follower": "{count} abonné",
+ "{count} followers|few": "{count} abonnés",
+ "{count} songs|few": "{count} titres",
+ "{count} chapters|few": "{count} chapitres",
+ "{count} episodes|few": "{count} épisodes",
+ "{count} Public Playlist": "{count} playlist publique",
+ "{count} Public Playlists|few": "{count} playlists publiques",
+ "{count} Follower": "{count} abonné",
+ "{count} Followers|few": "{count} abonnés",
+ "{count} Following|one": "{count} abonnement",
+ "{count} Following|few": "{count} abonnements"
 }

@@ -340,6 +340,13 @@ pub fn verified_badge(ui: &mut Ui, center: Vec2, size: f32) {
     p.icon(center, size, Icon::VerifiedBadge, Color::hex(0xc5f0c9));
 }
 
+/// The seal of a profile, blue with a white check.
+pub fn profile_badge(ui: &mut Ui, center: Vec2, size: f32) {
+    let mut p = ui.painter();
+    p.fill(Rect::from_center_size(center, Vec2::splat(size * 0.62)), Corner::Capsule, Color::WHITE);
+    p.icon(center, size, Icon::VerifiedBadge, Color::hex(0x0d72ea));
+}
+
 /// Draws the explicit-content badge at the start of `a` and returns the
 /// horizontal offset for the following text.
 pub fn explicit_badge(ui: &mut Ui, a: Rect) -> f32 {
@@ -916,7 +923,35 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     draw_text(ui, label, s, 14., Weight::Semibold, c, true);
     r.clicked()
 }
-/// A button that is only an outline, as Spotify draws Follow.
+/// Height of the button that follows, and the size of its words.
+const FOLLOW: (f32, f32) = (28.8, 12.6);
+/// Width of [`follow_button`] once it is still.
+pub fn follow_width(ui: &mut Ui, on: bool) -> f32 {
+    ui.ctx.measure(if on { tr("Following|done") } else { tr("Follow") }, FOLLOW.1, Weight::Bold).x + FOLLOW.0
+}
+/// The outlined button Spotify follows people and podcasts with. `at` is its left end, or its right
+/// end with `ends` set. Returns its width and whether it was pressed.
+pub fn follow_button(ui: &mut Ui, key: impl Hash, at: Vec2, ends: bool, on: bool) -> (f32, bool) {
+    let id = ui.make_id(&key);
+    let t = ui.ctx.animate_bool(id.with("followed"), on, Tuning::SNAP).clamp(0., 1.);
+    let (no, yes) = (follow_width(ui, false), follow_width(ui, true));
+    let w = no + (yes - no) * t;
+    let a = rect(if ends { at.x - w } else { at.x }, at.y - FOLLOW.0 * 0.5, w, FOLLOW.0);
+    let (r, h) = hit(ui, key, a, if on { tr("Following|done") } else { tr("Follow") });
+    let d = press(ui, &r);
+    let b = a.expand(0.6 * h - 0.9 * d);
+    ui.painter().stroke(b, Corner::Capsule, 1., muted_color().fade(0.66).lerp(text_color(), h));
+    // Wider than the button, so that the words are not cut while it grows.
+    let words = Rect::from_center_size(b.center(), vec2(no.max(yes), FOLLOW.0));
+    // One goes before the other comes.
+    for (s, k) in [(tr("Follow"), 1. - 2. * t), (tr("Following|done"), 2. * t - 1.)] {
+        if k > 0.01 {
+            center(ui, words, s, FOLLOW.1, Weight::Bold, text_color().fade(k * (1. - 0.3 * d.clamp(0., 1.))))
+        }
+    }
+    (w, r.clicked())
+}
+/// A button that is only an outline.
 pub fn outline(ui: &mut Ui, key: impl Hash, a: Rect, s: &str) -> bool {
     let (r, h) = hit(ui, key, a, s);
     ui.painter().stroke(a.expand(h), Corner::Capsule, 1., muted_color().lerp(text_color(), h));
