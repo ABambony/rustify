@@ -184,7 +184,7 @@ The packages share the desktop entry, icon, and AppStream metainfo for `io.githu
 - Incremental playback of Ogg Vorbis, FLAC, and local files with a small audio buffer and a disk cache;
 - Basic/Pro equalizer (6/12 bands), presets, auto preamp, limiter, spectrum, and effects: Underwater, Underwater Wave, Lo-Fi, Telephone, Echo, Chorus, Reverb;
 - Two versions of the interface, Spotify and Liquid Glass, chosen on the first start and on the **Themes** page;
-- [Themes](#themes): a gallery of color themes made by people, and live editing of your own;
+- [Themes](#themes): a gallery of themes and color themes made by people, and live editing of your own;
 - Mix: songs of a playlist blend into each other on the beat, with tempo, key and an editor for every transition;
 - Lyrics from Spotify and LRCLIB, highlighted by word, by line, or as a fill;
 - Furigana above kanji, and Japanese, Korean and Chinese lyrics in Latin letters, worked out offline;
@@ -198,11 +198,16 @@ The packages share the desktop entry, icon, and AppStream metainfo for `io.githu
 
 ## Themes
 
-**Themes** in the side panel, or the palette in the bar of the Spotify version, shows the gallery. Press a card to install a theme and wear it, and press **Default** to go back. The same theme colors both versions of the interface.
+**Themes** in the side panel, or the palette in the bar of the Spotify version, shows the gallery:
 
-A theme is one small CSS file with colors. **New theme** opens a copy of the colors you have now in your editor, and the app follows every save. **Copy guide for an AI** copies everything an assistant needs to know to write one, in the version that fits your Rustify. To put a theme into the gallery, press the share button on its card. See [themes/README.md](themes/README.md).
+- **Themes** change how the app looks: corners, gaps, sizes, glass and, if the author wants, colors. Spotify and Liquid Glass are the first two. A press on a card opens its page with pictures, the author and the dates, and the check mark on the picture puts it on.
+- **Color themes** only change colors and go with every theme. One press puts them on, and **Default** goes back to the colors of the theme. In Liquid Glass the background comes from the music, or from the color theme if you like that better.
 
-The gallery is one file that Rustify loads from this repository when you open the page. Themes only hold colors and cannot run code or load anything.
+Either is one small CSS file. **New theme** and **New color theme** open a copy of what you have now in your editor, and the app follows every save. **Copy guide for an AI** copies everything an assistant needs to know to make one with you and to propose it, in the version that fits your Rustify. To put yours into the gallery, press **Suggest for everyone** on its page. See [themes/README.md](themes/README.md).
+
+For a color or two of your own there is **Custom CSS** at the end of the page.
+
+Rustify loads the gallery and its pictures from this repository when you open the page. Themes only hold numbers and colors and cannot run code or load anything.
 
 ## Discord Rich Presence
 
