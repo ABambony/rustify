@@ -2798,6 +2798,11 @@ async fn themes_are_a_page() {
     w.at(card.center());
     w.frames(40);
     w.save("63-themes-over");
+    i18n::set(i18n::Language::Russian);
+    w.frames(40);
+    w.save("63-themes-over-ru");
+    i18n::set(i18n::Language::English);
+    w.frames(40);
     w.click("Use “Spotify”");
     w.wait().await;
     assert!(css::spotify() && w.desk().route == Route::Themes);
@@ -2849,6 +2854,7 @@ async fn themes_are_a_page() {
     w.wait().await;
     assert!(!folder.join("nord.css").exists() && w.desk().extra.theme.is_none());
     assert!(label(&w, "Use theme") && !label(&w, "Edit theme"), "it can be had again");
+    w.save("63-theme-page-use");
     w.click("Use theme");
     w.wait().await;
     w.go(Route::Themes).await;
