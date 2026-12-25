@@ -30,6 +30,7 @@ use rust_glass::winit::window::{Fullscreen, Window};
 mod canvas_codec;
 mod changes;
 mod library;
+mod memory;
 mod menus;
 mod native;
 mod offline;
@@ -496,6 +497,21 @@ impl App for Rustify {
             d.movie.release_video(ctx);
             d.art.rest(ctx);
         }
+    }
+    fn sleep(&mut self, ctx: &mut Context) {
+        self.glow = None;
+        if let Some(d) = &mut self.desk {
+            d.movie.release_video(ctx);
+            d.v.mini_artwork.clear(ctx);
+            d.art.sleep();
+        }
+        memory::give_back()
+    }
+    fn awake(&mut self, ctx: &mut Context) {
+        self.glow = Some(glow(ctx))
+    }
+    fn loading(&self) -> bool {
+        self.desk.as_ref().is_some_and(|d| !d.art.idle())
     }
     fn frame_limit(&self) -> Option<Duration> {
         self.desk.as_ref().and_then(|d| {

@@ -1204,13 +1204,13 @@ impl Renderer {
 
     pub(crate) fn upload_image(&mut self, u: crate::context::ImageUpload) {
         let Some(data) = u.nv12 else {
-            let id = self.add_image(u.w, u.h, &u.rgba);
-            debug_assert_eq!(id, u.id);
+            // A renderer that takes the place of another goes on with its numbers.
+            self.next_image = u.id.0;
+            self.add_image(u.w, u.h, &u.rgba);
             return;
         };
         let (w,h) = (u.w,u.h);
         let id = u.id.0;
-        if id == self.next_image { self.next_image += 1; }
         if !self.images.get(&id).is_some_and(|(t,_)| t.width() == w && t.height() == h) {
             let t = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("NV12 video"),

@@ -109,6 +109,15 @@ pub trait App {
     /// The window has been out of sight for a while. Drop images and pages that the
     /// frame it comes back with does not need. Needs [`Self::minimized_interval`].
     fn rest(&mut self, _ctx: &mut Context) {}
+    /// The app keeps running without a window, so what draws is gone, and with it every image that was
+    /// added. Drop their ids, and what else only a window needs.
+    fn sleep(&mut self, _ctx: &mut Context) {}
+    /// The window is about to be back after [`Self::sleep`]. Load the images again that
+    /// [`Self::setup`] loaded.
+    fn awake(&mut self, _ctx: &mut Context) {}
+    /// Images of the last frame are on their way and will be there in a moment. A window that comes
+    /// back after [`Self::sleep`] waits a little for them.
+    fn loading(&self) -> bool { false }
     /// Retain the host window when native integration needs a live window handle.
     /// Called again when a window that Wayland had to destroy to hide it is back.
     fn host_window(&mut self, window: Arc<Window>) { self.window_created(&window); }
@@ -319,6 +328,10 @@ fn a_press_does_not_outlive_its_window() {
 
 /// How long a window has to be out of sight before its memory is given back.
 const REST_AFTER: Duration = Duration::from_secs(20);
+/// How long the app has to be without a window before all that draws goes.
+const SLEEP_AFTER: Duration = Duration::from_secs(4);
+/// How long a window that comes back waits for its images at most.
+const LOADING: Duration = Duration::from_millis(150);
 
 /// Hands new images and glyphs to the renderer, and takes away those that were removed.
 fn send_images(renderer: &mut Renderer, ctx: &mut Context) {
@@ -414,6 +427,8 @@ struct Host<A: App> {
     /// When the refresh rate of the display is read again.
     look_at: Instant,
     error: Option<String>,
+    /// See [`Host::sleep`].
+    asleep: bool,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
     peaks: Peaks,
@@ -449,6 +464,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         asked: false,
         look_at: start,
         error: None,
+        asleep: false,
         wake_at: None,
         peaks: Peaks::default(),
         trace: Trace::open(),
@@ -601,6 +617,45 @@ impl<A: App> Host<A> {
         }
     }
 
+    /// Gives back everything on the graphics card, and what was kept to draw faster. Only the app
+    /// itself goes on. The device stays: overlays such as RivaTuner go on using its queue, and
+    /// crash when there is another one.
+    fn sleep(&mut self) {
+        let gpu = match (&mut self.live, &mut self.parked) {
+            (Some(l), _) => {
+                if l.renderer.take().is_some() {
+                    // As small as a surface gets. The first frame gives it its size again.
+                    (l.config.width, l.config.height) = (1, 1);
+                    l.surface.configure(&l.gpu.device, &l.config);
+                }
+                l.raster = l.raster.take().map(|_| Default::default());
+                &l.gpu
+            }
+            (_, Some(p)) => {
+                p.renderer = None;
+                &p.gpu
+            }
+            _ => return,
+        };
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        self.asleep = true;
+        self.ctx.forget_drawing();
+        self.app.sleep(&mut self.ctx);
+    }
+
+    /// Gets a window that is there ready to draw again after [`Self::sleep`].
+    fn wake(&mut self) -> bool {
+        let Some(live) = self.live.as_mut().filter(|_| self.asleep) else { return false };
+        self.asleep = false;
+        if live.raster.is_none() {
+            live.renderer = Some(Renderer::new(&live.gpu, live.config.format))
+        }
+        self.app.awake(&mut self.ctx);
+        self.exposed = true;
+        self.redraw = true;
+        true
+    }
+
     fn hide(&mut self, el: &ActiveEventLoop) {
         if !hides_by_closing(el) {
             if let Some(l) = &self.live {
@@ -650,7 +705,7 @@ impl<A: App> Host<A> {
     }
 
     fn frame(&mut self) {
-        let Some(live) = &mut self.live else { return };
+        let Some(live) = self.live.as_mut().filter(|_| !self.asleep) else { return };
         let PhysicalSize { width, height } = live.window.inner_size();
         if width == 0 || height == 0 {
             return;
@@ -857,7 +912,19 @@ impl<A: App> Host<A> {
                 },
                 HostCommand::Hide => self.hide(el),
                 HostCommand::Show => {
+                    // X11 says a moment later that the window is there.
+                    self.away = None;
                     self.reopen(el);
+                    // The first picture is there before the window is.
+                    if self.wake() {
+                        let begun = Instant::now();
+                        self.frame();
+                        // macOS may keep back the frames of a window that nobody sees.
+                        while self.app.loading() && begun.elapsed() < LOADING && !cfg!(target_os = "macos") {
+                            std::thread::sleep(Duration::from_millis(8));
+                            self.frame()
+                        }
+                    }
                     if let Some(l) = &self.live {
                         l.window.set_visible(true);
                         l.window.set_minimized(false);
@@ -899,9 +966,23 @@ impl<A: App> Host<A> {
                 NamedKey::F10 => Key::F(10),
                 NamedKey::F11 => Key::F(11),
                 NamedKey::F12 => Key::F(12),
+                NamedKey::F13 => Key::F(13),
+                NamedKey::F14 => Key::F(14),
+                NamedKey::F15 => Key::F(15),
+                NamedKey::F16 => Key::F(16),
+                NamedKey::F17 => Key::F(17),
+                NamedKey::F18 => Key::F(18),
+                NamedKey::F19 => Key::F(19),
+                NamedKey::F20 => Key::F(20),
+                NamedKey::F21 => Key::F(21),
+                NamedKey::F22 => Key::F(22),
+                NamedKey::F23 => Key::F(23),
+                NamedKey::F24 => Key::F(24),
                 _ => return None,
             },
             WKey::Character(s) => Key::Char(shortcut_letter(s.chars().next()?, physical)),
+            // With Option some letters of macOS wait for the one they are an accent of.
+            WKey::Dead(_) => Key::Char(letter(physical).or_else(|| place(physical))?),
             _ => return None,
         })
     }
@@ -910,14 +991,19 @@ impl<A: App> Host<A> {
 // Preserve logical Latin shortcuts (e.g. AZERTY). With a non-Latin layout
 // use the physical letter key for commands only. Text stays in event.text.
 fn shortcut_letter(logical: char, physical: PhysicalKey) -> char {
-    use KeyCode::*;
     if logical.is_ascii_alphabetic() {
         return logical.to_ascii_lowercase();
     }
+    letter(physical).unwrap_or(logical)
+}
+
+/// The letter a US keyboard has there.
+fn letter(physical: PhysicalKey) -> Option<char> {
+    use KeyCode::*;
     let PhysicalKey::Code(code) = physical else {
-        return logical;
+        return None;
     };
-    match code {
+    Some(match code {
         KeyA => 'a',
         KeyB => 'b',
         KeyC => 'c',
@@ -944,8 +1030,40 @@ fn shortcut_letter(logical: char, physical: PhysicalKey) -> char {
         KeyX => 'x',
         KeyY => 'y',
         KeyZ => 'z',
-        _ => logical,
-    }
+        _ => return None,
+    })
+}
+
+/// The digit or symbol a US keyboard has there.
+fn place(physical: PhysicalKey) -> Option<char> {
+    use KeyCode::*;
+    let PhysicalKey::Code(code) = physical else {
+        return None;
+    };
+    Some(match code {
+        Digit1 => '1',
+        Digit2 => '2',
+        Digit3 => '3',
+        Digit4 => '4',
+        Digit5 => '5',
+        Digit6 => '6',
+        Digit7 => '7',
+        Digit8 => '8',
+        Digit9 => '9',
+        Digit0 => '0',
+        Minus => '-',
+        Equal => '=',
+        BracketLeft => '[',
+        BracketRight => ']',
+        Backslash => '\\',
+        Semicolon => ';',
+        Quote => '\'',
+        Comma => ',',
+        Period => '.',
+        Slash => '/',
+        Backquote => '`',
+        _ => return None,
+    })
 }
 
 #[test]
@@ -954,6 +1072,8 @@ fn shortcut_letters_follow_non_latin_key_positions() {
     assert_eq!(shortcut_letter('А', KeyCode::KeyF.into()), 'f');
     assert_eq!(shortcut_letter('М', KeyCode::KeyV.into()), 'v');
     assert_eq!(shortcut_letter('Q', KeyCode::KeyA.into()), 'q');
+    assert_eq!(shortcut_letter('!', KeyCode::Digit1.into()), '!');
+    assert_eq!((place(KeyCode::Digit1.into()), place(KeyCode::KeyA.into())), (Some('1'), None));
 }
 
 impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
@@ -1101,7 +1221,10 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                     _ => None,
                 }).unwrap_or(self.ctx.input.modifiers);
                 if let Some(k) = self.key(&event.logical_key, event.physical_key) {
-                    if k == Key::Char('v') && m.command {
+                    if let Some(c) = place(event.physical_key) {
+                        self.events.push(Event::Place(c));
+                    }
+                    if k == Key::Char('v') && m.command && !m.alt {
                         if self.clipboard.is_none() {
                             self.clipboard = Clipboard::new(el);
                         }
@@ -1159,7 +1282,11 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         };
         if !hidden {
             self.away = None;
+            // Something else than this program may have shown the window.
+            self.wake();
         }
+        // Closed, and not only minimized.
+        let closed = hidden && self.live.as_ref().is_none_or(|l| l.window.is_visible() == Some(false));
         if let Some(dt) = self.app.minimized_interval()
             && hidden
         {
@@ -1171,6 +1298,9 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             if !rested && now.duration_since(since) >= REST_AFTER {
                 self.away = Some((since, true));
                 self.rest();
+            }
+            if closed && !self.asleep && now.duration_since(since) >= SLEEP_AFTER {
+                self.sleep();
             }
             self.was_animating = false;
             self.redraw = true;
