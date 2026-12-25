@@ -1,0 +1,17 @@
+# Windows isolated framework stress QA
+
+Source stays byte-identical to the previous successful isolated run: rust-glass src tree c7383719bb6d22ee7ac2cd4bb4e72e76f8ba8bcb, upstream e94676ac967fa34ca349b3aa53109e76935d448f. No production source edits. Reviewed Cargo seed and dependency gate remain unchanged. All tests are synthetic, not actual client flows; no protected media/client, account, service integration, release or application binary.
+
+## Added independent targets (planned coverage, not claimed results)
+
+| Target | Functions / families | Deterministic adversarial inputs |
+|---|---:|---|
+| qa_input_batch | 7 | Real Context/TextEdit event order, Repeat A then fresh F11, batch vs serial pointer/caret+Backspace, last physical placement, cross-Tab input, focus cancel and IME; 3 seeds 0x51a9, 0x0dd5, 0x77cc, 48 Unicode edit batches each. |
+| qa_focus_popup | 8 | Bubble click-through on close, actionable accessibility ghost, hidden TextEdit SetValue, partial clip and hidden controls, modal navigation, randomized focus/reflow/AX 96 cases seed 0x5eeda11ce121225, ordered pointer cancellation/release 48 cases seed 0xfeed121225a11. |
+| qa_geometry_motion | 8 | 384 positive rectangles seed 0xA93D71C5, empty overlap boundary, 128 spring retarget/partition cases seed 0xC0758A31, irregular timing/reduced motion, 144 Unicode strings/very narrow wraps seed 0xFA710413, 128 narrow widgets seed 0x09CBDE72, 120 clipped pointer hits seed 0x7F091B85, empty segment labels boundary. |
+| qa_render_resources | 7 | Real offscreen framebuffer comparisons: partial vs full redraw, 24 seeded RGBA allocation/remove cycles seed 0x51412026, six sleep resource reallocations, nested masks, four glass removal/recreate loops, 9 narrow surfaces seed 0xdec02026, nine nonuniform textures seed 0xa5c32026 (bounded at 65×65). Backend acquisition failure is infrastructure/inconclusive, not a product bug. |
+| native_stress | 5 families | Actual Win32 HWND and client bounds, current DPI+1.35 application zoom, 12 sequential deterministic resize requests incl minimum bound seed 0x5a172026, burst convergence, minimize/rest/restore and hide/sleep/show/image reallocation. Own synthetic test window only. No OS DPI change, no desktop screenshot and no global keyboard/mouse injection. |
+
+All sizes are bounded, all loop counts fixed. The existing framework tests, separate two GPU/headless controls and previous native resize smoke remain. Individual integration test assertions run under the Rust test harness; each independent family has separate build and runtime exit status and logs. A compile error is a harness result, not a source bug. Each process timeout is 150 s; native stress also has an internal watchdog. Native fixture reports PASS/FAIL/INCONCLUSIVE per family and closes its own window. A failed suite does not suppress later suites. The upload step retains only QA logs and audited lock metadata for seven days.
+
+Failing assertions are candidate regressions until the actual log and source contract are reviewed; controls must establish fixture assumptions. Reproducibility and practical impact are distinct from the number of assertions. A deterministic loop aborts at its first failed assertion; planned iteration counts must not be claimed as completed if it failed early. Tests requiring backend acquisition or OS actions that cannot be confirmed are reported separately from product defects. This branch must not be merged to main.

@@ -8,7 +8,7 @@ jobs:
   framework:
     if: ${{ github.repository == 'ABambony/rustify' && github.ref == 'refs/heads/qa/isolated-rust-glass-windows-20261225' }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: '0'
@@ -27,7 +27,7 @@ jobs:
           New-Item -ItemType Directory -Force qa-evidence | Out-Null
           $tracked = @(git ls-files)
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect tracked source' }
-          $unexpected = @($tracked | Where-Object { $_ -notmatch '^(src/|examples/native_smoke\.rs$|Cargo\.toml$|Cargo\.lock$|GUIDE\.md$|README\.md$|LICENSE-(APACHE|MIT)$|QA_SCOPE\.md$|qa_validate_lock\.py$|\.github/workflows/windows-framework-qa\.yml$)' })
+          $unexpected = @($tracked | Where-Object { $_ -notmatch '^(src/|examples/(native_smoke|native_stress)\.rs$|tests/qa_(input_batch|focus_popup|render_resources|geometry_motion)\.rs$|QA_STRESS_CASES\.md$|Cargo\.toml$|Cargo\.lock$|GUIDE\.md$|README\.md$|LICENSE-(APACHE|MIT)$|QA_SCOPE\.md$|qa_validate_lock\.py$|\.github/workflows/windows-framework-qa\.yml$)' })
           if ($unexpected.Count -ne 0) { throw 'Isolated tree has unexpected content' }
           $actual = (git rev-parse HEAD:src).Trim()
           if ($actual -ne 'c7383719bb6d22ee7ac2cd4bb4e72e76f8ba8bcb') { throw 'Source tree mismatch' }
@@ -74,6 +74,7 @@ jobs:
           python qa_validate_lock.py post 2>&1 | Tee-Object -FilePath qa-evidence/allowlist.txt
           if ($LASTEXITCODE -ne 0) { throw 'Unreviewed dependency resolution; no downloads or build' }
       - name: Fetch only approved pinned framework dependencies
+        id: deps
         shell: pwsh
         run: |
           $before = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash
@@ -105,6 +106,71 @@ jobs:
           $headlessB = $LASTEXITCODE
           @("FRAMEWORK_UNIT=$unit","NATIVE_BUILD=$build","NATIVE_WINDOW_RESIZE=$native","GPU_RESOURCE_ROUNDTRIP=$headlessA","GPU_ICON_ATLAS=$headlessB") | Tee-Object -FilePath qa-evidence/summary.txt
           if ($unit -ne 0 -or $build -ne 0 -or $native -ne 0 -or $headlessA -ne 0 -or $headlessB -ne 0) { exit 1 }
+      - name: Run independent adversarial stress suites
+        if: ${{ always() && steps.deps.conclusion == 'success' }}
+        shell: pwsh
+        timeout-minutes: 26
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          function Invoke-Bounded {
+            param([string] $Exe, [string[]] $Arguments, [string] $Stem, [int] $Seconds)
+            $stdout = Join-Path $PWD "qa-evidence/$Stem.stdout.txt"
+            $stderr = Join-Path $PWD "qa-evidence/$Stem.stderr.txt"
+            try {
+              $options = @{
+                FilePath = $Exe
+                WorkingDirectory = $PWD.Path
+                RedirectStandardOutput = $stdout
+                RedirectStandardError = $stderr
+                PassThru = $true
+                NoNewWindow = $true
+                ErrorAction = 'Stop'
+              }
+              if ($Arguments.Count -gt 0) { $options.ArgumentList = $Arguments }
+              $p = Start-Process @options
+              if (-not $p.WaitForExit($Seconds * 1000)) {
+                try { $p.Kill($true); [void]$p.WaitForExit(5000) } catch { Write-Host "Timeout cleanup: $($_.Exception.Message)" }
+                Write-Host "QA_TIMEOUT $Stem after $Seconds seconds"
+                $code = 124
+              } else {
+                $p.WaitForExit()
+                $code = $p.ExitCode
+              }
+            } catch {
+              Write-Host "QA_PROCESS_ERROR $Stem : $($_.Exception.Message)"
+              $code = 127
+            }
+            Write-Host "=== $Stem stdout ==="
+            if (Test-Path $stdout) { Get-Content $stdout | ForEach-Object { Write-Host $_ } }
+            Write-Host "=== $Stem stderr ==="
+            if (Test-Path $stderr) { Get-Content $stderr | ForEach-Object { Write-Host $_ } }
+            Write-Host "QA_RESULT $Stem exit=$code"
+            return [int] $code
+          }
+          $summary = @()
+          $failed = $false
+          $cargo = (Get-Command cargo -CommandType Application | Select-Object -First 1).Source
+          foreach ($target in @('qa_input_batch','qa_focus_popup','qa_geometry_motion','qa_render_resources')) {
+            $compile = Invoke-Bounded -Exe $cargo -Arguments @('test','--locked','--offline','--test',$target,'--no-run') -Stem "$target-compile" -Seconds 150
+            $run = 125
+            if ($compile -eq 0) {
+              $run = Invoke-Bounded -Exe $cargo -Arguments @('test','--locked','--offline','--test',$target,'--','--nocapture','--test-threads=1') -Stem "$target-run" -Seconds 150
+            }
+            $summary += "QA_SUITE $target compile=$compile run=$run"
+            if ($compile -ne 0 -or $run -ne 0) { $failed = $true }
+          }
+          $nativeCompile = Invoke-Bounded -Exe $cargo -Arguments @('build','--locked','--offline','--example','native_stress') -Stem 'native-stress-compile' -Seconds 150
+          $nativeRun = 125
+          if ($nativeCompile -eq 0) {
+            $env:RUST_GLASS_TRACE = Join-Path $PWD 'qa-evidence/stress-native-frame-trace.txt'
+            $nativeRun = Invoke-Bounded -Exe (Join-Path $PWD 'target/debug/examples/native_stress.exe') -Arguments @() -Stem 'native-stress-run' -Seconds 150
+            Remove-Item Env:RUST_GLASS_TRACE -ErrorAction SilentlyContinue
+          }
+          $summary += "QA_SUITE native_stress compile=$nativeCompile run=$nativeRun"
+          if ($nativeCompile -ne 0 -or $nativeRun -ne 0) { $failed = $true }
+          $summary | Tee-Object -FilePath qa-evidence/stress-summary.txt
+          if ($failed) { exit 1 }
       - name: Upload synthetic QA logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
