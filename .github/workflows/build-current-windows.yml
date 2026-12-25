@@ -1,0 +1,25 @@
+name: Build current Windows EXE
+
+on:
+  push:
+    branches:
+      - build/current-windows-exe
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release
+        run: cargo build --locked --release --workspace
+      - name: Upload Rustify EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rustify-current-windows-x86_64
+          path: target/release/Rustify.exe
+          if-no-files-found: error
