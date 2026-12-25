@@ -828,6 +828,11 @@ pub struct View {
     pub saved_at: f64,
     pub snapshot_ready: bool,
     pub last_presence: Option<(String, i64)>,
+    /// Whether Discord gets Rustify's own activity. The settings can be ahead of it, see
+    /// `Desk::discord_changed`.
+    pub own_presence: bool,
+    pub discord_changed: Option<std::time::Instant>,
+    pub discord_due: Option<std::time::Instant>,
     pub pending_play: Option<Route>,
     pub restore: Option<Route>,
     pub started: bool,

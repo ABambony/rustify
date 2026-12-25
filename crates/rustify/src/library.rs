@@ -1761,16 +1761,12 @@ impl Desk {
         }
         note(
             ui,
-            if let Some(p) = &self.presence {
-                if self.v.last_presence.is_none() {
-                    tr("Ready to share when you play music.")
-                } else if p.connected() {
-                    tr("Discord accepted your listening activity.")
-                } else {
-                    tr("Waiting for the Discord desktop app.")
+            if self.extra.own_presence() {
+                match &self.presence {
+                    Some(_) if self.v.last_presence.is_none() => tr("Ready to share when you play music."),
+                    Some(p) if p.connected() => tr("Discord accepted your listening activity."),
+                    _ => tr("Waiting for the Discord desktop app."),
                 }
-            } else if self.extra.own_presence() {
-                tr("Waiting for the Discord desktop app.")
             } else if !self.extra.discord {
                 tr("Sharing is off.")
             } else if self.extra.no_connect {

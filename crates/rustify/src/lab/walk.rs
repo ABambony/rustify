@@ -2143,12 +2143,19 @@ async fn discord_activity_in_settings() {
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
         let mut w = Walk::playing(size).await;
         w.desk().extra.discord = true;
+        w.desk().v.own_presence = true;
         w.go(Route::Settings).await;
         w.scroll_to("Share listening activity", 200.).await;
         w.save(&format!("98-{tag}-discord-rustify"));
         w.click("Spotify");
         w.wait().await;
         assert_eq!(w.desk().extra.discord_source, DiscordSource::Spotify);
+        assert!(!w.desk().v.own_presence, "a single change counts at once");
+        for source in ["Rustify", "Spotify", "Rustify", "Spotify"] {
+            w.click(source);
+            let v = &w.desk().v;
+            assert!(!v.own_presence && v.discord_due.is_some(), "more of them wait for the last one");
+        }
         assert!(w.desk().presence.is_none());
         w.save(&format!("98-{tag}-discord-spotify"));
         w.desk().extra.no_connect = true;
