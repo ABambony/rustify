@@ -22,12 +22,22 @@ pub fn card_color() -> Color {
     css::active().surface_bg.unwrap_or(css::CARD)
 }
 
+/// Width of what is on a page whose panel is `w` wide.
+pub fn page_column(w: f32) -> f32 {
+    (w - 2. * (SIDE + 24.)).max(120.)
+}
 /// Size of the cover in a page head that is `w` wide.
 pub fn head_cover(w: f32) -> f32 {
     // Content in the Spotify skin matches its desktop sizes at the physical pixels
     // of the layout (the window supplies the larger interface points).
-    if w < 600. { 115. } else if w < 860. { 162. } else { 208. }
+    (115. + 93. * ((w - 444.) / 381.).clamp(0., 1.)).round()
 }
+/// Where the colored part of a profile ends on a panel that is `w` wide, below its picture.
+fn profile_edge(w: f32) -> f32 {
+    SIDE + 6. + head_cover(page_column(w)) + 22.
+}
+/// Draws the seal in front of the kind of a page.
+pub type Badge = fn(&mut Ui, Vec2, f32);
 fn slab(id: &str, a: Rect) -> Panel {
     let plain = Material { tint: Some(panel_color()), shadow: 0., ..Material::REGULAR };
     Panel::new(id, a).padding(0.).corner(8.).material(plain)
@@ -205,7 +215,7 @@ impl Desk {
             Some(Page::User(_)) => tr("Listener").to_string(),
             _ => return,
         };
-        let header = SIDE + 6. + head_cover(main.width() - 2. * SIDE) + 22.;
+        let header = profile_edge(main.width());
         let start = header - 10.;
         let end = header + 70.;
         let scroll = self.v.page_scroll;
@@ -258,9 +268,10 @@ impl Desk {
         };
         let home = matches!(self.route, Route::Home(_));
         let panel = panel_color();
+        let tall = SIDE * 2. + head_cover(page_column(a.width()));
         let (tint, head) = match (art, page.as_deref()) {
-            (Some(_), Some(p)) if p.playback().is_some_and(|p| p.1 == LIKED) => (Color::hex(0x5038a0), SIDE * 2. + head_cover(a.width() - 2. * SIDE)),
-            (Some(art), Some(p)) => (self.cover_color(Some((art, p.color()))), SIDE * 2. + head_cover(a.width() - 2. * SIDE)),
+            (Some(_), Some(p)) if p.playback().is_some_and(|p| p.1 == LIKED) => (Color::hex(0x5038a0), tall),
+            (Some(art), Some(p)) => (self.cover_color(Some((art, p.color()))), tall),
             _ if home => (self.cover_color(self.audio.now_playing.as_ref().map(|t| (&t.art, t.color))).lerp(panel, 0.45), 0.),
             _ => (panel, 0.),
         };
@@ -282,7 +293,7 @@ impl Desk {
             if matches!(page.as_deref(), Some(Page::User(_))) && head > 0. {
                 // Spotify's profile header is a grey gradient that ends in a sharp edge,
                 // with the dark page colour fading in below it.
-                let header = SIDE + 6. + head_cover(a.width() - 2. * SIDE) + 22.;
+                let header = profile_edge(a.width());
                 shade(0., header, Color::hex(0x565656), Color::hex(0x2b2b2b));
                 shade(header, 230., Color::hex(0x202020), panel);
             } else if head > 0. {
@@ -328,23 +339,49 @@ impl Desk {
         let a = ui.available();
         let w = a.width() - 32.;
         let shift = self.spotify_download_header(ui, a);
-        let b = sub(a, 16., 12. + shift, w, 40.);
+        let b = sub(a, 16., 14. + shift, w, 36.);
         let title = tr("Your Library");
-        let name = ui.ctx.measure(title, 16., Weight::Bold).x + 36.;
-        let (create, create_w) = (tr("Create"), ui.ctx.measure(tr("Create"), 14., Weight::Semibold).x + 48.);
-        let words = w >= name + create_w + 8.;
-        let size = if words { create_w } else { 32. };
-        let (r, h) = hit(ui, "fold", sub(b, 0., 0., name.min(w - size - 8.), 40.), tr("Show covers only"));
-        let c = muted_color().lerp(text_color(), h);
-        ui.painter().icon(vec2(b.left() + 12., b.center().y), 24., Icon::Library, c);
-        text(ui, sub(b, 32., 0., w - size - 40., 40.), title, 16., Weight::Bold, WHITE);
+        let name = ui.ctx.measure(title, 16., Weight::Bold).x + 2.;
+        let create_w = ui.ctx.measure(tr("Create"), 14., Weight::Bold).x + 45.;
+        // The way to the whole page goes first when there is little room, then the word.
+        let end = if w >= name + 24. + 4. + 36. + 40. { 40. } else { 0. };
+        let words = w - end >= name + 24. + create_w;
+        let size = if words { create_w } else { 36. };
+        let most = w - end - size;
+        let label = tr("Collapse Your Library");
+        let (r, h) = hit(ui, "fold", sub(b, 0., 0., (name + 24.).min(most), 36.), label);
+        // Under the pointer the name moves aside, and then the icon that folds the library comes in.
+        let near = self.over(ui, a) || ui.ctx.shows_focus(r.id);
+        let t = ui.ctx.animate_bool(r.id.with("near"), near, Tuning::new(0.3, 1.));
+        let ease = |x: f32| x.clamp(0., 1.) * x.clamp(0., 1.) * (3. - 2. * x.clamp(0., 1.));
+        let (aside, shown) = (24. * ease(t * 2.), ease(t * 2. - 1.));
+        let c = muted_color().lerp(text_color(), h).fade(shown);
+        ui.painter().icon(vec2(b.left() - 8. + 16. * shown, b.center().y), 16., Icon::PanelClose, c);
+        text(ui, sub(b, aside, 0., most - aside, 36.), title, 16., Weight::Bold, WHITE);
+        if r.hovered {
+            tooltip(ui.ctx, r.id, r.rect, label)
+        }
         if r.clicked() {
             self.fold_library(true)
         }
-        let c = sub(b, w - size, 4., size, 32.);
-        let pressed = if words { pill(ui, "create", c, create, Some(Icon::Plus), false) } else { icon(ui, "create", c, Icon::Plus, tr("Create playlist or folder"), false) };
-        if pressed {
-            self.popup(ui.ctx, Menu::Create)
+        let r = self.create_button(ui, sub(b, w - end - size, 0., size, 36.), words);
+        if r.hovered && !words {
+            tooltip(ui.ctx, r.id, r.rect, tr("Create playlist or folder"))
+        }
+        if end > 0. {
+            let whole = self.route == Route::library();
+            let label = if whole { tr("Back") } else { tr("Expand Your Library") };
+            let c = sub(b, w - 36., 0., 36., 36.);
+            let (r, h) = hit(ui, "whole-library", c, label);
+            let t = ui.ctx.animate_bool(r.id.with("on"), whole, Tuning::SNAP);
+            ui.painter().fill(c, Corner::Capsule, card_color().fade(h));
+            ui.painter().icon(c.center(), 16., Icon::Widen, muted_color().lerp(text_color(), h.max(t)));
+            if r.hovered {
+                tooltip(ui.ctx, r.id, r.rect, label)
+            }
+            if r.clicked() {
+                if whole { self.history_back() } else { self.visit(Route::library()) }
+            }
         }
         let y = 72. + shift + self.kinds(ui, sub(a, 16., 64. + shift, w, 28.));
         let c = sub(a, 16., y, w, 36.);
@@ -357,20 +394,62 @@ impl Desk {
             if icon(ui, "search", sub(c, -4., 2., 32., 32.), Icon::Search, tr("Search in Library"), false) {
                 self.search_library(ui.ctx, true)
             }
-            let sort = LibrarySort::ALL[self.extra.library_sort as usize].1;
-            right(ui, sub(c, 40., 0., w - 76., 36.), tr(sort), 14., Weight::Regular, MUTED)
         }
-        self.sort_button(ui, sub(c, w - 32., 2., 32., 32.), tr("Sort and view"));
+        // The order and the look of the list are one button, which says both.
+        let sort = if self.v.library_search { "" } else { tr(LibrarySort::ALL[self.extra.library_sort as usize].1) };
+        let size = 28. + if sort.is_empty() { 0. } else { (ui.ctx.measure(sort, 14., Weight::Regular).x + 9.).min(w - 68.) };
+        let s = sub(c, w - size + 4., 2., size, 32.);
+        let (r, h) = hit(ui, "sort", s, tr("Sort and view"));
+        let k = h.max(ui.ctx.popup_open(Self::sort_id()) as u8 as f32);
+        let color = muted_color().lerp(text_color(), k);
+        text(ui, sub(s, 0., 0., size - 27., 32.), sort, 14., Weight::Regular, color);
+        ui.painter().icon(vec2(s.right() - 12., s.center().y), 16., self.extra.library_view.icon(), color);
+        self.v.library_sort = s;
+        if r.clicked() {
+            ui.ctx.toggle_popup(Self::sort_id())
+        }
         self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 40.), max: a.max }, false)
     }
     fn spotify_rail(&mut self, ui: &mut Ui) {
         let a = ui.available();
         let b = sub(a, a.width() * 0.5 - 20., 12., 40., 40.);
-        if icon(ui, "unfold", b, Icon::Library, tr("Open library"), false) {
+        let (r, h) = hit(ui, "unfold", b, tr("Open library"));
+        ui.painter().icon(b.center(), 24., Icon::Books, muted_color().fade(1. - h));
+        ui.painter().icon(b.center(), 24., Icon::PanelOpen, text_color().fade(h));
+        if r.hovered {
+            beside(ui, r.id, b, tr("Open library"))
+        }
+        if r.clicked() {
             self.fold_library(false)
         }
-        let shift = self.spotify_rail_download(ui, a);
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 60. + shift), max: a.max }, true)
+        let c = sub(a, a.width() * 0.5 - 18., 60., 36., 36.);
+        let r = self.create_button(ui, c, false);
+        if r.hovered {
+            beside(ui, r.id, c, tr("Create playlist or folder"))
+        }
+        let shift = self.spotify_rail_download(ui, Rect { min: a.min + vec2(0., 104.), max: a.max });
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + 104. + shift), max: a.max }, true)
+    }
+    /// The plus that opens the menu for new playlists. It turns into a cross while that is open.
+    fn create_button(&mut self, ui: &mut Ui, a: Rect, words: bool) -> Response {
+        let (r, h) = hit(ui, "create", a, if words { tr("Create") } else { tr("Create playlist or folder") });
+        let open = matches!(self.v.menu, Some(Menu::Create));
+        let t = ui.ctx.animate_bool(r.id.with("open"), open, Tuning::SNAP);
+        let b = a.shrink(press(ui, &r));
+        ui.painter().fill(b, Corner::Capsule, card_color().lerp(WHITE, 0.06 * h.max(t)));
+        let mid = if words { vec2(b.left() + 19., b.center().y) } else { b.center() };
+        let color = if words { text_color() } else { muted_color().lerp(text_color(), h.max(t)) };
+        let (sin, cos) = (t * std::f32::consts::FRAC_PI_4).sin_cos();
+        for arm in [vec2(cos, sin) * 6.2, vec2(-sin, cos) * 6.2] {
+            ui.painter().line(mid - arm, mid + arm, 1.6, color)
+        }
+        if words {
+            text(ui, sub(b, 31., 0., b.width() - 34., b.height()), tr("Create"), 14., Weight::Bold, WHITE)
+        }
+        if r.clicked() {
+            self.popup(ui.ctx, Menu::Create)
+        }
+        r
     }
     fn lyrics_page(&mut self, ctx: &mut Context, a: Rect, song: &Track, shown: f32) {
         let color = self.cover_color(Some((&song.art, song.color)));
@@ -451,22 +530,29 @@ impl Desk {
 
     /// Cover, kind and name of a page, the name as large as it fits. Returns the `below` points
     /// under the name.
-    pub fn poster(&mut self, ui: &mut Ui, (art, round, fallback): (&ImageSet, bool, Icon), kind: &str, title: &str, verified: bool, below: f32) -> Rect {
+    pub fn poster(&mut self, ui: &mut Ui, (art, round, fallback): (&ImageSet, bool, Icon), kind: &str, title: &str, badge: Option<Badge>, below: f32) -> Rect {
         let z = head_cover(ui.available_width());
         let a = row(ui, z);
         self.hero_cover(ui, sub(a, 0., 0., z, z), art, round, fallback);
         let b = Rect { min: vec2(a.left() + z + 24., a.top()), max: a.max };
         let w = b.width();
-        let sizes = if z > 180. { [86., 65., 43.] } else if z > 130. { [58., 43., 29.] } else { [36., 29., 22.] };
-        let one = sizes.into_iter().find(|s| ui.ctx.measure(title, *s, Weight::Black).x <= w);
-        let l = clamp(ui, title, one.unwrap_or(sizes[2]), Weight::Black, w, if one.is_some() { 1 } else { 2 });
+        // As large as fits next to the cover, on two lines once one would make it small.
+        let room = z - below - 9.;
+        let tall = |size: f32, lines: usize| size * 1.2 * lines as f32 <= room;
+        let sizes = [(86., 1), (65., 1), (43., 1), (43., 2), (29., 1), (29., 2), (22., 1)];
+        let fits = |&(size, lines): &(f32, usize)| {
+            let least = ui.ctx.measure(title, size, Weight::Black).x / if lines == 2 { 1.8 } else { 1. };
+            least <= w && tall(size, lines)
+        };
+        let (size, lines) = sizes.into_iter().find(fits).unwrap_or((22., if tall(22., 2) { 2 } else { 1 }));
+        let l = clamp(ui, title, size, Weight::Black, w, lines);
         let y = a.bottom() - below - l.size.y;
         mark_heading(ui, rect(b.left(), y, w, l.size.y), title);
         ui.painter().text(vec2(b.left(), y.round()), &l, text_color());
         let mut x = 0.;
-        if verified {
-            verified_badge(ui, vec2(b.left() + 11., y - 12.), 22.);
-            x = 30.
+        if let Some(badge) = badge {
+            badge(ui, vec2(b.left() + 11., y - 2.), 22.);
+            x = 29.
         }
         text(ui, rect(b.left() + x, y - 13., w - x, 22.), kind, 12.5, Weight::Medium, WHITE);
         rect(b.left(), a.bottom() - below, w, below)
@@ -484,7 +570,7 @@ impl Desk {
         let about = (!h.text.is_empty() && kind == tr("Playlist")).then(|| clamp(ui, &h.text, 12.5, Weight::Regular, w, 2));
         let tall = about.as_ref().map_or(0., |l| l.size.y + 6.);
         let icon = if h.liked { Icon::Heart } else { Icon::Music };
-        let b = self.poster(ui, (h.art, h.round, icon), kind, h.title, h.verified, 32. + tall);
+        let b = self.poster(ui, (h.art, h.round, icon), kind, h.title, h.verified.then_some(verified_badge as Badge), 32. + tall);
         if let Some(l) = about {
             ui.painter().text(b.min + vec2(0., 4.), &l, muted_color())
         }
@@ -531,8 +617,8 @@ impl Desk {
         text(ui, sub(line, x, 0., w - x, 24.), &format!("{more}{facts}"), 12.5, Weight::Regular, WHITE);
         ui.space(SIDE * 2.);
         let a = row(ui, 56.);
-        self.v.head_actions = a;
-        self.actions(ui, a, h, order);
+        let end = self.actions(ui, a, h, order);
+        self.v.head_actions = Rect { min: a.min + vec2(end + 8., 0.), max: a.max };
         ui.space(12.)
     }
 }

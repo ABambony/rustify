@@ -682,7 +682,7 @@ impl Desk {
         let pic = sub(b, 0., 0., 56., 56.);
         self.cover(ui, pic, &p.art, true, Icon::User);
         let on = self.saved(&p.uri);
-        let label = if on { tr("Following") } else { tr("Follow") };
+        let label = if on { tr("Following|done") } else { tr("Follow") };
         let follow = ui.ctx.measure(label, 13., Weight::Semibold).x + 26.;
         let name = sub(b, 68., 5., w - 76. - follow, 22.);
         let (open, menu) = link_text_ex(ui, "artist", name, &p.name, 16., Weight::Semibold, WHITE);

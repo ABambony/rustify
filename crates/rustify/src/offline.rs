@@ -498,7 +498,7 @@ impl Desk {
         shift
     }
 
-    /// Compact ring above the covers of the folded rail while a download runs.
+    /// Compact ring above the covers of the folded rail while a download runs, at the top of `a`.
     /// Returns how far the covers move down for it.
     pub fn spotify_rail_download(&mut self, ui: &mut Ui, a: Rect) -> f32 {
         let show = ui
@@ -527,7 +527,7 @@ impl Desk {
             return shift;
         };
         let (label, tip) = (DownloadButton::Active { done, total, canceling }).labels();
-        let b = sub(a, a.width() * 0.5 - 16., 56., 32., 32.);
+        let b = sub(a, a.width() * 0.5 - 16., 0., 32., 32.);
         let id = ui.make_id("rail-download");
         let r = ui.interact(id, b, Sense::Click);
         if r.hovered {

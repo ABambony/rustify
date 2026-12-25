@@ -359,6 +359,7 @@ fn build(r: &Route) -> Option<Page> {
             followers: 1_204,
             following: 38,
             location: "Tbilisi".into(),
+            is_verified: true,
             bio: "Four people, two drum machines. New loops on Fridays.".into(),
             public_playlists: PLAYLISTS.iter().map(list_card).collect(),
             total_public_playlists: PLAYLISTS.len() as u64,

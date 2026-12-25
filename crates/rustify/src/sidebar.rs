@@ -5,7 +5,6 @@ use changes::Change;
 use menus::Menu;
 use rust_glass::geometry::lerp;
 use spotify::{card_color, panel_color};
-use std::hash::Hash;
 
 const WIDTH: f32 = 378.;
 const NARROWEST: f32 = 252.;
@@ -84,16 +83,6 @@ fn sliding_text(ui: &mut Ui, key: &str, a: Rect, s: &str, size: f32) {
     ui.painter().gradient(edge(a.right() - 16.), 0., panel.fade(0.), panel, vec2(1., 0.));
     ui.painter().gradient(edge(a.left()), 0., panel.fade(left), panel.fade(0.), vec2(1., 0.));
     ui.clip = clip
-}
-/// The outlined button for an artist, `right` aligned. Returns its width and whether it was pressed.
-fn follow_button(ui: &mut Ui, key: impl Hash, right: f32, mid: f32, on: bool) -> (f32, bool) {
-    let label = if on { tr("Following") } else { tr("Follow") };
-    let w = ui.ctx.measure(label, SMALL, Weight::Bold).x + 28.8;
-    let a = rect(right - w, mid - 14.4, w, 28.8);
-    let (r, h) = hit(ui, key, a, label);
-    ui.painter().stroke(a.expand(h * 0.5), Corner::Capsule, 1., muted_color().fade(0.8).lerp(text_color(), h));
-    center(ui, a, label, SMALL, Weight::Bold, WHITE);
-    (w, r.clicked())
 }
 /// Where the menu button of a row is.
 fn row_menu(b: Rect) -> Rect {
@@ -463,7 +452,7 @@ impl Desk {
         let bio = strip_html(&p.bio);
         let bio = (!bio.is_empty()).then(|| clamp(ui, &bio, SMALL, Weight::Regular, w - 2. * PAD, 3));
         let on = self.saved(&p.uri);
-        let button = ui.ctx.measure(if on { tr("Following") } else { tr("Follow") }, SMALL, Weight::Bold).x + 28.8;
+        let button = follow_width(ui, on);
         let listeners = tf("{count} monthly listeners", &[("count", &format_count(p.monthly_listeners))]);
         // In a narrow panel this takes more than one line.
         let listeners = clamp(ui, &listeners, TEXT, Weight::Regular, w - 2. * PAD - button - 10., 3);
@@ -482,7 +471,7 @@ impl Desk {
             self.open_artist_modal(&p.uri, ui.ctx.time)
         }
         let b = sub(a, PAD, photo, w - 2. * PAD, 81.);
-        if follow_button(ui, "follow", b.right(), b.top() + 55.7 + more * 0.5, on).1 {
+        if follow_button(ui, "follow", vec2(b.right(), b.top() + 55.7 + more * 0.5), true, on).1 {
             self.follow(ui.ctx, p, !on)
         }
         let name = ui.ctx.measure(&p.name, TEXT, Weight::Bold).x.min(b.width() - 24.);
@@ -522,7 +511,7 @@ impl Desk {
             let mut w = b.width();
             if let Some(Page::Artist(page)) = lead.filter(|l| matches!(l, Page::Artist(p) if Some(p.uri.as_str()) == uri)) {
                 let on = self.saved(&page.uri);
-                let (size, pressed) = follow_button(ui, ("credit-follow", n), b.right(), b.top() + 21., on);
+                let (size, pressed) = follow_button(ui, ("credit-follow", n), vec2(b.right(), b.top() + 21.), true, on);
                 if pressed {
                     self.follow(ui.ctx, page, !on)
                 }

@@ -346,6 +346,12 @@ impl LibraryView {
         (Self::CompactGrid, "Compact grid", Icon::GridSmall),
         (Self::Grid, "Default grid", Icon::Grid),
     ];
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::List if css::spotify() => Icon::Listing,
+            _ => Self::ALL[self as usize].2,
+        }
+    }
 }
 /// Order of the library. Pinned entries stay on top in all of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -767,6 +773,7 @@ pub struct View {
     pub strip_drag: Option<StripDrag>,
     pub strip_inertia: Option<StripInertia>,
     /// The line of buttons in the head of a list, where the Spotify version puts its sort order.
+    /// What the buttons in the head of a page leave of their line.
     pub head_actions: Rect,
     /// What the sidebar showed last, and what fades out of it since `pane_at`.
     pub pane_seen: Option<Pane>,
@@ -1070,23 +1077,11 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 }
 
 fn ago_key(lang: Language, n: i64, unit: &str) -> String {
-    let one = match lang {
-        Language::Russian => n % 10 == 1 && n % 100 != 11,
-        _ => n == 1,
-    };
-    let few = matches!(lang, Language::Russian | Language::Polish) && {
-        let last = n % 10;
-        let last2 = n % 100;
-        (2..=4).contains(&last) && !(12..=14).contains(&last2)
-    };
-    if one {
-        format!("{{count}} {unit} ago")
-    } else if few {
-        format!("{{count}} {unit}s few ago")
-    } else if matches!(lang, Language::Russian | Language::Polish) {
-        format!("{{count}} {unit}s many ago")
-    } else {
-        format!("{{count}} {unit}s ago")
+    match i18n::plural(lang, n.unsigned_abs()) {
+        i18n::Plural::One => format!("{{count}} {unit} ago"),
+        i18n::Plural::Few => format!("{{count}} {unit}s few ago"),
+        i18n::Plural::Many if matches!(lang, Language::Russian | Language::Polish) => format!("{{count}} {unit}s many ago"),
+        i18n::Plural::Many => format!("{{count}} {unit}s ago"),
     }
 }
 

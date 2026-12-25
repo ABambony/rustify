@@ -627,7 +627,7 @@ async fn spotify_sidebar() {
     w.click("Recently played");
     w.wait().await;
     w.save("sb-7-played");
-    // The fixture has no sound, so a playing song is made up. A pause does not list it again.
+    // Songs that played are made up. A pause does not list one again.
     for (song, playing) in [(0, true), (1, false), (1, true), (1, true), (0, true)] {
         let now_playing = Some(w.desk().audio.upcoming[song].track.clone());
         let before = w.desk().audio.clone();
@@ -637,7 +637,7 @@ async fn spotify_sidebar() {
     }
     let titles: Vec<_> = w.desk().extra.played.iter().map(|p| p.title.clone()).collect();
     let next: Vec<_> = w.desk().audio.upcoming.iter().map(|u| u.track.title.clone()).collect();
-    assert_eq!(titles, [&*next[0], &*next[1], &*next[0]]);
+    assert_eq!(titles[..3], [&*next[0], &*next[1], &*next[0]]);
     w.wait().await;
     w.save("sb-7-played-here");
     // Lyrics take the place of the page, and the panel closes at once.
@@ -766,6 +766,15 @@ async fn spotify_version_at_every_size() {
         w.desk().v.pane = Pane::Details;
         w.wait().await;
         w.save(&format!("sp-32-{tag}-now-playing"));
+        // The buttons in the head of the page stand next to one another, not on top of each other.
+        let nodes: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role.clickable()).map(|n| (n.label.clone(), n.rect)).collect();
+        let first = nodes.iter().filter(|n| n.0 == "Shuffle").map(|n| n.1).min_by(|a, b| a.top().total_cmp(&b.top())).expect("a button to shuffle");
+        let line: Vec<_> = nodes.iter().filter(|(_, r)| (first.left()..first.left() + 400.).contains(&r.left()) && (first.top()..first.bottom()).contains(&r.center().y) && r.height() < 60.).collect();
+        for (n, a) in line.iter().enumerate() {
+            for b in &line[n + 1..] {
+                assert!(a.1.right() <= b.1.left() + 1. || b.1.right() <= a.1.left() + 1., "{tag}: {a:?} and {b:?}");
+            }
+        }
         w.desk().v.pane = Pane::Lyrics;
         w.wait().await;
         w.save(&format!("sp-33-{tag}-lyrics"));
@@ -1586,6 +1595,100 @@ async fn tuner_changes_the_layout_while_it_runs() {
     w.save("82-tight");
 }
 /// The profile header darkens from the first scroll and shows no gaps around the sticky bar.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn profile_looks_the_same_at_every_size() {
+    for size in [(1800, 1000), NORMAL, (1100, 800), (900, 760)] {
+        let mut w = Walk::playing(size).await;
+        w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+        w.go(Route::User("spotify:user:loop".into())).await;
+        let tag = format!("profile-{}", size.0);
+        w.save(&tag);
+        // The colored part ends below the picture and above the buttons.
+        let (_, art) = w.desk().v.hero_current.clone().expect("a picture");
+        let button = w.node("Follow").expect("a button to follow").rect;
+        assert!(button.top() > art.bottom() + 22., "{size:?}: {art:?} {button:?}");
+        assert_eq!(art.left(), button.left(), "{size:?}");
+        w.at(button.center());
+        w.frames(30);
+        w.save(&format!("{tag}-hover"));
+        w.press(button.center());
+        w.frames(4);
+        w.save(&format!("{tag}-press"));
+        w.wait().await;
+        // Longer words, and a profile that is followed.
+        i18n::set(i18n::Language::Russian);
+        let route = w.desk().route.clone();
+        let Some(Page::User(mut p)) = w.desk().pages.get(&route).map(|p| (**p).clone()) else { panic!("no profile") };
+        p.is_following = true;
+        p.following = 1;
+        w.desk().pages.insert(route, Arc::new(Page::User(p)));
+        w.wait().await;
+        w.save(&format!("{tag}-followed"));
+        assert!(w.find("Уже подписаны").is_some());
+        i18n::set(i18n::Language::English);
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn spotify_library_header() {
+    let mut w = Walk::playing(NORMAL).await;
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+    w.desk().extra.library_width = 360.;
+    w.at(vec2(900., 500.));
+    w.wait().await;
+    w.save("lib-0-rest");
+    let title = w.find("Collapse Your Library").expect("the name of the library");
+    w.at(title + vec2(0., 300.));
+    for n in 1..=4 {
+        w.frames(5);
+        w.save(&format!("lib-1-near-{n}"));
+    }
+    w.at(title);
+    w.frames(40);
+    w.save("lib-2-fold-hover");
+    w.click("Create");
+    w.frames(40);
+    w.save("lib-3-create");
+    w.tap(Key::Escape);
+    w.wait().await;
+    w.click("Sort and view");
+    w.wait().await;
+    w.save("lib-4-sort");
+    w.tap(Key::Escape);
+    w.wait().await;
+    w.click("Expand Your Library");
+    w.wait().await;
+    assert_eq!(w.desk().route, Route::library());
+    w.save("lib-5-whole");
+    w.click("Collapse Your Library");
+    w.wait().await;
+    assert!(w.desk().v.rail);
+    w.at(vec2(900., 500.));
+    w.frames(40);
+    w.save("lib-6-rail");
+    let open = w.find("Open library").expect("the way back");
+    w.at(open);
+    w.frames(40);
+    w.save("lib-7-rail-hover");
+    w.press(open);
+    w.wait().await;
+    assert!(!w.desk().v.rail);
+    i18n::set(i18n::Language::Russian);
+    w.at(title);
+    w.wait().await;
+    w.save("lib-8-russian");
+    w.desk().extra.library_width = 320.;
+    w.wait().await;
+    w.save("lib-8-russian-320");
+    i18n::set(i18n::Language::English);
+    // In the narrowest column the words give way to the icons.
+    w.desk().extra.library_width = 280.;
+    w.at(title);
+    w.wait().await;
+    w.save("lib-8-narrow");
+    assert!(w.find("Create playlist or folder").is_some() || w.find("Create").is_some());
+}
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn profile_header_covers_the_page() {

@@ -30,11 +30,11 @@ impl Change {
         match self {
             Like(_, true) => tr("Added to Liked Songs"),
             Like(_, false) => tr("Removed from Liked Songs"),
-            Save(i, true) if i.kind == LibraryKind::Artist => tr("Following"),
+            Save(i, true) if i.kind == LibraryKind::Artist => tr("Following|done"),
             Save(i, false) if i.kind == LibraryKind::Artist => tr("Unfollowed"),
             Save(_, true) => tr("Saved to Your Library"),
             Save(_, false) => tr("Removed from Your Library"),
-            Follow(_, true) => tr("Following"),
+            Follow(_, true) => tr("Following|done"),
             Follow(_, false) => tr("Unfollowed"),
             Pin(_, true) => tr("Pinned"),
             Pin(_, false) => tr("Unpinned"),
