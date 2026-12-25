@@ -118,6 +118,8 @@ A color theme has none, and only names colors:
 - `@base` is `glass` for Liquid Glass or `spotify` for Spotify. The theme is only shown on this version.
 - `@colors` is for a theme that comes with a color theme from the gallery: the name of its file without
   `.css`.
+- `@needs` is only for a file that uses something the last release does not have yet: the version that
+  has it, such as `0.3.0`. Older ones then ask for an update instead of showing half of the theme.
 
 **The colors a theme comes with.** There are three ways, and the author decides:
 
@@ -131,9 +133,9 @@ for them. Listeners can still choose another color theme: it takes the place of 
 and the shape stays.
 
 **The background.** In Liquid Glass the blurred cover of the song lies over the background of a theme by
-default. **Background of the window > From the theme** on the Themes page shows the one of the theme. In
-the Spotify version the gaps between the panels have the color of `--bg-top`, and the panels that of
-`--surface-bg` over it.
+default. **Background of the window > From the theme** on the Themes page shows the one of the theme, or a
+dark violet one when the theme has none. In the Spotify version the gaps between the panels have the color
+of `--bg-top`, and the panels that of `--surface-bg` over it.
 
 Save the file in the themes folder. It appears on the Themes page at once: **Use theme** puts a theme on,
 and a press on a color theme does the same. From then on the app changes with every save. The page of the
