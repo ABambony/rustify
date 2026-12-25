@@ -789,7 +789,13 @@ impl Desk {
             self.toggle()
         } else {
             self.v.recent_start = Some((ts[idx].uri.clone(), now));
-            self.start(name, u, ts, idx)
+            if u.is_empty() {
+                // Results of a search only share a word in their names. Alone, the song is followed
+                // by music like it.
+                self.single(&ts[idx])
+            } else {
+                self.start(name, u, ts, idx)
+            }
         }
     }
     pub fn selected_tracks_in(&self, list: &Rows) -> Vec<Track> {

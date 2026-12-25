@@ -555,7 +555,7 @@ impl QueueModel {
     }
 
     pub fn set_single(&mut self, track: Track) {
-        self.set_context("Single".into(), String::new(), vec![track], 0);
+        self.set_context(track.title.clone(), String::new(), vec![track], 0);
     }
 
     fn append_dj(&mut self, revision: u64, tracks: Vec<Track>) {

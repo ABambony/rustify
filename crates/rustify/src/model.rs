@@ -167,7 +167,7 @@ impl Page {
             Self::Show(p, ts) => (&p.show.name, &p.show.uri, ts),
             Self::Track(t) => (&t.title, &t.uri, std::slice::from_ref(t)),
             Self::Files(ts) => (tr("Local Files"), LOCAL, ts),
-            Self::Search(s) => (tr("Search"), "", &s.tracks),
+            // The results of a search are no list to listen to.
             _ => return None,
         })
     }
