@@ -1,0 +1,82 @@
+name: Isolated rust-glass Windows QA
+on:
+  push:
+    branches: ['qa/isolated-rust-glass-windows-20261225']
+permissions:
+  contents: read
+jobs:
+  framework:
+    if: ${{ github.repository == 'ABambony/rustify' && github.ref == 'refs/heads/qa/isolated-rust-glass-windows-20261225' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Checkout isolated source tree
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Validate scope and source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force qa-evidence | Out-Null
+          $tracked = @(git ls-files)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect tracked source' }
+          $unexpected = @($tracked | Where-Object { $_ -notmatch '^(src/|examples/native_smoke\.rs$|Cargo\.toml$|Cargo\.lock$|GUIDE\.md$|README\.md$|LICENSE-(APACHE|MIT)$|QA_SCOPE\.md$|\.github/workflows/windows-framework-qa\.yml$)' })
+          if ($unexpected.Count -ne 0) { throw 'Isolated tree has unexpected content' }
+          $actual = (git rev-parse HEAD:src).Trim()
+          if ($actual -ne 'c7383719bb6d22ee7ac2cd4bb4e72e76f8ba8bcb') { throw 'Source tree mismatch' }
+          if (Select-String -Quiet -Path Cargo.lock -Pattern '^name = "(rustify[^"]*|librespot[^"]*|spotify[^"]*)"$') { throw 'Non-framework dependency detected' }
+          @(
+            'Scope: independent Rust graphics framework only; no service integration.'
+            "Source commit: e94676ac967fa34ca349b3aa53109e76935d448f"
+            "Source subtree: 84f0f8744db2e726905e4e837538483bddccbd17"
+            "Source src tree: $actual"
+            "Checkout: $(git rev-parse HEAD)"
+            "Lock SHA256: $((Get-FileHash Cargo.lock -Algorithm SHA256).Hash)"
+            "Windows: $([Environment]::OSVersion.Version)"
+            "Session: $([System.Diagnostics.Process]::GetCurrentProcess().SessionId)"
+            "UserInteractive: $([Environment]::UserInteractive)"
+            "$(rustc --version)"
+            "$(cargo --version)"
+          ) | Tee-Object -FilePath qa-evidence/scope.txt
+      - name: Resolve only pinned framework dependencies
+        shell: pwsh
+        run: |
+          cargo fetch --locked 2>&1 | Tee-Object -FilePath qa-evidence/fetch.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency resolution failed; no unpinned fallback' }
+      - name: Execute framework tests and native HWND/resize fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          cargo test --locked --offline --lib -- --test-threads=1 2>&1 | Tee-Object -FilePath qa-evidence/unit.txt
+          $unit = $LASTEXITCODE
+          cargo build --locked --offline --example native_smoke 2>&1 | Tee-Object -FilePath qa-evidence/native-build.txt
+          $build = $LASTEXITCODE
+          $native = 125
+          if ($build -eq 0) {
+            $env:RUST_GLASS_TRACE = Join-Path $PWD 'qa-evidence/native-frame-trace.txt'
+            & .\target\debug\examples\native_smoke.exe 2>&1 | Tee-Object -FilePath qa-evidence/native.txt
+            $native = $LASTEXITCODE
+            Remove-Item Env:RUST_GLASS_TRACE -ErrorAction SilentlyContinue
+            if ($native -eq 0 -and -not (Select-String -Quiet -Path qa-evidence/native.txt -Pattern 'NATIVE_RESIZE_PASS')) { $native = 126 }
+          }
+          cargo test --locked --offline --lib headless::tests::a_window_looks_the_same_after_it_was_closed -- --ignored --exact --nocapture 2>&1 | Tee-Object -FilePath qa-evidence/gpu-window.txt
+          $headlessA = $LASTEXITCODE
+          cargo test --locked --offline --lib text::tests::icon_edges_survive_atlas_reuse -- --ignored --exact --nocapture 2>&1 | Tee-Object -FilePath qa-evidence/gpu-icon.txt
+          $headlessB = $LASTEXITCODE
+          @("FRAMEWORK_UNIT=$unit","NATIVE_BUILD=$build","NATIVE_WINDOW_RESIZE=$native","GPU_RESOURCE_ROUNDTRIP=$headlessA","GPU_ICON_ATLAS=$headlessB") | Tee-Object -FilePath qa-evidence/summary.txt
+          if ($unit -ne 0 -or $build -ne 0 -or $native -ne 0 -or $headlessA -ne 0 -or $headlessB -ne 0) { exit 1 }
+      - name: Upload synthetic QA logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-glass-windows-qa-evidence
+          path: qa-evidence/
+          retention-days: 7
+          if-no-files-found: warn
