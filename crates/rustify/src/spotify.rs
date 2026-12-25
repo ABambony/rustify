@@ -104,7 +104,8 @@ impl Desk {
             s.right() - reserved
         };
         let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) };
-        self.v.floating = [Rect { min: vec2(0., bottom), max: s.max }, if covers && pane_mode && !mix_editor { side } else { Rect::default() }];
+        let over = if covers && pane_mode && !mix_editor { side } else { Rect::default() };
+        self.v.floating = [Rect { min: vec2(0., bottom), max: s.max }, over, Rect::default(), Rect::default()];
 
         if expand < 0.999 {
             self.top_bar(ctx, rect(0., strip, s.width(), TOP), 1. - expand);
@@ -336,6 +337,7 @@ impl Desk {
         })
     }
     fn spotify_shelf(&mut self, ui: &mut Ui) {
+        self.v.liked_apart = false;
         let a = ui.available();
         let w = a.width() - 32.;
         let shift = self.spotify_download_header(ui, a);
@@ -411,6 +413,7 @@ impl Desk {
         self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 40.), max: a.max }, false)
     }
     fn spotify_rail(&mut self, ui: &mut Ui) {
+        self.v.liked_apart = false;
         let a = ui.available();
         let b = sub(a, a.width() * 0.5 - 20., 12., 40., 40.);
         let (r, h) = hit(ui, "unfold", b, tr("Open library"));
@@ -500,7 +503,7 @@ impl Desk {
         }
         // The volume slider takes 134 more pixels from the right-hand tools, so
         // only draw it when the timeline still clears them by a small gap.
-        let loud = w - 348. - (w + mid) * 0.5 >= 8.;
+        let loud = w - 382. - (w + mid) * 0.5 >= 8.;
         let mut x = w - 44.;
         self.more_button(ui, sub(a, x, 23., 34., 34.), loud);
         x -= 34.;
@@ -511,6 +514,8 @@ impl Desk {
                 self.full_screen()
             }
         }
+        x -= 34.;
+        self.mini_button(ui, sub(a, x, 23., 34., 34.));
         if loud {
             x -= 134.;
             self.volume(ui, sub(a, x, 23., 128., 34.))

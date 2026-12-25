@@ -462,10 +462,8 @@
  "Right-click a song to queue it": "Kliknij utwór prawym przyciskiem, aby dodać go do kolejki",
  "Rustify keeps playing and waits in the tray.": "Rustify dalej gra i czeka w zasobniku.",
  "Rustify {version} is independent of Spotify AB.": "Rustify {version} jest niezależny od Spotify AB.",
- "Search Spotify": "Szukaj w Spotify",
  "Search for one and add it from its menu": "Wyszukaj utwór i dodaj go z jego menu",
  "Search in Library": "Szukaj w bibliotece",
- "Search library and Spotify": "Szukaj w bibliotece i Spotify",
  "Seek": "Przewijanie",
  "Show all {count} songs": "Pokaż wszystkie utwory ({count})",
  "Show covers only": "Pokaż tylko okładki",
@@ -768,5 +766,14 @@
  "{count} Follower": "{count} obserwujący",
  "{count} Followers|few": "{count} obserwujących",
  "{count} Following|one": "{count} obserwowany",
- "{count} Following|few": "{count} obserwowanych"
+ "{count} Following|few": "{count} obserwowanych",
+ "Glass": "Szkło",
+ "Clear|glass": "Przejrzyste",
+ "Default|glass": "Zwykłe",
+ "Tinted|glass": "Matowe",
+ "Transparency": "Przezroczystość",
+ "Blur": "Rozmycie",
+ "Refraction": "Załamanie światła",
+ "Edge highlights": "Refleksy na krawędziach",
+ "Rounded corners": "Zaokrąglenie rogów"
 }

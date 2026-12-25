@@ -55,9 +55,12 @@ impl Default for Look {
     }
 }
 impl Look {
-    pub fn of(skin: Skin) -> Self {
+    pub fn of(skin: Skin, glass: &glass::GlassStyle) -> Self {
         match skin {
-            Skin::Glass => Self::default(),
+            Skin::Glass => {
+                let usual = Self::default();
+                Self { radius: glass.radius().unwrap_or(usual.radius), ..usual }
+            }
             Skin::Spotify => Self { radius: 8., gap: 8., side: 320., row: 50., card: 155., space: 20., ..Self::default() },
         }
     }

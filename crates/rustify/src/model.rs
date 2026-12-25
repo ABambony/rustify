@@ -547,6 +547,7 @@ pub struct Extras {
     /// Element color overrides shared by both interface versions.
     #[serde(default)]
     pub colors: crate::css::ThemeColors,
+    pub glass: glass::GlassStyle,
     pub skip_dj_speech: bool,
     #[serde(default)]
     pub dj_access: Option<bool>,
@@ -770,6 +771,8 @@ pub struct View {
     pub library_open: bool,
     /// The window is too narrow for the library to open at all, as in a small tile.
     pub library_stuck: bool,
+    /// The column has Liked Songs above the list, so that leaves them out.
+    pub liked_apart: bool,
     /// Where the edge of the library was drawn, and how far it is dragged, past limits too.
     pub library_edge: Rect,
     pub library_pull: f32,
@@ -781,8 +784,8 @@ pub struct View {
     pub home_prev: Option<HomeData>,
     pub home_dir: f32,
     pub home_at: f64,
-    /// Glass that floats over the page: the player, and the search field of the rail.
-    pub floating: [Rect; 2],
+    /// Glass that floats over the page: the player, and the parts of the line above the page.
+    pub floating: [Rect; 4],
     /// How far the page is scrolled.
     pub page_scroll: f32,
     /// Horizontal shelf being dragged, and the momentum after letting go.
@@ -1141,11 +1144,12 @@ pub fn format_added_at(iso: &str) -> String {
 
 pub fn sidebar_index(route: &Route) -> Option<usize> {
     match route {
-        Route::Search(_) => Some(0),
-        Route::Home(_) => Some(1),
-        Route::Recents(_) => Some(2),
-        Route::Files => Some(3),
-        Route::Library(_) => Some(4),
+        Route::Home(_) => Some(0),
+        Route::Search(_) => Some(1),
+        Route::Library(_) => Some(2),
+        Route::Item(u, _) if u == LIKED => Some(3),
+        Route::Recents(_) => Some(4),
+        Route::Files => Some(5),
         _ => None,
     }
 }
