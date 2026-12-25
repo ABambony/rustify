@@ -19,6 +19,7 @@ impl App for Demo {
         zoom(self.0.extra.zoom).min(self.2)
     }
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
+        self.0.pump_hotkeys(ctx);
         self.0.tick(ctx);
         self.0.shell(ctx, self.1);
         self.0.copy_debug_info(ctx, None, info);
@@ -2629,6 +2630,93 @@ async fn keys_of_the_listener() {
         w.go(Route::Settings).await;
         w.scroll_to(&format!("{}, {}", tr("Play or pause"), tr("Space")), 200.).await;
         w.save(&format!("93-keys-{}", size.0));
+        crate::i18n::set(crate::i18n::Language::English);
+    }
+}
+
+/// Keys for other windows are a list of their own, which says what the system made of them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn keys_for_other_windows() {
+    use crate::hotkeys::{Hotkeys, Status};
+    use crate::shortcuts::Action;
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(Route::Settings).await;
+    w.scroll_to("Shortcuts in other windows", 200.).await;
+    w.save("94-other");
+    assert!(w.node("Play or pause, Ctrl+Alt+Shift+Space").is_none() && w.desk().hotkeys.is_none());
+    w.click("Shortcuts in other windows");
+    w.wait().await;
+    w.save("94-other-on");
+    assert!(w.node("Play or pause, Ctrl+Alt+Shift+Space").is_some() && w.desk().hotkeys.is_some());
+
+    w.click("Mute, No keys");
+    w.frames(2);
+    assert!(w.desk().hotkeys.is_none(), "the old keys come here while new ones are pressed");
+    w.tap(Key::Char('m'));
+    w.frames(3);
+    w.save("94-other-more");
+    assert!(w.desk().v.recording.is_some(), "a letter alone is for typing");
+    w.events(&[E::Modifiers(Modifiers { ctrl: true, command: true, shift: true, ..Default::default() }), E::Place('1'), E::Key(Key::Char('!'))]);
+    w.events(&[E::Modifiers(Modifiers::default())]);
+    w.wait().await;
+    assert!(w.node("Mute, Ctrl+Shift+1").is_some() && w.desk().v.recording.is_none() && w.desk().hotkeys.is_some());
+    // The same keys in the window stay as they are.
+    w.click("Next track, Ctrl+Alt+Shift+→");
+    w.key(Key::Right, true, false);
+    w.wait().await;
+    w.save("94-other-changed");
+    assert_eq!(w.host.ctx.access_nodes().iter().filter(|n| n.label == "Next track, Ctrl+→").count(), 2);
+    w.scroll_to("Default keys", 500.).await;
+    w.click("Default keys");
+    w.wait().await;
+    assert!(w.node("Default keys").is_none() && w.node("Mute, No keys").is_some());
+
+    let bound = vec![(Action::GlobalPlay, "Ctrl+Alt+Shift+Space".to_owned()), (Action::GlobalMute, "Meta+M".to_owned())];
+    let lines = |w: &Walk| w.node("Mute, No keys").is_some() || w.node("Mute, Meta+M").is_some();
+    for (n, (status, shown)) in [
+        (Status::Ready { taken: vec![Action::GlobalPlay, Action::GlobalNext] }, true),
+        (Status::Desktop(bound), true),
+        (Status::Waiting, false),
+        (Status::Refused, false),
+        (Status::Missing, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.desk().hotkeys = Some(Hotkeys::fake(status));
+        w.wait().await;
+        w.scroll_to("Shortcuts in other windows", 200.).await;
+        w.save(&format!("94-other-status-{n}"));
+        assert_eq!(lines(&w), shown, "{n}");
+        if n == 1 {
+            assert!(w.node("Next track, No keys").is_some());
+            w.click("Mute, Meta+M");
+            w.wait().await;
+            assert!(w.desk().v.recording.is_none(), "they are changed at the desktop");
+        }
+    }
+    w.desk().hotkeys = Some(Hotkeys::fake(Status::Ready { taken: vec![] }));
+    for (n, query) in ["mute", "other windows"].into_iter().enumerate() {
+        w.desk().v.settings_query = query.into();
+        w.wait().await;
+        w.save(&format!("94-other-search-{n}"));
+        assert!(w.node("Mute, No keys").is_some());
+        let switch = w.node("Shortcuts in other windows").is_some_and(|n| n.role == Role::Switch);
+        assert_eq!((w.node("Mute, M").is_some(), switch), (n == 0, n == 1));
+    }
+    for (n, size) in [SMALL, WIDE].into_iter().enumerate() {
+        let mut w = Walk::playing(size).await;
+        if n == 1 {
+            w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+        }
+        crate::i18n::set(crate::i18n::Language::Russian);
+        w.desk().extra.hotkeys = true;
+        w.go(Route::Settings).await;
+        w.scroll_to(tr("Shortcuts in other windows"), 200.).await;
+        w.desk().hotkeys = Some(Hotkeys::fake(Status::Ready { taken: vec![Action::GlobalLouder] }));
+        w.wait().await;
+        w.save(&format!("94-other-{}", size.0));
         crate::i18n::set(crate::i18n::Language::English);
     }
 }

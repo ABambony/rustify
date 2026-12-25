@@ -1603,19 +1603,6 @@ impl Desk {
                 },
             )
         }
-        if cfg!(windows) {
-            if self.setting_switch(ui, tr("Shortcuts in other windows"), self.extra.hotkeys) {
-                self.extra.hotkeys ^= true;
-                self.save()
-            }
-            if self.extra.hotkeys {
-                let taken = self.hotkeys.as_ref().map(|h| h.taken.join(", ")).filter(|keys| !keys.is_empty());
-                match taken {
-                    Some(keys) => note(ui, &tf("Used by another program: {keys}", &[("keys", &keys)])),
-                    None => note(ui, tr("Ctrl+Alt+Shift with Space plays or pauses, with ← and → changes the track, with ↑ and ↓ the volume")),
-                }
-            }
-        }
         if self.setting_switch(ui, tr("Spotify Connect (beta)"), !self.extra.no_connect) {
             self.extra.no_connect ^= true;
             self.connect.enable(!self.extra.no_connect);
@@ -1885,16 +1872,7 @@ impl Desk {
             }
         }
         if !searching { group(ui, tr("Keyboard")); }
-        let mut actions: Vec<_> = shortcuts::Action::all().collect();
-        if searching {
-            actions.retain(|a| settings_hit_any(&q, &[a.label(), &self.extra.shortcuts.label(*a), "Keyboard", "Keyboard shortcuts"]));
-        }
-        if !actions.is_empty() {
-            if searching {
-                settings_mark();
-            }
-            self.shortcut_lines(ui, &actions)
-        }
+        self.shortcut_settings(ui, &q);
         if !searching { group(ui, tr("About Rustify")); }
         if !searching || settings_hit_any(&q, &["About Rustify", "debug", "update", "license", "version", "bug"]) {
             if searching {

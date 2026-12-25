@@ -1416,6 +1416,13 @@ impl Art {
         }
         *self = Self::default();
     }
+    /// For when all images are gone with what drew them. What is shown next comes back from the disk.
+    pub fn sleep(&mut self) {
+        self.images = HashMap::new();
+        self.full.clear();
+        self.bytes = 0;
+        (self.wall, self.previous) = (None, None)
+    }
     /// Keeps only what the last frame showed.
     pub fn rest(&mut self, ctx: &mut Context) {
         for e in self.images.values_mut() {

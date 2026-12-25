@@ -180,13 +180,37 @@ mod frames {
             s.frames(60);
             assert!(s.host.ctx.access_nodes().iter().any(|n| n.label == "Request canceled."));
 
-            // The line of ideas goes to its end and back.
+            // The line of ideas unfolds, and is a line again after a second press at the same place.
             let more = s.node("More requests").center();
-            for n in 0..3 {
+            let (tall, line) = (s.app.0.dj.bounds.height(), s.node("Let DJ pick"));
+            for (way, label) in [("open", "Show less"), ("shut", "More requests")] {
                 s.press(more);
-                s.frames(40);
-                s.save(&format!("ideas-{n}"));
+                for n in 0..7 {
+                    s.save(&format!("ideas-{way}-{n}"));
+                    s.frames(4);
+                }
+                s.frames(60);
+                s.host.step(&mut s.app, 1. / 60., &[E::PointerMoved(vec2(4., 4.))]);
+                s.frames(20);
+                s.save(&format!("ideas-{way}-9"));
+                assert!((s.node(label).center() - more).length() < 0.6, "{tag}");
+                let grown = s.app.0.dj.bounds.height() - tall;
+                assert!(if way == "open" { grown > 40. } else { grown.abs() < 0.6 }, "{tag} {way}: {grown}");
             }
+            assert!((s.node("Let DJ pick").min - line.min).length() < 0.6, "{tag}");
+            // One of those the line does not show is asked for like any other.
+            s.press(more);
+            s.frames(60);
+            let idea = s.node("Play my old favorites").center();
+            s.press(idea);
+            assert!(s.app.0.dj.waiting() && !s.app.0.dj.more, "{tag}");
+            s.wait();
+            for n in 0..6 {
+                s.save(&format!("ideas-ask-{n}"));
+                s.frames(5);
+            }
+            s.app.0.dj.cancel();
+            s.frames(60);
             s.press(button);
             assert!(!s.app.0.dj.open);
             for n in 0..4 {
@@ -253,6 +277,11 @@ mod frames {
             let mut s = Shot::new(&format!("{language:?}"), Skin::Glass, (440, 600), 1.).await;
             i18n::set(language);
             s.app.0.open_dj();
+            s.frames(90);
+            s.app.0.dj.more = true;
+            s.frames(90);
+            s.save("ideas");
+            s.app.0.dj.more = false;
             s.frames(90);
             s.save("hello");
             let now = s.host.ctx.time;

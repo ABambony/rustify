@@ -2205,26 +2205,6 @@ impl Desk {
             }
         }
     }
-    /// Runs what was pressed in other windows, and takes or frees the keys when the setting changed.
-    pub fn pump_hotkeys(&mut self, ctx: &mut Context) {
-        if !self.extra.hotkeys {
-            self.hotkeys = None;
-            self.v.hotkeys_tried = false
-        } else if !self.v.hotkeys_tried {
-            self.v.hotkeys_tried = true;
-            self.hotkeys = hotkeys::Hotkeys::start(ctx.waker())
-        }
-        while let Some(hotkey) = self.hotkeys.as_ref().and_then(|h| h.next()) {
-            use hotkeys::Hotkey::*;
-            match hotkey {
-                Toggle => self.toggle(),
-                Next => self.skip(1),
-                Previous => self.skip(-1),
-                Louder => self.set_volume_active((self.audio.volume + 0.05).min(1.)),
-                Quieter => self.set_volume_active((self.audio.volume - 0.05).max(0.)),
-            }
-        }
-    }
     pub fn windows(&mut self, win: Option<&Window>) {
         let Some(w) = win else { return };
         if self.extra.no_keys {

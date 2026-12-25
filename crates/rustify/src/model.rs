@@ -573,7 +573,7 @@ pub struct Extras {
     #[serde(default)]
     pub language: Option<Language>,
     pub no_keys: bool,
-    /// Keys the listener gave to actions in the window.
+    /// Keys the listener gave to actions, in the window and in others.
     pub shortcuts: shortcuts::Shortcuts,
     /// Shortcuts that work in other windows too.
     #[serde(default)]
@@ -930,7 +930,8 @@ pub struct View {
     /// What `Desk::look` was made from.
     pub look_from: Option<(Skin, glass::GlassStyle, [Option<f32>; crate::css::SIZES.len()])>,
     pub media_tried: bool,
-    pub hotkeys_tried: bool,
+    /// The keys that other windows were asked for last, or `None` while they are off.
+    pub hotkeys_for: Option<hotkeys::Keys>,
     pub media_error: bool,
     pub stage: stage::Stage,
     pub loading_done: Option<f64>,
