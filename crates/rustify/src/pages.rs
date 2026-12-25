@@ -9,7 +9,7 @@ use std::hash::Hash;
 /// Lines of a table get no longer than this on a very wide window.
 const PAGE: f32 = 2200.;
 /// Settings and other pages of text and switches.
-const TEXT: f32 = 880.;
+pub const TEXT: f32 = 880.;
 /// Height of a page head, which is also its cover.
 const HEAD: f32 = 132.;
 const TIGHT_HEAD: f32 = 112.;
@@ -186,6 +186,7 @@ impl Desk {
         let covers = matches!((route, p), (Route::Home(_), _) | (_, Some(Page::Library(_) | Page::Search(..) | Page::Recent(_) | Page::Browse(_) | Page::User(_) | Page::Cards(_))));
         let draw = |ui: &mut Ui| match (route, p) {
             (Route::Settings, _) => self.settings(ui),
+            (Route::Themes, _) => self.themes_page(ui),
             (Route::Home(id), _) => self.home(ui, route, id, p),
             (_, None) => self.pending(ui, route),
             (Route::Recents(from), Some(Page::Recent(r))) => self.recents(ui, *from, r),
