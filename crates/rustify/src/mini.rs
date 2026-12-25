@@ -44,6 +44,13 @@ fn fit_placement(mut p: Placement, monitor: Placement, margin: u32) -> Placement
     p
 }
 
+/// The same size in points on a monitor of another scale.
+fn rescale(mut p: Placement, by: f64) -> Placement {
+    p.width = (f64::from(p.width) * by).round() as u32;
+    p.height = (f64::from(p.height) * by).round() as u32;
+    p
+}
+
 fn monitor_placement(m: &rust_glass::winit::monitor::MonitorHandle) -> Placement {
     let pos = m.position();
     let size = m.size();
@@ -69,16 +76,25 @@ fn fit_window_placement(w: &Window, mut p: Placement, monitor: Placement, margin
     p
 }
 fn request(w: &Window, p: Placement) {
+    let place = || {
+        if w.outer_position().is_ok() {
+            w.set_outer_position(PhysicalPosition::new(p.x, p.y));
+        }
+    };
+    // Windows scales a window that comes to a monitor with another scale. Moved while it is the
+    // smaller of the two, it is there as a whole before it gets its size.
+    let now = w.inner_size();
+    let grows = p.width > now.width || p.height > now.height;
+    if grows { place() }
     let _ = w.request_inner_size(PhysicalSize::new(p.width, p.height));
-    if w.outer_position().is_ok() {
-        w.set_outer_position(PhysicalPosition::new(p.x, p.y));
-    }
+    if !grows { place() }
 }
 
 struct Saved {
     normal: Placement,
     maximize: bool,
     monitor: Option<Placement>,
+    scale: f64,
 }
 
 /// Native geometry is kept only in memory; mini mode never alters preferences.
@@ -196,7 +212,7 @@ impl MiniWindow {
             self.last_normal.unwrap_or(current)
         };
         let normal_monitor = if maximize { self.last_normal_monitor.or(monitor) } else { monitor };
-        self.saved = Some(Saved { normal, maximize, monitor: normal_monitor });
+        self.saved = Some(Saved { normal, maximize, monitor: normal_monitor, scale });
         w.set_visible(true);
         w.set_minimized(false);
         w.set_maximized(false);
@@ -225,12 +241,14 @@ impl MiniWindow {
         w.set_window_level(WindowLevel::Normal);
         chrome::compact(w, false);
         let old_monitor = saved.monitor.and_then(|old| w.available_monitors()
-            .map(|m| monitor_placement(&m))
-            .find(|m| m.x == old.x && m.y == old.y));
-        let monitor = old_monitor.or_else(|| w.current_monitor().map(|m| monitor_placement(&m)));
+            .find(|m| m.position() == PhysicalPosition::new(old.x, old.y)));
+        // The scale of the monitor it goes to, which may not be the one it is on.
+        let target = old_monitor.clone().or_else(|| w.current_monitor());
+        let scale = target.as_ref().map_or_else(|| w.scale_factor(), |m| m.scale_factor()).max(0.25);
+        let monitor = target.as_ref().map(monitor_placement);
         let mut p = saved.normal;
+        if old_monitor.is_none() { p = rescale(p, scale / saved.scale); }
         if let Some(m) = monitor { p = fit_window_placement(w, p, m, 0); }
-        let scale = w.scale_factor().max(0.25);
         // Normal minima on supported screens. If a monitor is physically too
         // small avoid forcing larger than the fitted restore bounds.
         w.set_min_inner_size(Some(LogicalSize::new(
@@ -411,9 +429,7 @@ impl MiniLyricsCache{
             if let Some(path)=self.path.clone(){
                 let (tx,rx)=mpsc::channel();let work=path.clone();
                 std::thread::spawn(move||{
-                    let page=local_files::lyric_sidecar(&work)
-                        .and_then(|(timed,bytes)|lyrics::parse_lrc(timed,&bytes))
-                        .map(|l|Arc::new(Page::Lyrics(l)));
+                    let page=local_files::lyrics(&work).map(|l|Arc::new(Page::Lyrics(l)));
                     let _=tx.send(page);
                 });
                 self.worker=Some((path,rx));

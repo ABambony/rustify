@@ -798,9 +798,13 @@ pub struct View {
     pub menu_time: f64,
     pub menu_focus: bool,
     pub menu_exit: Option<menus::MenuExit>,
+    /// What the keyboard opened the menu from, which gets the focus back.
+    pub menu_from: Option<Id>,
     pub submenu: Option<menus::Submenu>,
     pub submenu_pos: Vec2,
     pub submenu_time: f64,
+    /// The line of the menu it belongs to.
+    pub submenu_from: Option<Id>,
     pub right_targets: Vec<(Rect, menus::Menu)>,
     /// How many of them belong to the page, and so lie under the player.
     pub page_targets: usize,
@@ -816,12 +820,19 @@ pub struct View {
     pub cache_bytes: Option<u64>,
     pub scanning: bool,
     pub rescan: bool,
+    /// The settings could not be written the last time.
+    pub unsaved: bool,
     pub error_serial: u64,
     pub empty_next_serial: u64,
     pub finished: u64,
     pub saved_at: f64,
     pub snapshot_ready: bool,
     pub last_presence: Option<(String, i64)>,
+    /// Whether Discord gets Rustify's own activity. The settings can be ahead of it, see
+    /// `Desk::discord_changed`.
+    pub own_presence: bool,
+    pub discord_changed: Option<std::time::Instant>,
+    pub discord_due: Option<std::time::Instant>,
     pub pending_play: Option<Route>,
     pub restore: Option<Route>,
     pub started: bool,
@@ -841,6 +852,7 @@ pub struct View {
     pub rendering_old: bool,
     pub search_history_open: bool,
     pub search_rect: Rect,
+    pub search_id: Option<Id>,
     pub history_searches: Vec<RecentItem>,
     pub history_loading: bool,
     pub history_at: f64,

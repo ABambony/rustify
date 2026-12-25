@@ -171,8 +171,9 @@ impl ScrollArea {
         self.show_inner(ui, |ui, visible| {
             let stride = row_height + ui.spacing;
             let top = (visible.min.y - inset).max(0.0);
-            let first = ((top / stride).floor() as usize).min(count);
-            let n = (visible.height() / stride).ceil() as usize + 2;
+            // One more on each side, so that Tab finds the row it scrolls to.
+            let first = ((top / stride).floor() as usize).saturating_sub(1).min(count);
+            let n = (visible.height() / stride).ceil() as usize + 3;
             let last = (first + n).min(count);
             ui.space(first as f32 * stride);
             let out = f(ui, first..last);

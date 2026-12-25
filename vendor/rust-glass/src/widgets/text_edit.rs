@@ -8,9 +8,9 @@ use crate::color::Color;
 use crate::context::{Cursor, HostCommand, Response, Sense};
 use crate::geometry::{Rect, vec2};
 use crate::icon::Icon;
-use crate::input::Key;
+use crate::input::{Key, Typed};
 use crate::material::{Corner, Glass};
-use crate::text::{TextLayout, TextStyle};
+use crate::text::TextStyle;
 use crate::ui::{Ui, Widget};
 
 /// Single or multi line text field with undo, selection, clipboard and input
@@ -31,6 +31,8 @@ struct Edit {
     anchor: usize,
     scroll: f32,
     blink: f64,
+    /// The word a double click has selected, while the button is held. Dragging adds whole words.
+    word: Option<(usize, usize)>,
 }
 
 impl Edit {
@@ -136,6 +138,12 @@ fn next_word(s: &str, i: usize) -> usize {
     s[i..].unicode_word_indices().next().map_or(s.len(), |w| i + w.0 + w.1.len())
 }
 
+/// The word at byte `i`.
+fn word_at(s: &str, i: usize) -> (usize, usize) {
+    let start = prev_word(s, next(s, i));
+    (start, next_word(s, start))
+}
+
 impl<'a> TextEdit<'a> {
     /// Creates a one line field that edits `text`.
     pub fn new(text: &'a mut String) -> Self {
@@ -190,6 +198,7 @@ impl Widget for TextEdit<'_> {
         if hist.known.as_deref() != Some(self.text.as_str()) {
             // Changed by the app: older steps would undo its change.
             hist = History { known: Some(self.text.clone()), ..Default::default() };
+            e.word = None;
         }
         let now = ui.ctx.time;
         if r.hovered {
@@ -227,12 +236,36 @@ impl Widget for TextEdit<'_> {
         }
         // While an input method composes, keys belong to it.
         let preedit = if r.focused && !self.password { ui.ctx.input.preedit.clone() } else { None };
-        if r.focused && preedit.is_none() {
-            let keys = ui.ctx.input.keys.clone();
-            let typed: String =
-                ui.ctx.input.text.chars().filter(|c| !c.is_control() || (multi && *c == '\n')).collect();
-            for (k, m) in keys {
+        if r.focused {
+            for typed in ui.ctx.input.typing() {
+                let (k, m) = match typed {
+                    Typed::Key(..) if preedit.is_some() => continue,
+                    Typed::Key(k, m) => (k, m),
+                    Typed::Text(t, pasted) => {
+                        let t: String = t.chars().filter(|c| !c.is_control() || (multi && *c == '\n')).collect();
+                        if !t.is_empty() {
+                            // A single character continues a run of typing; a space ends
+                            // the word, so the next one starts a new step.
+                            let one = !pasted && t.graphemes(true).count() == 1 && e.cursor == e.anchor;
+                            hist.record(if one { Kind::Insert } else { Kind::Other }, self.text, &e, now);
+                            e.replace(self.text, &t);
+                            hist.caret = e.cursor;
+                            if t.chars().all(char::is_whitespace) {
+                                hist.kind = Kind::None;
+                            }
+                            e.blink = now;
+                        }
+                        continue;
+                    }
+                };
                 e.blink = now;
+                // An arrow moves the caret to its own side.
+                let k = match k {
+                    Key::Left | Key::Right if !self.text.is_ascii() && ui.layout_text(self.text, &st).rtl(e.cursor) => {
+                        if k == Key::Left { Key::Right } else { Key::Left }
+                    }
+                    k => k,
+                };
                 let word = m.ctrl || m.alt;
                 // Only Command on macOS. Elsewhere the key for shortcuts is Control.
                 let edge = m.command && !m.ctrl;
@@ -290,6 +323,7 @@ impl Widget for TextEdit<'_> {
                             let kind = if e.range().1 - e.range().0 > 4 { Kind::Other } else { Kind::Delete };
                             hist.record(kind, self.text, &was, now);
                             e.replace(self.text, "");
+                            hist.caret = e.cursor;
                         }
                     }
                     Key::Enter if multi => {
@@ -299,6 +333,7 @@ impl Widget for TextEdit<'_> {
                     Key::Escape | Key::Enter => {
                         ui.ctx.set_focus(None);
                         r.focused = false;
+                        break;
                     }
                     Key::Char('a') if m.command => {
                         e.anchor = 0;
@@ -323,18 +358,9 @@ impl Widget for TextEdit<'_> {
                     _ => {}
                 }
             }
-            if !typed.is_empty() {
-                // A single character continues a run of typing; a space ends
-                // the word, so the next one starts a new step.
-                let one = !ui.ctx.input.pasted && typed.graphemes(true).count() == 1 && e.cursor == e.anchor;
-                let kind = if one { Kind::Insert } else { Kind::Other };
-                hist.record(kind, self.text, &e, now);
-                e.replace(self.text, &typed);
-                if typed.chars().all(char::is_whitespace) {
-                    hist.kind = Kind::None;
-                }
-                e.blink = now;
-            }
+        }
+        if before != *self.text {
+            e.word = None;
         }
 
         let shown =
@@ -358,14 +384,21 @@ impl Widget for TextEdit<'_> {
             && let Some(p) = r.pointer
         {
             let q = p - inner.min + if multi { vec2(0.0, e.scroll) } else { vec2(e.scroll, 0.0) };
-            e.cursor = from_shown(l.hit(q));
-            if r.pressed && !ui.ctx.input.modifiers.shift {
-                e.anchor = e.cursor;
+            let at = from_shown(l.hit(q));
+            if r.double_clicked {
+                e.word = Some(word_at(text_ref, at));
+            } else if r.pressed {
+                e.word = None;
+                if !ui.ctx.input.modifiers.shift {
+                    e.anchor = at;
+                }
             }
-        }
-        if r.double_clicked {
-            e.anchor = prev_word(text_ref, next(text_ref, e.cursor).max(e.cursor));
-            e.cursor = next_word(text_ref, e.anchor);
+            (e.anchor, e.cursor) = match e.word {
+                Some((start, end)) if at < start => (end, word_at(text_ref, at).0),
+                Some((start, end)) if at > end => (start, word_at(text_ref, at).1.max(at)),
+                Some(word) => word,
+                None => (e.anchor, at),
+            };
         }
 
         // The composition is drawn in place of the selection, underlined.
@@ -447,13 +480,13 @@ impl Widget for TextEdit<'_> {
         let text_color = s.text_color();
         let mut p = ui.painter();
         if composing.is_none() && sa != sb && f > 0.01 {
-            for (s0, s1, top, height) in spans(&l, sa, sb) {
+            for (s0, s1, top, height) in l.pieces(sa, sb) {
                 let sel = Rect { min: origin + vec2(s0, top), max: origin + vec2(s1, top + height) };
                 p.fill(sel, 3.0, accent.alpha(0.30 * f));
             }
         }
         if let Some((c0, c1)) = composing {
-            for (s0, s1, top, height) in spans(&l, c0, c1) {
+            for (s0, s1, top, height) in l.pieces(c0, c1) {
                 let y = top + height - 2.0;
                 p.line(origin + vec2(s0, y), origin + vec2(s1, y), 1.4, text_color.fade(0.8));
             }
@@ -514,21 +547,6 @@ impl Widget for TextEdit<'_> {
         r.changed = before != *self.text;
         r
     }
-}
-
-/// Horizontal pieces of the byte range `a..b` per line: (x0, x1, top, height).
-fn spans(l: &TextLayout, a: usize, b: usize) -> Vec<(f32, f32, f32, f32)> {
-    let mut out = Vec::new();
-    for ln in &l.lines {
-        let s0 = a.max(ln.start);
-        let s1 = b.min(ln.end);
-        if s0 >= s1 {
-            continue;
-        }
-        let x = |i: usize| ln.stops.iter().rev().find(|s| s.0 <= i).map_or(0.0, |s| s.1);
-        out.push((x(s0), x(s1), ln.top, ln.height));
-    }
-    out
 }
 
 fn line_start(s: &str, i: usize, all: bool) -> usize {
@@ -598,6 +616,66 @@ mod tests {
         assert_eq!(text, "ab");
         frame(&mut ctx, &mut text, true, &[Event::Key(Key::Char('z'))]);
         assert_eq!(text, "", "what was typed in one go goes in one step");
+    }
+
+    /// Runs `events` in one frame of a focused field with `start` in it.
+    fn at_once(start: &str, events: &[Event]) -> String {
+        let (mut ctx, mut text) = typed(&[Event::Text(start.into())]);
+        frame(&mut ctx, &mut text, true, events);
+        for _ in 0..9 {
+            frame(&mut ctx, &mut text, true, &[]);
+        }
+        text
+    }
+
+    #[test]
+    fn keys_and_text_of_one_frame_keep_their_order() {
+        let text = |t: &str| Event::Text(t.into());
+        assert_eq!(at_once("", &[text("abc"), Event::Key(Key::Backspace)]), "ab");
+        assert_eq!(at_once("ab", &[Event::Key(Key::Home), text("X"), Event::Key(Key::End), text("Y")]), "XabY");
+        assert_eq!(at_once("", &[Event::Paste("abc".into()), Event::Key(Key::Backspace), text("d")]), "abd");
+        assert_eq!(at_once("", &[text("a"), Event::Key(Key::Enter), text("b")]), "a", "Enter ends the input");
+        let undo = [Event::Modifiers(COMMAND), Event::Key(Key::Char('z'))];
+        assert_eq!(at_once("", &[&[text("a"), text("b")][..], &undo].concat()), "", "still one step");
+        // An input method that goes straight on with the next syllable.
+        let next = Event::Preedit("\u{3131}".into(), None);
+        assert_eq!(at_once("", &[Event::Preedit(String::new(), None), text("\u{d55c}"), next]), "\u{d55c}");
+    }
+
+    #[test]
+    fn arrows_go_their_way_in_hebrew() {
+        let hebrew = "\u{5d0}\u{5d1}";
+        assert_eq!(at_once(hebrew, &[Event::Key(Key::Right), Event::Text("-".into())]), "\u{5d0}-\u{5d1}");
+        assert_eq!(at_once(hebrew, &[Event::Key(Key::Home), Event::Key(Key::Left), Event::Text("-".into())]), "\u{5d0}-\u{5d1}");
+    }
+
+    #[test]
+    fn a_double_click_keeps_its_word_while_it_is_held() {
+        let (mut ctx, mut text) = (Context::new(), String::from("one two three"));
+        let x = |ctx: &mut Context, i| {
+            let st = TextStyle::new(ctx.theme.body_size);
+            14.0 + ctx.text.layout("one two three", &st).caret(i).0
+        };
+        frame(&mut ctx, &mut text, true, &[]);
+        ctx.set_accessibility(true);
+        let y = 15.0;
+        let (from, to) = (x(&mut ctx, 5), x(&mut ctx, 10));
+        let mut run = |ev: &[Event]| {
+            frame(&mut ctx, &mut text, true, ev);
+            let at = told(&ctx).1;
+            let (a, b) = (at.anchor.character_index, at.focus.character_index);
+            (a.min(b), a.max(b))
+        };
+        run(&[Event::PointerMoved(vec2(from, y)), Event::PointerDown]);
+        run(&[Event::PointerUp]);
+        assert_eq!(run(&[Event::PointerDown]), (4, 7));
+        for _ in 0..3 {
+            assert_eq!(run(&[]), (4, 7));
+        }
+        assert_eq!(run(&[Event::PointerMoved(vec2(from + 1.0, y))]), (4, 7), "a hand is never quite still");
+        assert_eq!(run(&[Event::PointerMoved(vec2(to, y))]), (4, 13));
+        assert_eq!(run(&[Event::PointerMoved(vec2(14.0, y))]), (0, 7));
+        assert_eq!(run(&[Event::PointerUp]), (0, 7));
     }
 
     const COMMAND: Modifiers = Modifiers { shift: false, ctrl: true, alt: false, command: true };

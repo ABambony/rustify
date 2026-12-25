@@ -164,6 +164,17 @@ fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
     }
 }
 
+/// Deletes programs that an uninstall could not, because something held them for too long.
+fn clear_retired(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let id = name.to_str().and_then(|n| n.strip_suffix(".uninstall"));
+        if id.is_some_and(|id| uuid::Uuid::try_parse(id).is_ok()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 struct Locations {
     key: String,
     menu: PathBuf,
@@ -209,6 +220,7 @@ impl Locations {
             }
         }
         let fresh = !dir.try_exists()?;
+        clear_retired(dir);
         if !fresh && previous.is_none() && fs::read_dir(dir)?.next().is_some() {
             return Err(tr("Choose an empty folder or create a new one.").into());
         }
@@ -342,18 +354,16 @@ fn remove_installed() -> Result<()> {
     let own_folder = CURRENT_USER.open(KEY).and_then(|k| k.get_u32(OWN_FOLDER)).unwrap_or(1) != 0;
     let helper = folder(&FOLDERID_System)?.join(r"WindowsPowerShell\v1.0\powershell.exe");
     let retired = exe.with_file_name(format!("{}.uninstall", uuid::Uuid::new_v4()));
+    // An open player would keep the file for as long as it runs.
+    crate::instance::close_running(Some(&exe)).map_err(io::Error::other)?;
     fs::rename(&exe, &retired)?;
-    if let Err(e) = crate::autostart::clear_for(&exe) {
-        fs::rename(&retired, &exe)?;
-        return Err(e.into());
-    }
     // The running image stays locked until this window exits. Pass paths as
     // data, and remove only our renamed image and the directory Setup made, if it is empty now.
     let cleanup = Command::new(helper)
         .args(["-NoProfile", "-NonInteractive", "-Command", r#"
             Wait-Process -Id $env:RUSTIFY_PARENT -ErrorAction SilentlyContinue
-            for ($i=0; $i -lt 50; $i++) {
-                try { [IO.File]::Delete($env:RUSTIFY_RETIRED); break } catch { Start-Sleep -Milliseconds 200 }
+            for ($i=0; $i -lt 200; $i++) {
+                try { [IO.File]::Delete($env:RUSTIFY_RETIRED); break } catch { Start-Sleep -Milliseconds ([Math]::Min(200 + 50 * $i, 3000)) }
             }
             if ($env:RUSTIFY_OWN_FOLDER -eq '1') {
                 try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($env:RUSTIFY_RETIRED), $false) } catch {}
@@ -373,6 +383,8 @@ fn remove_installed() -> Result<()> {
         fs::rename(retired, exe)?;
         return Err(e.into());
     }
+    // Only now, as nothing is taken back any more. Windows passes over an entry without a program.
+    let _ = crate::autostart::clear_for(&exe);
     for path in std::iter::once(&locations.menu).chain(locations.desktop.iter()) {
         let _ = shortcut(path, &exe, false);
     }
@@ -404,7 +416,10 @@ mod tests {
             assert!(locations.install(&setup, &dir).is_err());
             assert_eq!(fs::read(&exe)?, b"unrelated");
             fs::remove_file(&exe)?;
+            let retired = dir.join(format!("{}.uninstall", uuid::Uuid::new_v4()));
+            fs::write(&retired, "left by an uninstall")?;
             locations.install(&setup, &dir)?;
+            assert!(!retired.exists());
             assert_eq!(fs::read(&exe)?, payload);
             assert!(locations.menu.is_file() && !desktop.exists());
             let key = CURRENT_USER.open(&locations.key)?;

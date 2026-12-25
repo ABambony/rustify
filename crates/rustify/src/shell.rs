@@ -740,7 +740,7 @@ impl Desk {
         let hint = short.as_ref().map_or(hint, |t| t.as_str());
         let r = ui.add(TextEdit::new(&mut self.v.query).search().hint(hint).width(w));
         ui.ctx.access_label(r.id, tr("Search"));
-        self.v.search_rect = r.rect;
+        (self.v.search_rect, self.v.search_id) = (r.rect, Some(r.id));
         if std::mem::take(&mut self.v.focus_search) {
             ui.ctx.set_focus(Some(r.id));
             ui.ctx.request_repaint()
@@ -756,7 +756,8 @@ impl Desk {
             self.v.search_history_open = false;
             self.v.search_at = Some(ui.ctx.time + 0.31)
         }
-        let submit = submit && (r.focused || had);
+        // Tab has taken it to the recent searches, where Enter opens one.
+        let submit = submit && (r.focused || had && ui.ctx.key_focus().is_none());
         if !submit && self.v.search_at.is_none_or(|at| ui.ctx.time < at) {
             return;
         }
@@ -796,15 +797,9 @@ impl Desk {
         let tall = 32. + items.len().max(1) as f32 * LINE + 44. + 24.;
         let x = (field.left() - 12.).clamp(self.look.gap, (ctx.screen.right() - w - self.look.gap).max(self.look.gap));
         let panel = rect(x, top, w, tall.min(ctx.screen.bottom() - top - self.look.gap));
-        if self.v.search_history_open {
-            let i = &ctx.input;
-            let outside = i.pressed && i.pointer.is_some_and(|p| !panel.contains(p) && !field.contains(p));
-            let left = !self.v.searching && !i.down && !i.pressed && !i.released;
-            if outside || left || !i.focused || self.v.fullscreen {
-                self.v.search_history_open = false
-            }
-        }
         let open = self.v.search_history_open;
+        let mark = ctx.focus_mark();
+        let mut rows: Vec<Id> = Vec::new();
         let loading = self.v.history_loading;
         let (mut gone, mut clear, mut browse) = (None, false, false);
         let mut opened: Option<(RecentItem, Rect)> = None;
@@ -825,7 +820,11 @@ impl Desk {
                         let b = row(ui, LINE);
                         let title = item_title(&item.uri, &item.title);
                         let (r, _) = hit(ui, ("recent", &item.uri), b, title);
-                        let inside = ui.ctx.input.pointer.is_some_and(|p| b.contains(p) && ui.clip.contains(p));
+                        rows.push(r.id);
+                        let forget = ui.make_id(("forget", &item.uri));
+                        let inside = ui.ctx.input.pointer.is_some_and(|p| b.contains(p) && ui.clip.contains(p))
+                            || ui.ctx.shows_focus(r.id)
+                            || ui.ctx.shows_focus(forget);
                         let h = ui.ctx.animate_bool(r.id.with("inside"), inside, Tuning::SNAP);
                         ui.painter().fill(b, 12., Color::white(0.08 * h));
                         let person = item.uri.starts_with("spotify:user:");
@@ -851,6 +850,34 @@ impl Desk {
             browse = chip(ui, "browse", sub(a, 6., 0., w, 32.), tr("Browse categories"), 13., false);
             clear = !items.is_empty() && chip(ui, "clear", sub(a, w + 14., 0., clear_w, 32.), tr("Clear"), 13., false)
         });
+        if let Some(id) = self.v.search_id.filter(|_| open) {
+            // Tab and the arrows go on from the field to what it has opened.
+            let inside = ctx.focus_after(mark, id);
+            let i = &ctx.input;
+            let outside = i.pressed && i.pointer.is_some_and(|p| !panel.contains(p) && !field.contains(p));
+            let left = !self.v.searching && !inside && !i.down && !i.pressed && !i.released;
+            if outside || left || !i.focused || self.v.fullscreen {
+                self.v.search_history_open = false;
+                ctx.request_repaint()
+            }
+            let step = ctx.input.take_key(Key::Down) as i32 - ctx.input.take_key(Key::Up) as i32;
+            // The field comes before the first one.
+            let at = rows.iter().position(|r| ctx.shows_focus(*r)).map(|i| i as i32);
+            let next = at.or(self.v.searching.then_some(-1)).map(|at| at + step).filter(|_| step != 0);
+            match next {
+                Some(-1) => ctx.focus_with_keys(id),
+                Some(n) => {
+                    if let Some(row) = usize::try_from(n).ok().and_then(|n| rows.get(n)) {
+                        ctx.focus_with_keys(*row)
+                    }
+                }
+                None => {}
+            }
+            // The button that was pressed goes away.
+            if inside && (gone.is_some() || clear) {
+                ctx.focus_with_keys(id)
+            }
+        }
         if let Some(uri) = gone {
             self.remove_history_item(&uri)
         }

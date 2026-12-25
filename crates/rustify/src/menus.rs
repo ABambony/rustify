@@ -264,8 +264,17 @@ impl Desk {
         self.v.menu_pos = ctx.pointer_or(ctx.screen.center());
         self.v.submenu = None;
         self.v.submenu_time = ctx.time;
+        self.v.menu_from = ctx.key_focus().or(self.v.menu_from);
         ctx.set_focus(None);
         ctx.request_repaint()
+    }
+
+    /// Gives the focus back to what the keyboard opened the menu from.
+    fn leave_menu(&mut self, ctx: &mut Context) {
+        ctx.set_focus(self.v.menu_from.take());
+        if ctx.key_focus().is_none() {
+            ctx.set_focus(None);
+        }
     }
 
     /// Opens the profile details dialog for the listener's own profile.
@@ -796,6 +805,7 @@ impl Desk {
         ctx.request_repaint();
         if ctx.theme.reduce_motion {
             self.v.logout = confirmed && matches!(menu, Logout);
+            self.leave_menu(ctx);
         } else {
             self.v.menu_exit = Some(MenuExit {
                 at: ctx.time,
@@ -866,8 +876,8 @@ impl Desk {
                 vec2(226., ROW_H * rows as f32 + extra + MENU_PAD * 2. + 2.)
             }
             Submenu::Artists(artists) => {
-                let rows = artists.len().max(1);
-                vec2(236., ROW_H * rows as f32 + MENU_PAD * 2. + 2.)
+                let h = ROW_H * artists.len().max(1) as f32 + MENU_PAD * 2. + 2.;
+                vec2(236., h.min((ctx.screen.height() - 24.).max(120.)))
             }
             Submenu::Pick(pick) => {
                 let items = self.pick_items(pick);
@@ -964,6 +974,7 @@ impl Desk {
                     self.v.menu_pos = pointer;
                     self.v.submenu = None;
                     self.v.submenu_time = ctx.time;
+                    self.v.menu_from = None;
                     ctx.set_focus(None);
                     ctx.request_repaint();
                     m = target_menu;
@@ -985,7 +996,7 @@ impl Desk {
                 self.v.logout = exit.confirmed && matches!(m, Logout);
                 self.v.menu_exit = None;
                 self.v.submenu = None;
-                ctx.set_focus(None);
+                self.leave_menu(ctx);
                 ctx.request_repaint();
                 return;
             }
@@ -1001,6 +1012,8 @@ impl Desk {
         if t < 1. || closing {
             ctx.request_repaint();
         }
+        // Tab stays in the menu: a press of Enter must not reach what is under it.
+        ctx.clear_focus_list();
         let mut escape = ctx.input.take_key(Key::Escape);
         if matches!(m, Logout) {
             match sign_out_dialog(ctx, self.v.menu_time, t, presence, closing, escape) {
@@ -1013,7 +1026,8 @@ impl Desk {
             self.v.submenu = None;
             self.v.submenu_time = ctx.time;
             escape = false;
-            ctx.set_focus(None);
+            let back = self.v.submenu_from.filter(|_| ctx.key_focus().is_some());
+            ctx.set_focus(back);
             ctx.request_repaint();
         }
         let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | ProfileEdit { .. });
@@ -1052,13 +1066,10 @@ impl Desk {
         }
         let mut selected: Option<Do> = None;
         let mut pick_action: Option<PickAction> = None;
-        let mut open_sub: Option<(SubKind, Rect)> = None;
+        let mut open_sub: Option<(SubKind, Rect, Id)> = None;
         let mut plain_hover = false;
         let offset = 1. - presence;
         let panel_rect = area.scale_from_center(1. - 0.08 * offset, 1. - 0.12 * offset);
-        if dialog {
-            ctx.clear_focus_list();
-        }
         Panel::new(("options", self.v.menu_time.to_bits()), panel_rect)
             .presence(1. - offset)
             .order(Order::Popup)
@@ -1230,10 +1241,7 @@ impl Desk {
                                     );
                                 }
                                 let b = row(ui, ROW_H);
-                                if !ui.clip.intersects(&b) {
-                                    continue;
-                                }
-                                let (r, hv) = hit(ui, ("menu-item", n), b, &entry.label);
+                                let (r, hv) = hit_line(ui, ("menu-item", n), b, &entry.label);
                                 let down = press(ui, &r);
                                 let item = b.shrink(down * 1.5);
                                 let danger = entry.danger;
@@ -1297,9 +1305,11 @@ impl Desk {
                                     Weight::Medium,
                                     text_color,
                                 );
-                                if r.hovered {
+                                // A pointer that only lies there does not argue with the keyboard.
+                                let still = ui.ctx.key_focus().is_some() && ui.ctx.input.delta == Vec2::ZERO;
+                                if r.hovered && !still {
                                     if let Some(kind) = entry.submenu.clone() {
-                                        open_sub = Some((kind, b));
+                                        open_sub = Some((kind, b, r.id));
                                     } else if entry.action.is_some() {
                                         plain_hover = true;
                                     }
@@ -1308,7 +1318,7 @@ impl Desk {
                                     if let Some(action) = entry.action {
                                         selected = Some(action);
                                     } else if let Some(kind) = entry.submenu.clone() {
-                                        open_sub = Some((kind, b));
+                                        open_sub = Some((kind, b, r.id));
                                     }
                                 }
                             }
@@ -1316,7 +1326,7 @@ impl Desk {
                     }
                 }
             });
-        if let Some((kind, anchor)) = open_sub {
+        if let Some((kind, anchor, from)) = open_sub {
             if !submenu
                 .as_ref()
                 .is_some_and(|sub| Self::same_submenu(sub, &kind))
@@ -1333,6 +1343,7 @@ impl Desk {
                 };
                 self.v.submenu_pos = Self::submenu_pos(ctx, anchor, size);
                 self.v.submenu_time = ctx.time;
+                self.v.submenu_from = Some(from);
                 submenu = Some(sub);
                 ctx.request_repaint();
             }
@@ -1366,6 +1377,7 @@ impl Desk {
             if sub_presence < 1. || closing {
                 ctx.request_repaint();
             }
+            let mark = ctx.focus_mark();
             if sub_presence > 0.001 {
                 Panel::new(("submenu", self.v.submenu_time.to_bits()), rect)
                     .presence(sub_presence)
@@ -1385,12 +1397,21 @@ impl Desk {
                         }
                     });
             }
+            if let Some(from) = self.v.submenu_from {
+                ctx.focus_after(mark, from);
+            }
             let consumed = selected.is_some() || pick_action.is_some();
             let keep_pick = pick_action
                 .as_ref()
                 .is_some_and(|a| matches!(a, PickAction::Back | PickAction::OpenFolder(_)));
             if !closing && selected.is_none() && !close && (!consumed || keep_pick) {
                 self.v.submenu = Some(sub);
+            }
+        }
+        if !closing && !dialog {
+            let step = ctx.input.take_key(Key::Down) as i32 - ctx.input.take_key(Key::Up) as i32;
+            if step != 0 {
+                ctx.step_focus(step);
             }
         }
         if closing {
@@ -1434,6 +1455,7 @@ impl Desk {
                 PickAction::Create(track) => {
                     self.v.create_add_track = Some(track);
                     self.v.submenu = None;
+                    ctx.set_focus(None);
                     self.popup(
                         ctx,
                         Edit {
@@ -1619,7 +1641,7 @@ impl Desk {
                     (tr("1 hour"), SleepChoice::Minutes(60)),
                     (tr("End of track"), SleepChoice::EndOfTrack),
                 ] {
-                    let item = submenu_row(ui, label, None, false);
+                    let item = submenu_row(ui, label, label, None, false);
                     if item.clicked {
                         return Some(SubAction::Do(Do::Sleep(choice)));
                     }
@@ -1634,13 +1656,17 @@ impl Desk {
                     submenu_label_row(ui, tr("No artists listed"));
                     return None;
                 }
-                for ar in artists.iter() {
-                    let item = submenu_row(ui, &ar.name, Some(Icon::User), false);
-                    if item.clicked {
-                        return Some(SubAction::Do(Do::Open(Route::item(&ar.uri))));
+                ScrollArea::new().id("artists").show(ui, |ui| {
+                    ui.spacing = 0.;
+                    let mut open = None;
+                    for (n, ar) in artists.iter().enumerate() {
+                        // Two of them can have the same name.
+                        if submenu_row(ui, (n, &ar.uri), &ar.name, Some(Icon::User), false).clicked {
+                            open = Some(SubAction::Do(Do::Open(Route::item(&ar.uri))));
+                        }
                     }
-                }
-                None
+                    open
+                })
             }
             Submenu::Pick(pick) => {
                 let sr = row(ui, 42.);
@@ -1663,7 +1689,7 @@ impl Desk {
                 }
                 if let Some(folder) = pick.folder.clone() {
                     let b = row(ui, 34.);
-                    let (r, h) = hit(ui, "pick-back", b, tr("Back"));
+                    let (r, h) = hit_line(ui, "pick-back", b, tr("Back"));
                     ui.painter().fill(b, 11., Color::white(0.06 * h));
                     ui.painter().icon(
                         vec2(b.left() + 14., b.center().y),
@@ -1684,7 +1710,7 @@ impl Desk {
                     }
                 }
                 let track = pick.track.clone();
-                let create = submenu_row(ui, tr("Create playlist"), Some(Icon::Plus), false);
+                let create = submenu_row(ui, "create", tr("Create playlist"), Some(Icon::Plus), false);
                 if create.clicked {
                     return Some(SubAction::Pick(PickAction::Create(track)));
                 }
@@ -1767,10 +1793,11 @@ impl Desk {
                                 break;
                             }
                             let b = row(ui, ROW_H);
-                            if !ui.clip.intersects(&b) {
+                            // One more on each side, so that Tab finds the row it scrolls to.
+                            if !ui.clip.expand(ROW_H).intersects(&b) {
                                 continue;
                             }
-                            let (r, h) = hit(
+                            let (r, h) = hit_line(
                                 ui,
                                 ("pick-item", n, &item.uri),
                                 b,
@@ -1829,12 +1856,9 @@ enum SubAction {
 struct SubRow {
     clicked: bool,
 }
-fn submenu_row(ui: &mut Ui, label: &str, icon: Option<Icon>, danger: bool) -> SubRow {
+fn submenu_row(ui: &mut Ui, key: impl std::hash::Hash, label: &str, icon: Option<Icon>, danger: bool) -> SubRow {
     let b = row(ui, ROW_H);
-    if !ui.clip.intersects(&b) {
-        return SubRow { clicked: false };
-    }
-    let (r, h) = hit(ui, ("submenu-row", label), b, label);
+    let (r, h) = hit_line(ui, ("submenu-row", key), b, label);
     let down = press(ui, &r);
     let item = b.shrink(down * 1.5);
     let color = if danger { PINK } else { MUTED.lerp(WHITE, h) };
@@ -1874,7 +1898,7 @@ fn submenu_divider(ui: &mut Ui, label: &str, danger: bool) -> bool {
         0.,
         Color::white(0.09),
     );
-    submenu_row(ui, label, None, danger).clicked
+    submenu_row(ui, label, label, None, danger).clicked
 }
 
 fn freeze_menu(ui: &mut Ui) {

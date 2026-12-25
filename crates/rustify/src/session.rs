@@ -3,6 +3,9 @@ fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
 
+/// How long after a change of the Discord settings another one belongs to the same row of them.
+const DISCORD_SETTLES: Duration = Duration::from_secs(2);
+
 fn restore_for_account(saved: &str, current: &str) -> bool {
     saved.is_empty() || current.is_empty() || saved.eq_ignore_ascii_case(current)
 }
@@ -367,7 +370,8 @@ impl Desk {
             d.jobs.dj_access();
         }
         if d.extra.own_presence() && !cfg!(test) {
-            d.presence = discord::spawn()
+            d.presence = discord::spawn();
+            d.v.own_presence = true;
         }
         for r in [
             Route::home(),
@@ -530,7 +534,7 @@ impl Desk {
                 a.position_ms
             };
         }
-        user_data::save_preferences(p);
+        self.v.unsaved = user_data::save_preferences(p).is_err();
         if let Ok(bytes) = serde_json::to_vec(&self.extra) {
             let _ = user_data::write_settings(&extras_path(), &bytes);
         }
@@ -1339,21 +1343,33 @@ impl Desk {
         }
         self.scan()
     }
-    /// Applies a change of the Discord settings.
+    /// Saves a change of the Discord settings. The first one counts at once, more of them in a row
+    /// only when the listener has decided: Discord passes on five changes in 20 seconds.
     pub fn discord_changed(&mut self) {
-        if !self.extra.own_presence() {
-            if let Some(p) = self.presence.take() {
+        let now = Instant::now();
+        let last = self.v.discord_changed.replace(now);
+        let more = last.is_some_and(|at| now - at < DISCORD_SETTLES);
+        self.v.discord_due = Some(if more { now + DISCORD_SETTLES } else { now });
+        self.save();
+    }
+    fn apply_discord(&mut self) {
+        self.v.own_presence = self.extra.own_presence();
+        if !self.v.own_presence {
+            // The connection stays, as Discord takes two of them a minute.
+            if let Some(p) = self.presence.as_ref().filter(|_| self.v.last_presence.take().is_some()) {
                 p.clear()
             }
         } else if self.presence.is_none() {
             self.presence = discord::spawn()
         }
-        self.v.last_presence = None;
         self.connect.set_private(self.extra.private_session());
-        self.save();
     }
     pub fn sync_discord(&mut self) {
-        let Some(p) = &self.presence else { return };
+        if self.v.discord_due.is_some_and(|at| at <= Instant::now()) {
+            self.v.discord_due = None;
+            self.apply_discord();
+        }
+        let Some(p) = self.presence.as_ref().filter(|_| self.v.own_presence) else { return };
         let a = &self.audio;
         // Discord can show an elapsed timer even for a timestamp-free Listening activity.
         if let Some(t) = a.now_playing.as_ref().filter(|_| a.playing && !a.paused) {
@@ -1902,6 +1918,13 @@ impl Desk {
                 Event::Changed(result) => self.finish_change(ctx, result),
                 Event::Picked(Some(path)) => self.add_folder(path),
                 Event::Picked(None) => (),
+                Event::Forgotten(gone) => {
+                    for list in [&mut self.prefs.local_folders, &mut self.prefs.local_files] {
+                        list.retain(|p| !gone.contains(p))
+                    }
+                    self.save();
+                    self.jobs.send(Event::Scanned(!self.v.unsaved))
+                }
                 Event::Scanned(ok) => {
                     self.v.scanning = false;
                     if std::mem::take(&mut self.v.rescan) {
@@ -2072,6 +2095,9 @@ impl Desk {
             self.v.seek = None
         }
         self.sync_discord();
+        if let Some(at) = self.v.discord_due {
+            ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+        }
         self.sync_tray();
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true

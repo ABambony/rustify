@@ -662,10 +662,10 @@ impl App for Rustify {
             background(ctx, self.glow.unwrap(), 0x8056fa);
             self.login_screen(ctx)
         }
-        if !drew_mini {
-            if let Some(w) = &self.window {
-                chrome::controls(ctx, w)
-            }
+        if drew_mini {
+            chrome::no_controls()
+        } else if let Some(w) = &self.window {
+            chrome::controls(ctx, w)
         }
         self.mini.finish_frame(ctx, drew_mini);
     }
@@ -710,6 +710,10 @@ impl App for Rustify {
         true
     }
 }
+/// The name of the desktop file and the icon on Linux. Wayland finds both by the id of the window.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const APP_ID: &str = "io.github.davidonchik.Rustify";
+
 fn run_app() -> Result<(), String> {
     #[cfg(windows)]
     if let Some(result) = setup::startup() {
@@ -769,7 +773,7 @@ fn run_app() -> Result<(), String> {
             #[cfg(windows)]
             visible: !app.start_minimized,
             title: tr("Rustify").into(),
-            app_id: "rustify".into(),
+            app_id: APP_ID.into(),
             icon: Some(chrome::app_icon()),
             size: (1340. * USUAL, 844. * USUAL),
             min_size: MIN_SIZE,

@@ -9,4 +9,4 @@ Terminal=false
 Categories=AudioVideo;Audio;Player;
 Keywords=music;spotify;player;streaming;
 StartupNotify=true
-StartupWMClass=rustify
+StartupWMClass=io.github.davidonchik.Rustify

@@ -41,12 +41,23 @@ apps:
       - removable-media
 
 parts:
+  # The Rust plugin installs rustup as a snap and then does not find it.
+  rust-deps:
+    plugin: nil
+    build-packages:
+      - curl
+    override-build: |
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+        sh -s -- -y --profile minimal --default-toolchain stable
   rustify:
+    after: [rust-deps]
     plugin: rust
     source: .
-    rust-channel: stable
-    rust-cargo-parameters:
-      - --locked
+    rust-channel: "none"
+    # Built with --locked.
+    rust-path:
+      - crates/rustify
+      - crates/rustify-cli
     build-packages:
       - build-essential
       - pkg-config
@@ -71,14 +82,11 @@ parts:
       - libgcc-s1
     override-build: |
       craftctl default
-      install -Dm755 "$CRAFT_PART_INSTALL/Rustify" "$CRAFT_PART_INSTALL/bin/Rustify"
-      install -Dm755 "$CRAFT_PART_INSTALL/rustify-cli" "$CRAFT_PART_INSTALL/bin/rustify-cli"
-      rm -f "$CRAFT_PART_INSTALL/Rustify" "$CRAFT_PART_INSTALL/rustify-cli"
       install -Dm644 packaging/linux/io.github.davidonchik.Rustify.desktop \
         "$CRAFT_PART_INSTALL/usr/share/applications/io.github.davidonchik.Rustify.desktop"
       install -Dm644 packaging/linux/io.github.davidonchik.Rustify.metainfo.xml \
         "$CRAFT_PART_INSTALL/usr/share/metainfo/io.github.davidonchik.Rustify.metainfo.xml"
-      install -Dm644 assets/rustify_logo.png \
+      install -Dm644 assets/rustify_logo_512.png \
         "$CRAFT_PART_INSTALL/usr/share/icons/hicolor/512x512/apps/io.github.davidonchik.Rustify.png"
       install -Dm644 LICENSE "$CRAFT_PART_INSTALL/usr/share/doc/rustify/LICENSE"
       if [ -f crates/rustify-core/src/playplay/data/NOTICE.md ]; then

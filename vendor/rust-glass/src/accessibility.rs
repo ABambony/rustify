@@ -154,9 +154,11 @@ struct Run {
     lengths: Vec<u8>,
     /// Characters that start a word.
     words: Vec<u8>,
-    /// Left edge and width of each character, from the left edge of the run.
+    /// Where each character begins and its width, from the edge of the run the text starts at.
     xs: Vec<f32>,
     widths: Vec<f32>,
+    /// Read from right to left.
+    rtl: bool,
 }
 
 /// AccessKit counts the characters before a word in a byte.
@@ -180,43 +182,63 @@ impl FieldText {
                     chars.extend(g.split("").filter(|c| !c.is_empty()));
                 }
             }
-            let mut at = line.start;
-            let mut stop = 0;
-            let mut x = |at: usize| {
-                while line.stops.get(stop + 1).is_some_and(|s| s.0 <= at) {
-                    stop += 1;
+            // Left and right edge of each character and whether it reads from right to left.
+            let mut places: Vec<(f32, f32, bool)> = Vec::with_capacity(chars.len());
+            let (mut at, mut cell, mut last) = (line.start, 0, (0.0, 0.0, line.rtl));
+            for c in &chars {
+                while line.cells.get(cell).is_some_and(|x| x.end <= at) {
+                    cell += 1;
                 }
-                line.stops.get(stop).map_or(0.0, |s| s.1)
-            };
-            for piece in 0..chars.len().div_ceil(RUN).max(1) {
-                let chars = &chars[(piece * RUN).min(chars.len())..((piece + 1) * RUN).min(chars.len())];
-                let (start, left) = (at, x(at));
+                let end = |(left, right, rtl)| if rtl { left } else { right };
+                last = match line.cells.get(cell) {
+                    Some(x) if (x.start..x.end).contains(&at) => {
+                        // Letters that are shaped together share what they take.
+                        let part = |i: usize| (i.min(x.end) - x.start) as f32 / (x.end - x.start) as f32;
+                        let (from, to, w) = (part(at), part(at + c.len()), x.right - x.left);
+                        if x.rtl {
+                            (x.right - w * to, x.right - w * from, true)
+                        } else {
+                            (x.left + w * from, x.left + w * to, false)
+                        }
+                    }
+                    // A line break, or the space at a wrap.
+                    _ => (end(last), end(last), last.2),
+                };
+                places.push(last);
+                at += c.len();
+            }
+            let (mut at, mut from) = (line.start, 0);
+            loop {
+                let rtl = places.get(from).map_or(line.rtl, |p| p.2);
+                let n = places[from..].iter().take(RUN).take_while(|p| p.2 == rtl).count();
+                let (chars, spots) = (&chars[from..from + n], &places[from..from + n]);
+                let left = spots.iter().map(|p| p.0).reduce(f32::min).unwrap_or_default();
+                let right = spots.iter().map(|p| p.1).reduce(f32::max).unwrap_or_default();
                 let mut run = Run {
-                    start,
+                    start: at,
                     text: chars.concat(),
-                    rect: Rect::NOTHING,
-                    joined: piece > 0,
+                    rect: Rect {
+                        min: origin + vec2(left, line.top),
+                        max: origin + vec2(right, line.top + line.height),
+                    },
+                    joined: from > 0,
                     lengths: chars.iter().map(|c| c.len() as u8).collect(),
                     words: Vec::new(),
-                    xs: Vec::new(),
-                    widths: Vec::new(),
+                    xs: spots.iter().map(|p| if rtl { right - p.1 } else { p.0 - left }).collect(),
+                    widths: spots.iter().map(|p| p.1 - p.0).collect(),
+                    rtl,
                 };
-                let mut from = left;
                 for (n, c) in chars.iter().enumerate() {
                     if words.contains(&at) {
                         run.words.push(n as u8);
                     }
                     at += c.len();
-                    let to = x(at);
-                    run.xs.push(from - left);
-                    run.widths.push((to - from).max(0.0));
-                    from = to;
                 }
-                run.rect = Rect {
-                    min: origin + vec2(left, line.top),
-                    max: origin + vec2(from.max(left), line.top + line.height),
-                };
                 runs.push(run);
+                from += n;
+                if from >= places.len() {
+                    break;
+                }
             }
         }
         Self { runs, selection }
@@ -261,7 +283,11 @@ impl FieldText {
             let mut n = accesskit::Node::new(accesskit::Role::TextRun);
             n.set_bounds(bounds(r.rect));
             n.set_value(r.text.as_str());
-            n.set_text_direction(accesskit::TextDirection::LeftToRight);
+            n.set_text_direction(if r.rtl {
+                accesskit::TextDirection::RightToLeft
+            } else {
+                accesskit::TextDirection::LeftToRight
+            });
             n.set_character_lengths(r.lengths.clone());
             n.set_word_starts(r.words.clone());
             n.set_character_positions(r.xs.clone());

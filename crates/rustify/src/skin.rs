@@ -1,5 +1,6 @@
 //! The choice between the two versions of the interface, on the first start and in Settings.
 use super::*;
+use rust_glass::accessibility::Role;
 
 /// A version in a few strokes.
 fn preview(ui: &mut Ui, a: Rect, skin: Skin) {
@@ -57,16 +58,24 @@ pub fn cards(ui: &mut Ui, a: Rect, on: Option<Skin>) -> Option<Skin> {
     let mut picked = None;
     for (n, (skin, name)) in Skin::ALL.into_iter().enumerate() {
         let b = sub(a, n as f32 * (w + 16.), 0., w, a.height());
-        let (r, h) = hit(ui, ("skin", n), b, name);
+        let what = match skin {
+            Skin::Spotify => tr("Looks like the desktop app. Lightest on the GPU."),
+            Skin::Glass => tr("Blurred glass over the artwork."),
+        };
+        let (r, h) = hit_line(ui, ("skin", n), b, name);
+        if let Some(node) = ui.ctx.access_edit(r.id) {
+            node.label = format!("{name}. {what}");
+            // Nothing is chosen on the first start.
+            if on.is_some() {
+                node.role = Role::RadioButton;
+                node.toggled(on == Some(skin));
+            }
+        }
         let t = ui.ctx.animate_bool(r.id.with("on"), on == Some(skin), Tuning::SNAP);
         ui.painter().fill(b, 12., Color::white(0.06 + 0.05 * h));
         ui.painter().stroke(b, 12., 2., accent_color().fade(t.max(h * 0.5)));
         let pic = sub(b, 12., 12., w - 24., (w - 24.) * 0.6);
         preview(ui, pic, skin);
-        let what = match skin {
-            Skin::Spotify => tr("Looks like the desktop app. Lightest on the GPU."),
-            Skin::Glass => tr("Blurred glass over the artwork."),
-        };
         text(ui, sub(b, 14., pic.height() + 20., w - 28., 24.), name, 16., Weight::Bold, WHITE);
         let l = clamp(ui, what, 13., Weight::Regular, w - 28., 2);
         ui.painter().text(vec2(b.left() + 14., pic.bottom() + 34.), &l, muted_color());
@@ -83,8 +92,14 @@ pub fn choose(ctx: &mut Context) -> Option<Skin> {
     let h = cards_height(w);
     let area = Rect::from_center_size(s.center(), vec2(w, h + 104.));
     region(ctx, "choose-skin", area, |ui| {
-        center(ui, sub(area, 0., 0., w, 44.), tr("How should Rustify look?"), 32., Weight::Bold, WHITE);
-        center(ui, sub(area, 0., 48., w, 24.), tr("You can switch at any time in Settings."), 15., Weight::Regular, MUTED);
+        let (title, note) = (tr("How should Rustify look?"), tr("You can switch at any time in Settings."));
+        let (a, b) = (sub(area, 0., 0., w, 44.), sub(area, 0., 48., w, 24.));
+        mark_heading(ui, a, title);
+        center(ui, a, title, 32., Weight::Bold, WHITE);
+        if let Some(n) = ui.access(ui.make_id("note"), Role::Label, b) {
+            n.label(note);
+        }
+        center(ui, b, note, 15., Weight::Regular, MUTED);
         cards(ui, sub(area, 0., 104., w, h), None)
     })
 }

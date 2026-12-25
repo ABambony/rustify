@@ -11,6 +11,16 @@ pub enum Command {
     Quit,
 }
 
+/// Adds a command to those the window has not handled yet. A window that hangs drops all but the
+/// request to quit.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn enqueue(queue: &std::sync::Mutex<std::collections::VecDeque<Command>>, command: Command) {
+    let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+    if queue.len() < 8 || command == Command::Quit {
+        queue.push_back(command);
+    }
+}
+
 static WAKER: std::sync::OnceLock<rust_glass::context::Waker> = std::sync::OnceLock::new();
 
 /// Commands do not wait for the next frame: a hidden window has none.
@@ -125,7 +135,8 @@ mod imp {
     use zbus::interface;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Str, Value};
 
-    const BUS_NAME: &str = "org.kde.StatusNotifierItem.rustify";
+    /// Flatpak lets an app own only names that start with its id.
+    const BUS_NAME: &str = "io.github.davidonchik.Rustify.Tray";
     const ITEM_PATH: &str = "/StatusNotifierItem";
     const ITEM: &str = "org.kde.StatusNotifierItem";
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -145,12 +156,30 @@ mod imp {
     static REV: AtomicU32 = AtomicU32::new(1);
 
     pub fn push(command: Command) {
-        if let Ok(mut queue) = QUEUE.lock() {
-            if queue.len() < 8 {
-                queue.push_back(command);
-            }
-        }
+        super::enqueue(&QUEUE, command);
         super::wake();
+    }
+
+    fn quit() {
+        EXITING.store(true, Ordering::Relaxed);
+        push(Command::Quit)
+    }
+
+    /// The Wayland and the X11 display programs open their windows on.
+    type Desktop = (String, String);
+
+    fn desktop() -> Desktop {
+        let name = |key| std::env::var(key).unwrap_or_default();
+        (name("WAYLAND_DISPLAY"), name("DISPLAY"))
+    }
+
+    fn same_desktop(a: &Desktop, b: &Desktop) -> bool {
+        // Wayland may be given with its folder, and X11 with a screen.
+        let wayland = |d: &Desktop| d.0.rsplit('/').next().unwrap_or_default().to_owned();
+        let x11 = |d: &Desktop| d.1.strip_suffix(".0").unwrap_or(&d.1).to_owned();
+        let [a, b] = [a, b].map(|d| [wayland(d), x11(d)]);
+        let known = |d: &[String; 2]| d.iter().any(|name| !name.is_empty());
+        !known(&a) || !known(&b) || a.iter().zip(&b).any(|(a, b)| !a.is_empty() && a == b)
     }
 
     fn tip() -> String {
@@ -207,7 +236,7 @@ mod imp {
         }
         #[zbus(property)]
         fn icon_name(&self) -> String {
-            "rustify".into()
+            crate::APP_ID.into()
         }
         #[zbus(property)]
         fn icon_pixmap(&self) -> Vec<Pixmap> {
@@ -236,7 +265,7 @@ mod imp {
         #[zbus(property)]
         fn tool_tip(&self) -> (String, Vec<Pixmap>, String, String) {
             let t = tip();
-            ("rustify".into(), icon_pixmap(), t.clone(), t)
+            (crate::APP_ID.into(), icon_pixmap(), t.clone(), t)
         }
         #[zbus(property)]
         fn item_is_menu(&self) -> bool {
@@ -252,13 +281,16 @@ mod imp {
         fn context_menu(&self, _x: i32, _y: i32) {}
         fn secondary_activate(&self, _x: i32, _y: i32) {}
         fn scroll(&self, _delta: i32, _orientation: String) {}
-        /// Our own addition, for `raise_running`. `false` when it is too late to come back.
-        fn raise(&self) -> bool {
-            let stays = !EXITING.load(Ordering::Relaxed);
-            if stays {
-                push(Command::Show)
+        /// Our own addition, for `raise_running`. Started again on another desktop of the same user,
+        /// Rustify moves there: two of them would take the playback and the settings from each other.
+        /// `false` when this one is about to end.
+        fn open_on(&self, wayland: String, x11: String) -> bool {
+            if EXITING.load(Ordering::Relaxed) {
+                return false;
             }
-            stays
+            let here = same_desktop(&desktop(), &(wayland, x11));
+            if here { push(Command::Show) } else { quit() }
+            here
         }
     }
 
@@ -307,12 +339,21 @@ mod imp {
         (p, children)
     }
 
-    fn layout(id: i32) -> Layout {
-        let (props, children) = item_props(id);
+    /// The properties with these names, or all of them.
+    fn named_props(id: i32, names: &[String]) -> Props {
+        let mut props = item_props(id).0;
+        props.retain(|name, _| names.is_empty() || names.contains(name));
+        props
+    }
+
+    /// A `depth` of 0 leaves the children out, and a negative one has no end.
+    fn layout(id: i32, depth: i32, names: &[String]) -> Layout {
+        let props = named_props(id, names);
+        let children = if depth == 0 { Vec::new() } else { item_props(id).1 };
         let items = children
             .into_iter()
             .map(|cid| {
-                let (_, cp, cc) = layout(cid);
+                let (_, cp, cc) = layout(cid, depth.saturating_sub(1), names);
                 OwnedValue::try_from(Value::new((cid, cp, cc))).unwrap()
             })
             .collect();
@@ -342,17 +383,19 @@ mod imp {
         fn get_layout(
             &self,
             parent_id: i32,
-            _recursion_depth: i32,
-            _property_names: Vec<String>,
+            recursion_depth: i32,
+            property_names: Vec<String>,
         ) -> (u32, Layout) {
-            (REV.load(Ordering::Relaxed), layout(parent_id))
+            (REV.load(Ordering::Relaxed), layout(parent_id, recursion_depth, &property_names))
         }
         fn get_group_properties(
             &self,
             ids: Vec<i32>,
-            _property_names: Vec<String>,
+            property_names: Vec<String>,
         ) -> Vec<(i32, Props)> {
-            ids.into_iter().map(|id| (id, item_props(id).0)).collect()
+            // No ids at all ask for every item.
+            let ids = if ids.is_empty() { (0..=7).collect() } else { ids };
+            ids.into_iter().map(|id| (id, named_props(id, &property_names))).collect()
         }
         fn get_property(&self, id: i32, name: String) -> OwnedValue {
             item_props(id).0.remove(&name).unwrap_or_else(|| sval(""))
@@ -369,10 +412,7 @@ mod imp {
                 2 => push(Command::Toggle),
                 3 => push(Command::Next),
                 4 => push(Command::Previous),
-                5 => {
-                    EXITING.store(true, Ordering::Relaxed);
-                    push(Command::Quit)
-                }
+                5 => quit(),
                 _ => {}
             }
         }
@@ -420,11 +460,11 @@ mod imp {
         }
     }
 
-    /// Shows the window of the Rustify that is already running.
+    /// Shows the window of the Rustify that is already running, unless that one ends.
     pub fn raise_running() -> bool {
         zbus::blocking::connection::Builder::session()
             .and_then(|b| b.method_timeout(Duration::from_secs(1)).build())
-            .and_then(|conn| conn.call_method(Some(BUS_NAME), ITEM_PATH, Some(ITEM), "Raise", &()))
+            .and_then(|conn| conn.call_method(Some(BUS_NAME), ITEM_PATH, Some(ITEM), "OpenOn", &desktop()))
             .is_ok_and(|reply| reply.body().deserialize().unwrap_or(false))
     }
 
@@ -512,6 +552,34 @@ mod imp {
     pub fn refresh_language() {
         refresh_menu();
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_menu_answers_as_the_protocol_asks() {
+            assert_eq!(Menu.get_group_properties(vec![], vec![]).len(), 8);
+            let labels = Menu.get_group_properties(vec![3, 6], vec!["label".into()]);
+            assert_eq!(labels.iter().map(|(id, p)| (*id, p.len())).collect::<Vec<_>>(), [(3, 1), (6, 0)]);
+            let children = |id, depth| Menu.get_layout(id, depth, vec![]).1 .2.len();
+            assert_eq!([children(0, -1), children(0, 1), children(0, 0), children(3, -1)], [7, 7, 0, 0]);
+        }
+
+        #[test]
+        fn a_second_start_knows_its_desktop() {
+            let same = |a: [&str; 2], b: [&str; 2]| {
+                let [a, b] = [a, b].map(|d| (d[0].to_owned(), d[1].to_owned()));
+                same_desktop(&a, &b) && same_desktop(&b, &a)
+            };
+            assert!(same(["wayland-0", ":0"], ["wayland-0", ""]));
+            assert!(same(["wayland-0", ":0"], ["/run/user/1000/wayland-0", ":0.0"]));
+            assert!(same(["", ":0"], ["wayland-0", ":0"]), "X11 was asked for on the same desktop");
+            assert!(same(["", ""], ["", ":1"]), "it has nowhere else to open a window");
+            assert!(!same(["", ":0"], ["", ":1"]));
+            assert!(!same(["wayland-0", ":0"], ["wayland-1", ":1"]));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -537,11 +605,7 @@ mod imp {
     static QUEUE: Mutex<VecDeque<Command>> = Mutex::new(VecDeque::new());
 
     fn push(command: Command) {
-        if let Ok(mut queue) = QUEUE.lock() {
-            if queue.len() < 8 {
-                queue.push_back(command);
-            }
-        }
+        super::enqueue(&QUEUE, command);
         super::wake();
     }
 
@@ -1150,4 +1214,15 @@ mod imp {
     pub fn refresh_language() {
         thumbnail::refresh();
     }
+}
+
+#[test]
+fn a_full_queue_still_takes_the_request_to_quit() {
+    let queue = std::sync::Mutex::default();
+    for _ in 0..20 {
+        enqueue(&queue, Command::Next)
+    }
+    enqueue(&queue, Command::Quit);
+    let queue = queue.into_inner().unwrap();
+    assert_eq!((queue.len(), queue.back()), (9, Some(&Command::Quit)));
 }

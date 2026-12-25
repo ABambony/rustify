@@ -316,7 +316,7 @@ mod tests {
             let map = catalog(language).expect("catalog");
             assert!(map.len() > 100, "{language:?} catalog too small");
             assert_eq!(map.len(), base.len(), "{language:?} key count");
-            for (key, translation) in base {
+            for key in base.keys() {
                 let value = map
                     .get(key)
                     .unwrap_or_else(|| panic!("{language:?} missing {key:?}"));
@@ -332,7 +332,7 @@ mod tests {
                 };
                 assert_eq!(
                     placeholders(key),
-                    placeholders(translation),
+                    placeholders(value),
                     "{language:?} placeholders for {key:?}"
                 );
             }

@@ -1651,7 +1651,8 @@ mod tests {
         watcher.poll();
 
         let mut locked = std::fs::OpenOptions::new().write(true).truncate(true).share_mode(0).open(&path).unwrap();
-        locked.write_all(b"body { background-color: #203040; }").unwrap();
+        // Another length: both can be written within one tick of the file time.
+        locked.write_all(b"body { background-color: #203040; }\n").unwrap();
         locked.sync_all().unwrap();
         for _ in 0..20 {
             std::thread::sleep(Duration::from_millis(50));

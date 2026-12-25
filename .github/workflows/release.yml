@@ -89,82 +89,10 @@ jobs:
             dist/linux/*.tar.gz
             dist/linux/Rustify-*-linux-x86_64
 
-  flatpak:
+  # A release goes out without these when they fail.
+  packages:
     needs: version
-    runs-on: ubuntu-24.04
-    continue-on-error: true
-    env:
-      FLATPAK_RUNTIME: "26.08"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install flatpak-builder
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq flatpak flatpak-builder
-      - name: Install Flatpak SDK and Rust extension
-        run: |
-          flatpak remote-add --user --if-not-exists flathub \
-            https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y flathub \
-            org.freedesktop.Platform//${FLATPAK_RUNTIME} \
-            org.freedesktop.Sdk//${FLATPAK_RUNTIME} \
-            org.freedesktop.Sdk.Extension.rust-stable//${FLATPAK_RUNTIME}
-      - name: Sync packaging version
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: python3 scripts/update-linux-packaging.py --version "$VERSION" --date "$(date -u +%F)"
-      - name: Build Flatpak bundle
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          chmod +x scripts/package-flatpak.sh
-          VERSION="$VERSION" ./scripts/package-flatpak.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: flatpak
-          path: dist/linux/*.flatpak
-
-  snap:
-    needs: version
-    runs-on: ubuntu-24.04
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check Snap Store credentials
-        id: creds
-        env:
-          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
-        run: |
-          if [ -n "$SNAPCRAFT_STORE_CREDENTIALS" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "SNAPCRAFT_STORE_CREDENTIALS secret is not configured; skipping Snap Store publish."
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Sync packaging version
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: python3 scripts/update-linux-packaging.py --version "$VERSION" --date "$(date -u +%F)"
-      - uses: snapcore/action-build@v1
-        id: build-snap
-      - name: Collect snap artifact
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          mkdir -p dist/linux
-          cp "${{ steps.build-snap.outputs.snap }}" "dist/linux/rustify_${VERSION}_amd64.snap"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snap
-          path: dist/linux/*.snap
-      - name: Publish to Snap Store
-        if: steps.creds.outputs.available == 'true' && needs.version.outputs.prerelease != 'true'
-        uses: snapcore/action-publish@v1
-        env:
-          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
-        with:
-          snap: dist/linux/rustify_${{ needs.version.outputs.version }}_amd64.snap
-          release: stable
+    uses: ./.github/workflows/packages.yml
 
   macos:
     needs: version
@@ -201,7 +129,7 @@ jobs:
             dist/macos/Rustify-*.zip
 
   release:
-    needs: [version, windows, linux, macos, flatpak, snap]
+    needs: [version, windows, linux, macos, packages]
     if: ${{ !cancelled() && needs.version.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
@@ -269,9 +197,26 @@ jobs:
             git push origin HEAD
           fi
 
+  snap-store:
+    needs: [version, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.version.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+    steps:
+      - uses: actions/download-artifact@v4
+        if: ${{ env.SNAPCRAFT_STORE_CREDENTIALS != '' }}
+        with:
+          name: snap
+      - uses: snapcore/action-publish@v1
+        if: ${{ env.SNAPCRAFT_STORE_CREDENTIALS != '' }}
+        with:
+          snap: rustify_${{ needs.version.outputs.version }}_amd64.snap
+          release: stable
+
   aur:
     needs: [version, release]
-    if: ${{ needs.version.outputs.prerelease != 'true' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.version.outputs.prerelease != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check AUR credentials

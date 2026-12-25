@@ -440,7 +440,15 @@ async fn main() {
             result
         }
         "local-scan" => {
-            let folders: Vec<std::path::PathBuf> = args[1..].iter().map(std::path::PathBuf::from).collect();
+            // They are saved, so they have to mean the same from any other folder.
+            let folders: Vec<std::path::PathBuf> = args[1..]
+                .iter()
+                .map(|path| {
+                    let full = std::path::absolute(path).unwrap_or_else(|_| path.into());
+                    let up = full.components().any(|c| c == std::path::Component::ParentDir);
+                    if up { full.canonicalize().unwrap_or(full) } else { full }
+                })
+                .collect();
             if folders.is_empty() {
                 usage();
             }
@@ -451,12 +459,13 @@ async fn main() {
                 }
                 let mut prefs = rustify_core::user_data::load_preferences();
                 for f in &folders {
-                    let s = f.to_string_lossy().to_string();
-                    if !prefs.local_folders.contains(&s) {
-                        prefs.local_folders.push(s);
+                    if rustify_core::local_files::is_audio_file(f) && !f.is_dir() {
+                        prefs.add_local_file(f);
+                    } else {
+                        prefs.add_local_folder(f.to_string_lossy().into_owned());
                     }
                 }
-                rustify_core::user_data::save_preferences(&prefs);
+                rustify_core::user_data::save_preferences(&prefs)?;
                 println!("local-scan: registered {} file(s) total", files.len());
                 for f in files.iter().take(5) {
                     println!(

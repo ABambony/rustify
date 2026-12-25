@@ -595,6 +595,12 @@ pub fn hit(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32)
     ui.focus_ring(id, a, 12.);
     (r, t)
 }
+/// [`hit`] for a line of a list, which also shows that the keyboard is on it.
+pub fn hit_line(ui: &mut Ui, key: impl Hash, a: Rect, label: &str) -> (Response, f32) {
+    let (r, h) = hit(ui, key, a, label);
+    let on = ui.ctx.shows_focus(r.id);
+    (r, if on { 1. } else { h })
+}
 pub fn press(ui: &mut Ui, r: &Response) -> f32 {
     ui.ctx
         .animate_bool(r.id.with("down"), r.held, Tuning::PRESS)

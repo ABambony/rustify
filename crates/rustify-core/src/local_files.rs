@@ -4,6 +4,7 @@
 
 use crate::catalog::{AlbumRef, ArtistRef, Track};
 use crate::error::SpotifyError;
+use crate::lyrics::{parse_lrc, Lyrics};
 use crate::user_data::data_dir;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -18,11 +19,69 @@ const AUDIO_EXTS: &[&str] = &["mp3", "flac", "ogg", "oga", "wav", "m4a", "aac"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalFile {
     pub uri: String,
+    #[serde(with = "any_path")]
     pub path: PathBuf,
     pub title: String,
     pub artist: String,
     pub album: String,
+    /// 0 when the file does not say.
     pub duration_ms: u64,
+    /// Whether it could be decoded. An empty or damaged file is listed all the same.
+    #[serde(default = "yes")]
+    pub playable: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A path as text, or as numbers when the name is not Unicode: JSON has no other way to hold it,
+/// and one such file must not keep all the others from being saved.
+mod any_path {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::path::{Path, PathBuf};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Text(String),
+        Units(Vec<u16>),
+    }
+
+    pub fn serialize<S: Serializer>(path: &Path, to: S) -> Result<S::Ok, S::Error> {
+        match path.to_str() {
+            Some(text) => to.serialize_str(text),
+            None => units(path).serialize(to),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<PathBuf, D::Error> {
+        Ok(match Stored::deserialize(from)? {
+            Stored::Text(text) => text.into(),
+            Stored::Units(units) => from_units(units),
+        })
+    }
+
+    #[cfg(windows)]
+    fn units(path: &Path) -> Vec<u16> {
+        std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).collect()
+    }
+
+    #[cfg(windows)]
+    pub fn from_units(units: Vec<u16>) -> PathBuf {
+        <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&units).into()
+    }
+
+    #[cfg(not(windows))]
+    fn units(path: &Path) -> Vec<u16> {
+        std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).iter().map(|&b| b.into()).collect()
+    }
+
+    #[cfg(not(windows))]
+    pub fn from_units(units: Vec<u16>) -> PathBuf {
+        let bytes = units.into_iter().map(|b| b as u8).collect();
+        <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into()
+    }
 }
 
 impl LocalFile {
@@ -55,7 +114,7 @@ impl LocalFile {
             duration_ms: self.duration_ms,
             art: Default::default(),
             color: None,
-            playable: true,
+            playable: self.playable,
             explicit: false,
             track_number: 0,
             disc_number: 0,
@@ -98,8 +157,28 @@ fn registry_to_update_from(path: &Path) -> Result<Vec<LocalFile>, SpotifyError> 
     }
 }
 
-pub fn registry_to_update() -> Result<Vec<LocalFile>, SpotifyError> {
-    registry_to_update_from(&registry_path())
+/// Reads the registry, changes it and saves it. Another Rustify, as `rustify-cli` is, waits
+/// meanwhile: it would save without what was added here.
+pub fn change_registry<T>(
+    change: impl FnOnce(&mut Vec<LocalFile>) -> Result<T, SpotifyError>,
+) -> Result<T, SpotifyError> {
+    change_registry_at(&registry_path(), change)
+}
+
+fn change_registry_at<T>(
+    path: &Path,
+    change: impl FnOnce(&mut Vec<LocalFile>) -> Result<T, SpotifyError>,
+) -> Result<T, SpotifyError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let lock = fs::File::create(path.with_extension("lock"))?;
+    // Some network drives have no locks. There it goes on as before.
+    let _ = lock.lock();
+    let mut files = registry_to_update_from(path)?;
+    let done = change(&mut files)?;
+    save_registry_to(path, &files)?;
+    Ok(done)
 }
 
 pub fn save_registry_to(path: &Path, files: &[LocalFile]) -> Result<(), SpotifyError> {
@@ -204,9 +283,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, unread: &mut Vec<PathBuf>) 
 fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<String>) -> LocalFile {
     let stem = path
         .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Unknown")
-        .to_string();
+        .map_or_else(|| "Unknown".into(), |s| s.to_string_lossy().into_owned());
     let info = rustify_audio::probe_info(path).unwrap_or_default();
     let (artist, title) = match (info.artist.is_empty(), info.title.is_empty()) {
         (false, false) => (info.artist, info.title),
@@ -217,9 +294,7 @@ fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<
     let album = if info.album.is_empty() {
         path.parent()
             .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .unwrap_or("Local Files")
-            .to_string()
+            .map_or_else(|| "Local Files".into(), |n| n.to_string_lossy().into_owned())
     } else {
         info.album
     };
@@ -235,6 +310,8 @@ fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<
         artist,
         album,
         duration_ms,
+        // One that another program holds right now says nothing about itself.
+        playable: rustify_audio::local::playable(path) || fs::File::open(path).is_err(),
     }
 }
 
@@ -243,9 +320,11 @@ fn local_file_from_path(path: &Path, known: Option<&String>, existing: &HashSet<
 /// one of the folders could not be read. Single audio files may stand among the
 /// folders.
 pub fn scan_and_register(folders: &[PathBuf]) -> Result<Scanned, SpotifyError> {
-    let (existing, missed) = scan(registry_to_update()?, folders)?;
-    save_registry(&existing)?;
-    Ok((existing, missed))
+    change_registry(|files| {
+        let (found, missed) = scan(std::mem::take(files), folders)?;
+        *files = found.clone();
+        Ok((found, missed))
+    })
 }
 
 type Scanned = (Vec<LocalFile>, Option<SpotifyError>);
@@ -359,11 +438,12 @@ pub fn embedded_cover(path: &Path) -> Option<Vec<u8>> {
     rustify_audio::local::probe_embedded_cover(path)
 }
 
-/// Read an optional bounded user-provided local lyric sidecar using the
-/// guarded local-artwork file policy. No network or folder scan. Comes as UTF-8.
-pub fn lyric_sidecar(path: &Path) -> Option<(bool, Vec<u8>)> {
-    let (timed, bytes) = rustify_audio::local::read_lyric_sidecar(path)?;
-    Some((timed, rustify_audio::text::decode(&bytes).into_bytes()))
+/// Reads the lyrics beside a local file with the guarded local-artwork file policy. No network or
+/// folder scan. A file without any lyrics in it does not hide the next one.
+pub fn lyrics(path: &Path) -> Option<Lyrics> {
+    rustify_audio::local::read_lyric_sidecar(path, |timed, bytes| {
+        parse_lrc(timed, rustify_audio::text::decode(&bytes).as_bytes()).filter(|l| !l.lines.is_empty())
+    })
 }
 
 /// True for local-file URIs handled without any Spotify network request.
@@ -416,9 +496,11 @@ mod tests {
         let names = |f: &LocalFile| [f.artist.clone(), f.title.clone(), f.album.clone()];
 
         let plain = read(vec![], None);
+        assert!(!plain.playable, "a tag of no length");
         assert_eq!(names(&plain), ["Someone", "Something", "Folder"]);
         let title = read(frame(b"TIT2", b"Real title"), None);
         assert_eq!(names(&title), ["Someone", "Real title", "Folder"]);
+        assert!(title.playable);
         let full = [frame(b"TIT2", b"Title"), frame(b"TPE1", b"Artist"), frame(b"TALB", b"Album")].concat();
         let full = read(full, Some(&plain.uri));
         assert_eq!(names(&full), ["Artist", "Title", "Album"]);
@@ -436,9 +518,55 @@ mod tests {
         // A verbatim path, which canonicalize gives on Windows, is refused.
         #[cfg(windows)]
         let audio = dir.join("song.mp3");
-        let (timed, bytes) = lyric_sidecar(&audio).unwrap();
-        let lyrics = crate::lyrics::parse_lrc(timed, &bytes).unwrap();
-        assert_eq!((lyrics.lines[0].start_ms, lyrics.lines[0].words.as_str()), (1000, "Группа крови"));
+        let found = lyrics(&audio).unwrap();
+        assert_eq!((found.lines[0].start_ms, found.lines[0].words.as_str()), (1000, "Группа крови"));
+        for empty in ["", " \n", "<song><lyrics></lyrics></song>"] {
+            fs::write(audio.with_extension("xml"), empty).unwrap();
+            assert_eq!(lyrics(&audio).unwrap().lines[0].words, "Группа крови", "{empty:?} hides nothing");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_that_is_not_unicode_is_saved() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-name-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let registry = dir.join("local_files.json");
+        let odd = any_path::from_units(vec![if cfg!(windows) { 0xd800 } else { 0xff }, 0x2e, 0x6d, 0x70, 0x33]);
+        assert!(odd.to_str().is_none() && is_audio_file(&odd));
+        let files = [odd, "plain.mp3".into()].map(|path: PathBuf| local_file_from_path(&path, None, &HashSet::new()));
+        save_registry_to(&registry, &files).unwrap();
+        let loaded: Vec<_> = load_registry_from(&registry).into_iter().map(|f| f.path).collect();
+        assert_eq!(loaded, files.map(|f| f.path));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changes_at_the_same_time_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("rustify-local-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let registry = dir.join("local_files.json");
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let registry = &registry;
+                s.spawn(move || {
+                    change_registry_at(registry, |files| {
+                        let path = PathBuf::from(format!("{n}.mp3"));
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        files.push(local_file_from_path(&path, None, &HashSet::new()));
+                        Ok(())
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        assert_eq!(load_registry_from(&registry).len(), 8);
+        assert!(change_registry_at(&registry, |files| -> Result<(), _> {
+            files.clear();
+            Err(std::io::Error::other("no").into())
+        })
+        .is_err());
+        assert_eq!(load_registry_from(&registry).len(), 8, "a failed change is not saved");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -461,6 +589,7 @@ mod tests {
         let wanted = [folder.clone(), single.clone()];
         let scan = |old: Vec<LocalFile>, folders: &[PathBuf]| scan(old, folders).map(|(files, _)| files);
         let found = scan(vec![], &wanted).unwrap();
+        assert!(found.iter().all(|f| !f.playable), "there is nothing in them");
         assert_eq!(paths(&found), paths(&scan(found.clone(), &wanted).unwrap()), "nothing comes twice");
         assert_eq!(paths(&found), [inside.clone(), single.clone()], "and its neighbour is left alone");
 
@@ -634,6 +763,7 @@ mod tests {
             artist: "A".into(),
             album: "Alb".into(),
             duration_ms: 100,
+            playable: true,
         }];
         save_registry_to(&path, &files).unwrap();
         let loaded = load_registry_from(&path);
