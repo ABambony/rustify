@@ -39,6 +39,7 @@ mod session;
 #[cfg(windows)]
 mod setup;
 mod shell;
+mod shortcuts;
 mod sidebar;
 mod skin;
 #[cfg(test)]
