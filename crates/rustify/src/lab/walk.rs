@@ -3161,7 +3161,7 @@ async fn recent_searches_and_the_dj_share_the_window() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn names_slide_out_next_to_the_search() {
-    const PLACES: [&str; 3] = ["Recents", "Local files", "Themes"];
+    const PLACES: [&str; 3] = ["Themes", "Recents", "Local files"];
     for (size, tag) in [((760, 540), "small"), (NORMAL, "normal"), (WIDE, "wide")] {
         let mut w = Walk::playing(size).await;
         w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
@@ -3181,8 +3181,23 @@ async fn names_slide_out_next_to_the_search() {
             w.frames(50);
             w.save(&format!("64-{tag}-{n}-there"));
             assert_eq!(places(&w), before, "{tag}: nothing moves");
+            // It goes as softly as it came: no frame takes much of it, least of all the last ones.
+            let spot = (a.center() - vec2(18., 0.)) * w.host.ctx.pixels_per_point;
+            let ground = |w: &Walk| w.host.pixels()[(spot.y as usize * w.size.0 as usize + spot.x as usize) * 4] as i32;
+            let mut seen = vec![ground(&w)];
+            w.at(vec2(before[0].left() - 300., 300.));
+            for frame in 0..60 {
+                seen.push(ground(&w));
+                if frame % 4 == 0 && frame < 28 {
+                    w.save(&format!("64-{tag}-{n}-goes-{:02}", frame));
+                }
+                w.frames(1);
+            }
+            let (from, to) = (seen[0], seen[60]);
+            let most = seen.windows(2).map(|s| (s[0] - s[1]).abs()).max().unwrap();
+            assert!(from - to > 20 && most * 6 <= from - to, "{tag} {n}: {most} at once, {seen:?}");
         }
-        for (n, route) in [(0, Route::Recents(0)), (1, Route::Files), (2, Route::Themes)] {
+        for (n, route) in [(0, Route::Themes), (1, Route::Recents(0)), (2, Route::Files)] {
             // From the button before it, whose name lies over this one, and no further than its corner.
             w.at(before[n.max(1) - 1].center());
             w.frames(50);
