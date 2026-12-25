@@ -12,6 +12,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: '0'
+      CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
     steps:
       - name: Checkout isolated source tree
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -26,10 +27,23 @@ jobs:
           New-Item -ItemType Directory -Force qa-evidence | Out-Null
           $tracked = @(git ls-files)
           if ($LASTEXITCODE -ne 0) { throw 'Could not inspect tracked source' }
-          $unexpected = @($tracked | Where-Object { $_ -notmatch '^(src/|examples/native_smoke\.rs$|Cargo\.toml$|Cargo\.lock$|GUIDE\.md$|README\.md$|LICENSE-(APACHE|MIT)$|QA_SCOPE\.md$|\.github/workflows/windows-framework-qa\.yml$)' })
+          $unexpected = @($tracked | Where-Object { $_ -notmatch '^(src/|examples/native_smoke\.rs$|Cargo\.toml$|Cargo\.lock$|GUIDE\.md$|README\.md$|LICENSE-(APACHE|MIT)$|QA_SCOPE\.md$|qa_validate_lock\.py$|\.github/workflows/windows-framework-qa\.yml$)' })
           if ($unexpected.Count -ne 0) { throw 'Isolated tree has unexpected content' }
           $actual = (git rev-parse HEAD:src).Trim()
           if ($actual -ne 'c7383719bb6d22ee7ac2cd4bb4e72e76f8ba8bcb') { throw 'Source tree mismatch' }
+          if ((git rev-parse HEAD:Cargo.toml).Trim() -ne '4989920877145425d699183273b15622b619e4ed') { throw 'Manifest mismatch' }
+          if ((git rev-parse HEAD:Cargo.lock).Trim() -ne '59627ed2ab92aacc69850d76937115f0e3fb069b') { throw 'Seed lock mismatch' }
+          $ancestor = Get-Item -LiteralPath $PWD.Path
+          while ($null -ne $ancestor) {
+            foreach ($cfg in '.cargo/config','.cargo/config.toml') {
+              if (Test-Path -LiteralPath (Join-Path $ancestor.FullName $cfg)) { throw 'Unexpected Cargo configuration' }
+            }
+            $ancestor = $ancestor.Parent
+          }
+          $foreign = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^CARGO_(SOURCE_|REGISTRIES_)' -and $_.Name -ne 'CARGO_REGISTRIES_CRATES_IO_PROTOCOL' })
+          if ($foreign.Count -gt 0) { throw 'Unexpected Cargo registry override' }
+          $cargoHome = Join-Path $env:RUNNER_TEMP ('rust-glass-cargo-'+[guid]::NewGuid().ToString())
+          "CARGO_HOME=$cargoHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           if (Select-String -Quiet -Path Cargo.lock -Pattern '^name = "(rustify[^"]*|librespot[^"]*|spotify[^"]*)"$') { throw 'Non-framework dependency detected' }
           @(
             'Scope: independent Rust graphics framework only; no service integration.'
@@ -44,11 +58,30 @@ jobs:
             "$(rustc --version)"
             "$(cargo --version)"
           ) | Tee-Object -FilePath qa-evidence/scope.txt
-      - name: Resolve only pinned framework dependencies
+      - name: Reconcile lock using registry metadata only and verify allowlist
         shell: pwsh
         run: |
-          cargo fetch --locked 2>&1 | Tee-Object -FilePath qa-evidence/fetch.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Pinned dependency resolution failed; no unpinned fallback' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          Copy-Item Cargo.lock qa-evidence/seed.lock
+          python qa_validate_lock.py pre 2>&1 | Tee-Object -FilePath qa-evidence/seed-check.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed seed validation failed' }
+          cargo update --workspace 2>&1 | Tee-Object -FilePath qa-evidence/resolve.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Workspace-only lock reconciliation failed' }
+          foreach ($p in 'registry/cache','registry/src','git') {
+            $sourcePath = Join-Path $env:CARGO_HOME $p
+            if ((Test-Path -LiteralPath $sourcePath) -and @(Get-ChildItem -LiteralPath $sourcePath -File -Recurse -Force).Count -gt 0) { throw 'Dependency sources appeared before allowlist approval' }
+          }
+          python qa_validate_lock.py post 2>&1 | Tee-Object -FilePath qa-evidence/allowlist.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Unreviewed dependency resolution; no downloads or build' }
+      - name: Fetch only approved pinned framework dependencies
+        shell: pwsh
+        run: |
+          $before = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash
+          cargo fetch --locked --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath qa-evidence/fetch.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Windows dependency fetch failed; no unpinned fallback' }
+          if ((Get-FileHash Cargo.lock -Algorithm SHA256).Hash -ne $before) { throw 'Locked fetch changed resolved lock' }
+          python qa_validate_lock.py post 2>&1 | Tee-Object -FilePath qa-evidence/post-fetch-check.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency verification after fetch failed' }
       - name: Execute framework tests and native HWND/resize fixture
         shell: pwsh
         run: |
