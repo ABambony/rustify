@@ -93,7 +93,8 @@ impl Desk {
         } else {
             s.right() - reserved
         };
-        let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) };
+        // On whole pixels, or a panel that opens next to the page moves all that is on it by one.
+        let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) }.snap(ctx.pixels_per_point);
         let over = if covers && pane_mode && !mix_editor { side } else { Rect::default() };
         self.v.floating = [Rect { min: vec2(0., bottom), max: s.max }, over, Rect::default(), Rect::default(), if mix_editor { place.now } else { Rect::default() }];
 
@@ -149,7 +150,8 @@ impl Desk {
             let color = self.cover_color(song.as_ref().map(|t| (&t.art, t.color)));
             ctx.background().gradient(s, 0., color.lerp(BLACK, 0.35).fade(expand), color.lerp(BLACK, 0.82).fade(expand), vec2(0., 1.));
             let right = if pane_mode { side.left() } else { s.right() };
-            self.stage(ctx, Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) }, expand)
+            let area = Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) };
+            self.stage(ctx, area, area, expand)
         }
         if pane_mode {
             slab("inspector", side).show(ctx, |ui| self.side_panel(ui));
