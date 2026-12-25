@@ -198,6 +198,15 @@ impl Walk {
         self.at(Vec2::ZERO);
         self.wait().await;
     }
+    /// Scrolls the page back to its beginning.
+    async fn scroll_up(&mut self) {
+        let edge = self.page().left() + 2.;
+        self.at(vec2(edge, 200.));
+        self.events(&[E::Scroll(vec2(0., 50_000.))]);
+        self.wait().await;
+        self.at(Vec2::ZERO);
+        self.wait().await;
+    }
     /// Name of what the keyboard is on.
     fn on(&self) -> String {
         let id = self.host.ctx.key_focus();
@@ -2750,21 +2759,33 @@ async fn themes_are_a_page() {
     let _ = std::fs::remove_dir_all(&folder);
     let mut w = Walk::playing((1340, 1100)).await;
     w.desk().extra.theme = None;
+    w.desk().extra.theme_background = false;
+    css::set_backdrop(false, false);
     w.click("Themes");
     w.wait().await;
-    assert!(w.desk().route == Route::Themes && w.node("Nord").is_some(), "the gallery came");
     w.save("63-themes-glass");
+    assert!(w.desk().route == Route::Themes && w.host.ctx.access_nodes().iter().any(|n| n.label == "Dracula"), "the gallery came");
+    w.scroll_to("Nord", 500.).await;
     let usual = css::active();
-    w.click("Nord");
+    // The button on the picture wears a theme at once.
+    let card = w.node("Nord").unwrap().rect;
+    w.at(card.center());
+    w.frames(40);
+    w.save("63-themes-over");
+    w.click("Use “Nord”");
     w.frames(5);
     let between = css::active();
     w.wait().await;
     let nord = css::active();
-    assert!(nord.accent != usual.accent && between.accent != nord.accent, "the colors come slowly");
+    assert!(w.desk().route == Route::Themes && nord.accent != usual.accent && between.accent != nord.accent, "the colors come slowly");
     assert!(folder.join("nord.css").is_file() && w.desk().extra.theme.as_deref() == Some("nord"));
-    let card = w.node("Nord").unwrap().rect;
-    w.at(card.center());
-    w.frames(40);
+    // The cover lies over its background until the listener wants to see that.
+    assert_eq!(nord.wallpaper_alpha(), 1.);
+    w.save("63-themes-nord-music");
+    w.scroll_up().await;
+    w.click("From the theme");
+    w.wait().await;
+    assert!(w.desk().extra.theme_background && css::active().wallpaper_alpha() == 0.);
     w.save("63-themes-nord");
     w.go(list("m_rain")).await;
     w.save("63-themes-nord-list");
@@ -2773,21 +2794,43 @@ async fn themes_are_a_page() {
     w.save("63-themes-nord-queue");
     w.desk().v.pane = Pane::None;
     w.go(Route::Themes).await;
-    // Only those that are here, then none of them.
+    // Only those that are here.
     w.click("Installed");
     w.wait().await;
     assert!(w.node("Dracula").is_none() && w.node("Nord").is_some());
-    let card = w.node("Nord").unwrap().rect;
-    w.at(card.center());
-    w.frames(30);
+    // A card leads to the page of its theme, with pictures, the author and the days.
+    w.click("Nord");
+    w.wait().await;
+    assert!(w.desk().route == Route::Theme("nord".into()) && w.node("In use").is_none());
+    w.save("63-theme-page");
+    if w.node("Next picture").is_some() {
+        w.click("Next picture");
+        w.wait().await;
+        w.save("63-theme-page-next");
+        w.click("Spotify 2");
+        w.wait().await;
+    }
+    w.scroll_to("Davidonchik", 600.).await;
+    w.save("63-theme-page-below");
+    w.scroll_up().await;
+    w.go(Route::Themes).await;
+    w.click("Nord");
+    w.wait().await;
     w.click("Remove theme");
     w.wait().await;
-    assert!(!folder.join("nord.css").exists() && w.desk().extra.theme.is_none() && css::active() == usual);
+    assert!(!folder.join("nord.css").exists() && w.desk().extra.theme.is_none());
+    assert_eq!(css::active(), usual);
+    assert!(w.node("Use theme").is_some() && w.node("Edit theme").is_none(), "it can be had again");
+    w.save("63-theme-page-new");
+    w.go(Route::Themes).await;
     w.click("All");
     w.wait().await;
     // One of the listener's own. It follows the file, and says what is wrong with it.
     w.click("Dracula");
     w.wait().await;
+    w.click("Use theme");
+    w.wait().await;
+    w.go(Route::Themes).await;
     let label = |w: &Walk, s: &str| w.host.ctx.access_nodes().iter().any(|n| n.label == s);
     w.scroll_to("New theme", 700.).await;
     w.click("New theme");
@@ -2800,20 +2843,18 @@ async fn themes_are_a_page() {
         w.wait().await;
     }
     assert_eq!(css::active().accent, Some(Color::hex(0x00ff88)), "the app follows the file");
-    w.scroll_to("New theme", 700.).await;
+    w.scroll_to("New theme", 560.).await;
     w.save("63-themes-own-faults");
-    let edge = w.page().left() + 2.;
-    w.at(vec2(edge, 200.));
-    w.events(&[E::Scroll(vec2(0., 5000.))]);
-    w.wait().await;
-    let card = w.node("My theme").expect("the listener's own comes first").rect;
-    w.at(card.center());
-    w.frames(30);
-    assert!(label(&w, "Share with everyone") && label(&w, "Edit theme"));
+    w.scroll_up().await;
     w.save("63-themes-own");
+    w.click("My theme");
+    w.wait().await;
+    assert!(label(&w, "Suggest for everyone") && label(&w, "Edit theme"));
+    w.save("63-theme-page-own");
     w.click("Remove theme");
     w.wait().await;
     assert!(!mine.exists() && folder.join("removed/my-theme.css").is_file(), "work of one's own is kept");
+    assert!(w.desk().route == Route::Themes);
     // A file from anywhere.
     let dropped = std::env::temp_dir().join(format!("Rainy Night {}.css", std::process::id()));
     std::fs::write(&dropped, "/** @name Rainy Night */\n:root { --accent: #88aaff; --bg-top: #101828; --bg-bottom: #080c14 }").unwrap();
@@ -2825,13 +2866,20 @@ async fn themes_are_a_page() {
     w.wait().await;
     assert_eq!(css::active().accent, Some(Color::hex(0x88aaff)));
     // The other version of the interface is one press away, and wears the same colors.
+    w.scroll_to("Nord", 500.).await;
     w.click("Nord");
     w.wait().await;
+    w.click("Use theme");
+    w.wait().await;
+    w.go(Route::Themes).await;
     let other = w.host.ctx.access_nodes().iter().find(|n| n.label.starts_with("Spotify. ")).expect("a card").rect.center();
     w.press(other);
     w.wait().await;
     assert!(css::spotify() && css::active().accent == nord.accent);
     w.save("63-themes-spotify");
+    assert!(!label(&w, "From the theme"), "there is no cover behind the panels");
+    w.go(Route::Theme("sakura".into())).await;
+    w.save("63-theme-page-spotify");
     w.go(list("m_rain")).await;
     w.desk().v.pane = Pane::Queue;
     w.wait().await;
@@ -2843,7 +2891,8 @@ async fn themes_are_a_page() {
     assert!(w.desk().route == Route::Themes, "the button of the bar above");
     // The settings know the way.
     w.go(Route::Settings).await;
-    for (query, there) in [("skin", "Themes"), ("css", "Custom CSS (hot-reload)")] {
+    w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
+    for (query, there) in [("skin", "Themes"), ("css", "Custom CSS (hot-reload)"), ("background of", "From the theme")] {
         w.desk().v.settings_query = query.into();
         w.wait().await;
         let page = w.page();
@@ -2861,27 +2910,75 @@ async fn themes_are_a_page() {
     w.save("63-themes-small");
     w.scroll_to("New theme", 300.).await;
     w.save("63-themes-small-below");
+    w.go(Route::Theme("nord".into())).await;
+    w.save("63-theme-page-small");
     let _ = std::fs::remove_dir_all(&folder);
     css::set_theme(Default::default(), false);
+    css::set_backdrop(false, false);
 }
-/// Every theme of the gallery on a real page.
+/// The pictures of the gallery: a playlist, Home and the lyrics in every theme and both versions. The
+/// Themes workflow publishes them. `LAB_OUT` gets `pictures/<theme>/<version>-<number>.jpg`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
-async fn themes_of_the_gallery() {
+async fn pictures_of_the_themes() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes");
-    let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "css")).collect();
-    files.sort();
-    let mut w = Walk::playing(NORMAL).await;
-    w.go(list("m_rain")).await;
-    for skin in [Skin::Glass, Skin::Spotify] {
+    let mut themes: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "css")).collect();
+    themes.sort();
+    let mut themes: Vec<_> = themes.iter().map(|p| (p.file_stem().unwrap().to_str().unwrap().to_owned(), css::parse_css_with_stats(&std::fs::read_to_string(p).unwrap()).0)).collect();
+    themes.insert(0, ("default".into(), Default::default()));
+    let mut w = Walk::scaled((1280, 800), 1.15).await;
+    w.play("water", 1, 74_000, true).await;
+    css::set_backdrop(true, false);
+    for (skin, name) in [(Skin::Glass, "glass"), (Skin::Spotify, "spotify")] {
         w.app.0.set_skin(&mut w.host.ctx, skin);
-        for path in &files {
-            css::set_theme(css::parse_css_with_stats(&std::fs::read_to_string(path).unwrap()).0, false);
-            w.wait().await;
-            w.save(&format!("64-{skin:?}-{}", path.file_stem().unwrap().to_str().unwrap()));
+        for (number, view) in [(1, list("m_rain")), (2, Route::home()), (3, Route::home())] {
+            w.go(view).await;
+            if number == 3 {
+                w.desk().v.pane = Pane::Lyrics;
+                w.wait().await;
+            }
+            w.at(Vec2::ZERO);
+            for (id, colors) in &themes {
+                css::set_theme(*colors, false);
+                w.host.settle(&mut w.app, 1.);
+                let folder = w.out.join("pictures").join(id);
+                std::fs::create_dir_all(&folder).unwrap();
+                let image = image::RgbaImage::from_raw(w.size.0, w.size.1, w.host.pixels()).expect("a full frame");
+                let mut file = std::io::BufWriter::new(std::fs::File::create(folder.join(format!("{name}-{number}.jpg"))).unwrap());
+                image::DynamicImage::from(image).to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 86)).unwrap();
+            }
+            w.desk().v.pane = Pane::None;
         }
     }
     css::set_theme(Default::default(), false);
+    css::set_backdrop(false, false);
+}
+/// Songs that share a word in their names are no list to listen to: the other results of a search
+/// stay out of the queue, wherever on its page the song was pressed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn a_song_from_the_search_comes_alone() {
+    let mut w = Walk::new(NORMAL).await;
+    w.go(Route::Search("vera".into())).await;
+    let page = w.desk().pages[&Route::Search("vera".into())].clone();
+    let Page::Search(found) = page.as_ref() else { panic!("results") };
+    assert!(found.tracks.len() > 3 && page.playback().is_none());
+    for filter in [0, 1] {
+        w.desk().v.search_filter = filter;
+        // The second song has the name of its album, which is on the page too.
+        for song in [&found.tracks[0], &found.tracks[2]] {
+            w.wait().await;
+            let row = w.host.ctx.access_nodes().iter().find(|n| n.label.contains(&song.title) && n.rect.left() > 330. && n.rect.height() > 30.).expect("a row").rect;
+            // The album in the middle of the row is a link.
+            w.press(vec2(row.left() + 300., row.center().y));
+            w.wait().await;
+            let audio = w.desk().audio.clone();
+            assert_eq!(audio.now_playing.as_ref().map(|t| &t.uri), Some(&song.uri), "filter {filter}");
+            let next: Vec<_> = audio.upcoming.iter().map(|i| i.track.title.clone()).collect();
+            assert!(next.is_empty() && audio.context_uri.is_empty(), "{next:?} would follow");
+            assert_eq!(audio.context_label, song.title);
+        }
+    }
 }
 /// Back and forward are two halves of one button, and Home stands next to the search.
 #[tokio::test(flavor = "multi_thread")]

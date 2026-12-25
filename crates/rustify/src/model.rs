@@ -13,6 +13,8 @@ pub enum Route {
     Recents(u64),
     Files,
     Themes,
+    /// One theme, by the name of its file. Without a name it is the usual colors.
+    Theme(String),
     Settings,
     Profile,
     Lyrics(String),
@@ -32,7 +34,7 @@ impl Route {
     }
     /// Whether it needs nothing from Spotify, so that there is no page to load.
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::Settings | Self::Themes)
+        matches!(self, Self::Settings | Self::Themes | Self::Theme(_))
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -167,7 +169,7 @@ impl Page {
             Self::Show(p, ts) => (&p.show.name, &p.show.uri, ts),
             Self::Track(t) => (&t.title, &t.uri, std::slice::from_ref(t)),
             Self::Files(ts) => (tr("Local Files"), LOCAL, ts),
-            Self::Search(s) => (tr("Search"), "", &s.tracks),
+            // The results of a search are no list to listen to.
             _ => return None,
         })
     }
@@ -577,6 +579,9 @@ pub struct Extras {
     /// The file name of the chosen theme.
     #[serde(default)]
     pub theme: Option<String>,
+    /// Its background instead of the cover of the song, in the glass version.
+    #[serde(default)]
+    pub theme_background: bool,
     /// Element color overrides shared by both interface versions.
     #[serde(default)]
     pub colors: crate::css::ThemeColors,
@@ -1201,7 +1206,7 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Item(u, _) if u == LIKED => Some(2),
         Route::Recents(_) => Some(3),
         Route::Files => Some(4),
-        Route::Themes => Some(5),
+        Route::Themes | Route::Theme(_) => Some(5),
         Route::Library(_) => Some(6),
         _ => None,
     }

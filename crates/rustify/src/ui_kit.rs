@@ -1714,6 +1714,37 @@ impl Desk {
         }
     }
 
+    /// A picture that is not a cover and fills `a`. What `below` draws is seen until it is there.
+    /// With `large` it is as sharp as its file, which takes a lot more memory.
+    pub fn photo(&mut self, ui: &mut Ui, a: Rect, corner: f32, url: &str, large: bool, below: impl FnOnce(&mut Ui)) {
+        if !ui.clip.intersects(&a) || a.width() < 1. {
+            return;
+        }
+        let art = ImageSet { sources: vec![ImageSource { url: url.into(), width: None, height: None }] };
+        let most = COVER_PX as f32 / 1.3 / ui.ctx.pixels_per_point;
+        let side = if large { a.width() } else { a.width().min(most) };
+        let loaded = self.art.picture(ui.ctx, &self.jobs, &art, side, ArtworkQuality::Default);
+        let t = match loaded {
+            Some(_) if ui.ctx.theme.reduce_motion => 1.,
+            Some((_, born, ..)) => ((ui.ctx.time - born) * COVER_FADE).clamp(0., 1.) as f32,
+            None => 0.,
+        };
+        let under = loaded.and_then(|l| l.3);
+        if t < 1. && under.is_none() {
+            below(ui)
+        }
+        let Some((id, born, aspect, _)) = loaded else { return };
+        if t < 1. || under.is_some() {
+            ui.ctx.request_repaint()
+        }
+        let old = swap_fade(ui.ctx.time - born).0;
+        let mut p = ui.painter();
+        if let Some((id, aspect)) = under {
+            p.image(a, corner, id, fill_uv(aspect, a), WHITE.fade(old))
+        }
+        p.image(a, corner, id, fill_uv(aspect, a), WHITE.fade(t))
+    }
+
     fn cover_ex(
         &mut self,
         ui: &mut Ui,

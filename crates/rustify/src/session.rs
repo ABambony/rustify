@@ -260,6 +260,7 @@ impl Desk {
         }
         extra.validate_eq();
         css::set_colors(extra.colors);
+        css::set_backdrop(extra.theme_background, false);
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
         let skin = extra.skin.unwrap_or_default();
@@ -563,7 +564,7 @@ impl Desk {
         }
     }
     pub fn reload(&mut self, r: Route) {
-        if r == Route::Themes {
+        if matches!(r, Route::Themes | Route::Theme(_)) {
             return;
         }
         if r == Route::Settings {

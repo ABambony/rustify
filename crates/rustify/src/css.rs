@@ -195,6 +195,8 @@ thread_local! {
     static OWN: Cell<CustomTheme> = Cell::new(CustomTheme::default());
     /// The chosen theme, below that file.
     static THEME: Cell<CustomTheme> = Cell::new(CustomTheme::default());
+    /// Whether the glass version shows the background of the theme, and not the cover of the song.
+    static BACKDROP: Cell<bool> = const { Cell::new(false) };
     /// What was shown when the theme changed, and how much of the way to the new one is done.
     static FADE: Cell<Option<(CustomTheme, f32)>> = const { Cell::new(None) };
     static COLORS: RefCell<ThemeColors> = RefCell::new(ThemeColors::default());
@@ -235,9 +237,20 @@ pub fn resolve_in(own: CustomTheme, skin: Skin) -> CustomTheme {
     theme
 }
 
+/// `own` colors over the chosen theme, whose background only shows when it is wanted: otherwise the
+/// cover of the song lies over it. A background of the listener's own stays in any case.
+fn over_theme(own: CustomTheme) -> CustomTheme {
+    let theme = THEME.get();
+    if BACKDROP.get() || spotify() || own.has_custom_bg() {
+        return own.over(theme);
+    }
+    let cover = theme.has_custom_bg().then_some(1.);
+    own.over(CustomTheme { bg_glow: None, wallpaper_opacity: cover, bg_overlay_opacity: None, ..theme })
+}
+
 fn refresh_active() {
     let palette = COLORS.with(|cell| cell.borrow().to_theme());
-    let theme = resolve(palette.over(OWN.get()).over(THEME.get()));
+    let theme = resolve(over_theme(palette.over(OWN.get())));
     let shown = match FADE.get() {
         Some((from, t)) => from.toward(theme, t * t * (3. - 2. * t)),
         None => theme,
@@ -248,6 +261,14 @@ fn refresh_active() {
 /// Sets the colors of a theme. With `fade` they come in slowly.
 pub fn set_theme(theme: CustomTheme, fade: bool) {
     if THEME.replace(theme) != theme {
+        FADE.set(fade.then(|| (active(), 0.)));
+        refresh_active()
+    }
+}
+
+/// Chooses between the background of the theme and the cover of the song.
+pub fn set_backdrop(of_theme: bool, fade: bool) {
+    if BACKDROP.replace(of_theme) != of_theme {
         FADE.set(fade.then(|| (active(), 0.)));
         refresh_active()
     }
@@ -265,7 +286,7 @@ pub fn tick(ctx: &mut Context) {
 /// The active skin and custom CSS without the element-color overrides, for
 /// showing the fallback color in the color settings.
 pub fn base_active() -> CustomTheme {
-    resolve(OWN.get().over(THEME.get()))
+    resolve(over_theme(OWN.get()))
 }
 
 pub fn set_active(theme: CustomTheme) {
@@ -1828,6 +1849,13 @@ mod tests {
         set_active(CustomTheme { accent: Some(red), ..Default::default() });
         set_theme(theme, false);
         assert_eq!((active().accent, active().text), (Some(red), Some(blue)));
+        // The cover lies over the background of a theme, until that is asked for.
+        assert_eq!((active().bg_top, active().wallpaper_alpha()), (Some(red), 1.));
+        set_active(CustomTheme { accent: Some(red), bg_bottom: Some(blue), ..Default::default() });
+        assert_eq!(active().wallpaper_alpha(), 0., "a background of one's own is seen");
+        set_active(CustomTheme { accent: Some(red), ..Default::default() });
+        set_backdrop(true, false);
+        assert_eq!(active().wallpaper_alpha(), 0.);
 
         set_theme(CustomTheme::default(), true);
         assert_eq!(active().text, Some(blue), "nothing jumps");
@@ -1841,6 +1869,7 @@ mod tests {
             tick(&mut ctx)
         }
         assert_eq!((active().text, active().bg_top), (None, None));
+        set_backdrop(false, false);
         set_active(CustomTheme::default());
         set_skin(skin);
     }

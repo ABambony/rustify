@@ -789,7 +789,13 @@ impl Desk {
             self.toggle()
         } else {
             self.v.recent_start = Some((ts[idx].uri.clone(), now));
-            self.start(name, u, ts, idx)
+            if u.is_empty() {
+                // Results of a search only share a word in their names. Alone, the song is followed
+                // by music like it.
+                self.single(&ts[idx])
+            } else {
+                self.start(name, u, ts, idx)
+            }
         }
     }
     pub fn selected_tracks_in(&self, list: &Rows) -> Vec<Track> {
@@ -1641,6 +1647,7 @@ impl Desk {
         }
         // These two are on the page with the themes.
         if searching {
+            self.theme_backdrop(ui);
             self.color_settings(ui, &q);
             self.own_style(ui, &q)
         }
@@ -2050,7 +2057,7 @@ impl Desk {
             self.startup = None;
         }
     }
-    fn setting(&self, ui: &mut Ui, label: &str) -> Option<Rect> {
+    pub fn setting(&self, ui: &mut Ui, label: &str) -> Option<Rect> {
         let size = control_width(ui);
         self.setting_with(ui, label, size)
     }
