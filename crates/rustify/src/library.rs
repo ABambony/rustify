@@ -355,22 +355,8 @@ impl Desk {
             self.visit(Route::library())
         }
         let find = sub(b, w - 92. - gone, 0., 28., 28.);
-        if on || t > 0.001 {
-            let field = Rect { min: vec2(find.right() + 6., b.top() - 1.), max: vec2(b.left() + w - 66., b.bottom() + 1.) };
-            let opacity = ui.opacity;
-            ui.opacity = opacity * smoothstep(0.2, 0.7, t);
-            // What fits once it is open, so that the hint stays the same while it grows.
-            let hint = tr("Name or creator");
-            let fits = ui.ctx.measure(hint, 14., Weight::Regular).x <= w - 100. - 28.;
-            let theme = &mut ui.ctx.theme;
-            let usual = (std::mem::replace(&mut theme.control_height, field.height()), std::mem::replace(&mut theme.body_size, 14.));
-            let width = field.width().max(30.);
-            self.library_field(ui, sub(field, 0., 0., width, field.height()), if fits { hint } else { tr("Search") }, false);
-            (ui.ctx.theme.control_height, ui.ctx.theme.body_size) = usual;
-            ui.opacity = opacity
-        } else if !self.v.library_query.is_empty() {
-            self.v.library_query.clear()
-        }
+        let field = Rect { min: vec2(find.right() + 6., b.top() - 1.), max: vec2(b.left() + w - 66., b.bottom() + 1.) };
+        self.library_field(ui, field, w - 100., t);
         if search_cross(ui, find, t, on) {
             self.search_library(ui.ctx, !on)
         }
@@ -399,12 +385,25 @@ impl Desk {
             }
         }
     }
-    /// The search field of the library alone, with a magnifier and a cross of its own or without.
-    pub fn library_field(&mut self, ui: &mut Ui, a: Rect, hint: &str, signs: bool) {
-        let r = ui.in_rect("library-find", a, |ui| {
-            let field = TextEdit::new(&mut self.v.library_query).hint(hint).width(a.width());
-            ui.add(if signs { field.search() } else { field })
-        });
+    /// The search field of the library alone, which is `whole` points wide once `t` is 1.
+    pub fn library_field(&mut self, ui: &mut Ui, a: Rect, whole: f32, t: f32) {
+        if !self.v.library_search && t <= 0.001 {
+            if !self.v.library_query.is_empty() {
+                self.v.library_query.clear()
+            }
+            return;
+        }
+        let opacity = ui.opacity;
+        ui.opacity = opacity * smoothstep(0.2, 0.7, t);
+        // What fits once it is open, so that the hint stays the same while it grows.
+        let hint = tr("Name or creator");
+        let hint = if ui.ctx.measure(hint, 14., Weight::Regular).x <= whole - 28. { hint } else { tr("Search") };
+        let theme = &mut ui.ctx.theme;
+        let usual = (std::mem::replace(&mut theme.control_height, a.height()), std::mem::replace(&mut theme.body_size, 14.));
+        let a = sub(a, 0., 0., a.width().max(30.), a.height());
+        let r = ui.in_rect("library-find", a, |ui| ui.add(TextEdit::new(&mut self.v.library_query).hint(hint).width(a.width())));
+        (ui.ctx.theme.control_height, ui.ctx.theme.body_size) = usual;
+        ui.opacity = opacity;
         ui.ctx.access_label(r.id, tr("Library search"));
         if std::mem::take(&mut self.v.library_focus) {
             ui.ctx.set_focus(Some(r.id))
@@ -2147,8 +2146,8 @@ impl Desk {
             .button_bg
             .unwrap_or(if spotify { Color::hex(0x2a2a2a) } else { Color::hex(0x4a4163) });
         let button_text = base.button_color.unwrap_or(text);
-        let active_buttons = base.button_active_bg.unwrap_or(WHITE);
-        let active_button_text = base.button_active_color.unwrap_or(ink);
+        let active_buttons = base.button_active_bg.unwrap_or(Color::BLUE);
+        let active_button_text = base.button_active_color.unwrap_or(WHITE);
         let play_button = base.play_bg.unwrap_or(if spotify { Color::hex(0x1ed760) } else { text });
         let play_icon = base.play_color.unwrap_or(ink);
         let names = [
@@ -2247,7 +2246,7 @@ fn place_moved(ui: &mut Ui, a: Rect, i: Icon, label: &'static str, on: bool, (li
 }
 /// A magnifier that becomes a cross as `t` goes from 0 to 1: its handle grows into one stroke, and
 /// its ring is pressed flat into the other. `on` tells which of the two it is for a press.
-fn search_cross(ui: &mut Ui, a: Rect, t: f32, on: bool) -> bool {
+pub fn search_cross(ui: &mut Ui, a: Rect, t: f32, on: bool) -> bool {
     let label = tr(if on { "Cancel search" } else { "Search in Library" });
     let (r, h) = hit(ui, "search", a, label);
     let down = press(ui, &r);

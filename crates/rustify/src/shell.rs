@@ -303,7 +303,7 @@ impl Desk {
             self.content(ctx, body, chrome, insets, insets, (28., 72.), lang_alpha, lang_slide);
         }
         self.v.page_targets = self.v.right_targets.len();
-        self.dj_button(rect(-99., -99., 32., 32.));
+        self.dj.anchor = dj::NOWHERE;
         if expand < 0.999 {
             // Denser than other glass: bright covers scroll right below the times.
             let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
@@ -729,6 +729,10 @@ impl Desk {
         // Enter takes the focus from the field, so look at the frame before as well.
         let had = std::mem::replace(&mut self.v.searching, r.focused);
         self.v.editing |= r.focused;
+        if r.focused && !had {
+            // The keys can bring one here while the DJ is open, which would lie above the results.
+            self.dj_close()
+        }
         if r.focused && !had && self.v.query.trim().is_empty() {
             self.v.search_history_open = true;
             self.refresh_history(ui.ctx.time, false)

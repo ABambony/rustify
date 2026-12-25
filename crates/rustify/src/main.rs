@@ -52,7 +52,7 @@ mod worker;
 
 use i18n::{format_count, format_duration_long, label, subtitle, tf, tr};
 use model::*;
-use rust_glass::{context::HostCommand, input::Key, prelude::*};
+use rust_glass::{context::HostCommand, input::Key, prelude::*, widgets::press::PressEffect};
 use rustify_core::{
     actions, canvas,
     catalog::*,
