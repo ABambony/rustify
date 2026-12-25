@@ -2341,7 +2341,7 @@ async fn glass_layout() {
         let p = w.top(name);
         w.press(p);
         w.wait().await;
-        assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 5, 2, 3, 4][n]), "{name}");
+        assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 6, 2, 3, 4][n]), "{name}");
         w.save(&format!("86-place-{n}"));
     }
     let p = w.top("Search");
@@ -2740,6 +2740,139 @@ async fn spotify_library_search_opens_in_its_line() {
         assert_eq!((place(&w, "Search in Library"), place(&w, "Sort and view"), place(&w, "Library search")), (Some(start), Some(sort), None), "{tag}: all as before");
         assert!(w.desk().v.library_query.is_empty() && w.host.ctx.key_focus().is_none());
     }
+}
+/// Themes are tried, removed, written and dropped on the window. All of it happens in the folder of
+/// the made-up profile.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn themes_are_a_page() {
+    let folder = user_data::data_dir().join("themes");
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut w = Walk::playing((1340, 1100)).await;
+    w.desk().extra.theme = None;
+    w.click("Themes");
+    w.wait().await;
+    assert!(w.desk().route == Route::Themes && w.node("Nord").is_some(), "the gallery came");
+    w.save("63-themes-glass");
+    let usual = css::active();
+    w.click("Nord");
+    w.frames(5);
+    let between = css::active();
+    w.wait().await;
+    let nord = css::active();
+    assert!(nord.accent != usual.accent && between.accent != nord.accent, "the colors come slowly");
+    assert!(folder.join("nord.css").is_file() && w.desk().extra.theme.as_deref() == Some("nord"));
+    let card = w.node("Nord").unwrap().rect;
+    w.at(card.center());
+    w.frames(40);
+    w.save("63-themes-nord");
+    w.go(list("m_rain")).await;
+    w.save("63-themes-nord-list");
+    w.desk().v.pane = Pane::Queue;
+    w.wait().await;
+    w.save("63-themes-nord-queue");
+    w.desk().v.pane = Pane::None;
+    w.go(Route::Themes).await;
+    // Only those that are here, then none of them.
+    w.click("Installed");
+    w.wait().await;
+    assert!(w.node("Dracula").is_none() && w.node("Nord").is_some());
+    let card = w.node("Nord").unwrap().rect;
+    w.at(card.center());
+    w.frames(30);
+    w.click("Remove theme");
+    w.wait().await;
+    assert!(!folder.join("nord.css").exists() && w.desk().extra.theme.is_none() && css::active() == usual);
+    w.click("All");
+    w.wait().await;
+    // One of the listener's own. It follows the file, and says what is wrong with it.
+    w.click("Dracula");
+    w.wait().await;
+    let label = |w: &Walk, s: &str| w.host.ctx.access_nodes().iter().any(|n| n.label == s);
+    w.scroll_to("New theme", 700.).await;
+    w.click("New theme");
+    w.wait().await;
+    let mine = folder.join("my-theme.css");
+    let text = std::fs::read_to_string(&mine).expect("a file to write in");
+    assert!(text.contains("@name My theme") && text.contains("#bd93f9"), "it begins with the colors that were shown");
+    std::fs::write(&mine, text.replace("--accent: #bd93f9", "--accent: #00ff88").replace("--muted: #b4b9d2", "--muted: #444444; --shadow: 3px")).unwrap();
+    for _ in 0..3 {
+        w.wait().await;
+    }
+    assert_eq!(css::active().accent, Some(Color::hex(0x00ff88)), "the app follows the file");
+    w.scroll_to("New theme", 700.).await;
+    w.save("63-themes-own-faults");
+    w.scroll_to("My theme", 300.).await;
+    let card = w.node("My theme").unwrap().rect;
+    w.at(card.center());
+    w.frames(30);
+    assert!(label(&w, "Share with everyone") && label(&w, "Edit theme"));
+    w.save("63-themes-own");
+    w.click("Remove theme");
+    w.wait().await;
+    assert!(!mine.exists() && folder.join("removed/my-theme.css").is_file(), "work of one's own is kept");
+    // A file from anywhere.
+    let dropped = std::env::temp_dir().join(format!("Rainy Night {}.css", std::process::id()));
+    std::fs::write(&dropped, "/** @name Rainy Night */\n:root { --accent: #88aaff; --bg-top: #101828; --bg-bottom: #080c14 }").unwrap();
+    {
+        let Walk { app, host, .. } = &mut w;
+        app.0.add_theme(&mut host.ctx, &dropped);
+    }
+    let _ = std::fs::remove_file(&dropped);
+    w.wait().await;
+    assert_eq!(css::active().accent, Some(Color::hex(0x88aaff)));
+    // The other version of the interface is one press away, and wears the same colors.
+    w.click("Nord");
+    w.wait().await;
+    let other = w.host.ctx.access_nodes().iter().find(|n| n.label.starts_with("Spotify. ")).expect("a card").rect.center();
+    w.press(other);
+    w.wait().await;
+    assert!(css::spotify() && css::active().accent == nord.accent);
+    w.save("63-themes-spotify");
+    w.go(list("m_rain")).await;
+    w.desk().v.pane = Pane::Queue;
+    w.wait().await;
+    w.save("63-themes-spotify-list");
+    w.desk().v.pane = Pane::None;
+    w.go(Route::home()).await;
+    w.click("Themes");
+    w.wait().await;
+    assert!(w.desk().route == Route::Themes, "the button of the bar above");
+    // The settings know the way.
+    w.go(Route::Settings).await;
+    w.scroll_to("Themes", 400.).await;
+    w.save("63-themes-in-settings");
+    // The file is gone: the usual colors come back.
+    std::fs::remove_file(folder.join("nord.css")).unwrap();
+    w.host.settle(&mut w.app, 4.);
+    assert!(w.desk().extra.theme.is_none());
+    let mut w = Walk::playing(SMALL).await;
+    w.click("Themes");
+    w.wait().await;
+    w.save("63-themes-small");
+    w.scroll_to("New theme", 300.).await;
+    w.save("63-themes-small-below");
+    let _ = std::fs::remove_dir_all(&folder);
+    css::set_theme(Default::default(), false);
+}
+/// Every theme of the gallery on a real page.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn themes_of_the_gallery() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes");
+    let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "css")).collect();
+    files.sort();
+    let mut w = Walk::playing(NORMAL).await;
+    w.go(list("m_rain")).await;
+    for skin in [Skin::Glass, Skin::Spotify] {
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        for path in &files {
+            css::set_theme(css::parse_css_with_stats(&std::fs::read_to_string(path).unwrap()).0, false);
+            w.wait().await;
+            w.save(&format!("64-{skin:?}-{}", path.file_stem().unwrap().to_str().unwrap()));
+        }
+    }
+    css::set_theme(Default::default(), false);
 }
 /// Back and forward are two halves of one button, and Home stands next to the search.
 #[tokio::test(flavor = "multi_thread")]

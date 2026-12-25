@@ -676,7 +676,7 @@ impl Desk {
     fn old_page(&mut self, ui: &mut Ui, (body, opacity): (Rect, f32), insets: (f32, f32), fade: (f32, f32)) {
         let Some(route) = self.v.prev_route.clone().filter(|_| opacity > 0.001) else { return };
         let page = self.v.prev_page.clone();
-        if page.is_none() && route != Route::Settings {
+        if page.is_none() && !route.is_local() {
             return;
         }
         // Covers on their way keep their colors, and what is switched off pales.

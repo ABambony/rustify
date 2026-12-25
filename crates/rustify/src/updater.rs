@@ -107,7 +107,7 @@ fn asset_name(version: &str) -> String {
     format!("Rustify-{version}-linux-x86_64")
 }
 
-fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
+pub(super) fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::ClientBuilder::from(rustify_core::proxy::client_builder())
         .user_agent(format!("Rustify/{CURRENT_VERSION}"))
         .connect_timeout(Duration::from_secs(8))

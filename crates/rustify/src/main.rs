@@ -45,6 +45,7 @@ mod skin;
 #[cfg(test)]
 mod smoke;
 mod spotify;
+mod themes;
 mod toolbar;
 mod tray;
 mod ui_kit;
@@ -680,6 +681,8 @@ impl App for Rustify {
             } else if local_files::is_audio_file(p) {
                 d.add_file(p);
                 d.go_local()
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")) {
+                d.add_theme(ctx, p)
             } else {
                 ctx.toast(Some(Icon::Warning), tr("This file type can’t be played"))
             }
@@ -752,6 +755,7 @@ fn run_app() -> Result<(), String> {
         .ok()
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
     css::set_colors(stored.as_ref().map_or_else(Default::default, |e| e.colors));
+    themes::start(stored.as_ref().and_then(|e| e.theme.as_deref()));
     let app = Rustify {
         #[cfg(windows)]
         start_minimized: startup == autostart::Mode::Minimized,
@@ -864,6 +868,7 @@ struct Desk {
     art: Art,
     movie: playback::Movie,
     mixer: mixer::Mixer,
+    themes: themes::Themes,
     updater: updater::Updater,
     news: Option<updater::News>,
     v: View,

@@ -10,7 +10,7 @@ thread_local! {
     static SETTINGS_FOUND: Cell<usize> = const { Cell::new(0) };
 }
 
-fn settings_hit_any(query: &str, labels: &[&str]) -> bool {
+pub fn settings_hit_any(query: &str, labels: &[&str]) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return true;
@@ -34,7 +34,7 @@ fn settings_hit(query: &str, label: &str) -> bool {
     settings_hit_any(query, &[label])
 }
 
-fn settings_mark() {
+pub fn settings_mark() {
     SETTINGS_FOUND.set(SETTINGS_FOUND.get() + 1);
 }
 
@@ -49,7 +49,7 @@ const COVER: f32 = 124.;
 const SMALL_COVER: f32 = 80.;
 /// Height of a place in the column, and how high the column has to be for that.
 const PLACE: f32 = 38.;
-const TALL: f32 = 522.;
+const TALL: f32 = 560.;
 /// Between the places and the library, with the line in the middle.
 const LIBRARY_GAP: f32 = 17.;
 
@@ -251,13 +251,14 @@ impl Desk {
         Some(items)
     }
     /// Where [`sidebar_index`] says they are. Home is above the page, next to the search.
-    fn places(&self) -> [(Icon, &'static str, Route); 6] {
+    fn places(&self) -> [(Icon, &'static str, Route); 7] {
         [
             (Icon::Home, "Home", Route::home()),
             (Icon::Search, "Search", Route::Search(String::new())),
             (Icon::Heart, "Liked Songs", Route::item(LIKED)),
             (Icon::Clock, "Recents", Route::Recents(0)),
             (Icon::Folder, "Local files", Route::Files),
+            (Icon::Palette, "Themes", Route::Themes),
             (Icon::Books, "Library", Route::library()),
         ]
     }
@@ -296,8 +297,8 @@ impl Desk {
         self.v.liked_apart = tall;
         let mut y = 10.;
         if tall {
-            self.place_rows(ui, sub(a, 8., y, a.width() - 16., PLACE * 4.));
-            y += PLACE * 4. + 8.;
+            self.place_rows(ui, sub(a, 8., y, a.width() - 16., PLACE * 5.));
+            y += PLACE * 5. + 8.;
             let b = sub(a, 8., a.height() - PLACE - 8., a.width() - 16., PLACE);
             let on = self.route == Route::Settings;
             let t = ui.ctx.animate_bool(ui.make_id("settings-on"), on, Tuning::SNAP).clamp(0., 1.);
@@ -306,9 +307,9 @@ impl Desk {
                 self.visit(Route::Settings)
             }
         } else {
-            let places = [1, 3, 4].map(|n| self.places()[n].clone());
+            let places = [1, 3, 4, 5].map(|n| self.places()[n].clone());
             let at = sidebar_index(&self.route);
-            let cell = (w - 8.) / 3.;
+            let cell = (w - 12.) / 4.;
             for (n, (i, label, route)) in places.into_iter().enumerate() {
                 let c = sub(a, 16. + n as f32 * (cell + 4.), y, cell, 48.);
                 let (r, h) = hit(ui, label, c, tr(label));
@@ -369,17 +370,17 @@ impl Desk {
     /// below them.
     fn place_rows(&mut self, ui: &mut Ui, a: Rect) {
         // A folder has a line of its own in the list.
-        let at = sidebar_index(&self.route).filter(|n| (1..5).contains(n) || self.route == Route::library());
+        let at = sidebar_index(&self.route).filter(|n| (1..6).contains(n) || self.route == Route::library());
         let last = ui.make_id("place-last");
         if let Some(n) = at {
-            ui.ctx.set(last, (n - 1) as f32 * PLACE + if n == 5 { LIBRARY_GAP } else { 0. })
+            ui.ctx.set(last, (n - 1) as f32 * PLACE + if n == 6 { LIBRARY_GAP } else { 0. })
         }
         let to: f32 = ui.ctx.get(last);
         let y = ui.ctx.animate(ui.make_id("place-at"), to, Tuning::SNAP);
         let shown = ui.ctx.animate_bool(ui.make_id("place-shown"), at.is_some(), Tuning::SNAP).clamp(0., 1.);
         let mark = sub(a, 0., y, a.width(), PLACE);
         ui.painter().fill(mark, 12., accent_color().fade(0.16 * shown));
-        for (n, (i, label, route)) in self.places().into_iter().enumerate().take(5).skip(1) {
+        for (n, (i, label, route)) in self.places().into_iter().enumerate().take(6).skip(1) {
             if place(ui, sub(a, 0., (n - 1) as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
                 self.visit(route)
             }
@@ -655,7 +656,7 @@ impl Desk {
         if r.clicked() {
             self.v.shelf_row = n;
             match route {
-                Some(route) => self.navigate_side(route, 6 + n),
+                Some(route) => self.navigate_side(route, 7 + n),
                 None => self.open(ui.ctx, &i.uri),
             }
         } else if r.secondary_clicked {
@@ -1625,19 +1626,24 @@ impl Desk {
             }
         }
         if !searching { group(ui, tr("Appearance")); }
-        if !searching || settings_hit_any(&q, &["Appearance", "skin", "Spotify", "Liquid Glass", "interface"]) {
+        if settings_hit_any(&q, &["Appearance", "Themes", "skin", "Spotify", "Liquid Glass", "interface", "Color themes"]) {
             if searching {
                 settings_mark();
             }
-            let a = row(ui, skin::cards_height(ui.available_width()));
-            if let Some(skin) = skin::cards(ui, a, self.extra.skin.or(Some(Skin::Glass))) {
-                self.set_skin(ui.ctx, skin)
+            let size = control_width(ui);
+            let b = setting_row(ui, tr("Version of the interface and themes"), size);
+            if pill(ui, "themes", b, tr("Themes"), Some(Icon::Palette), false) {
+                self.visit(Route::Themes)
             }
         }
         if !css::spotify() {
             self.glass_settings(ui)
         }
-        self.color_settings(ui, &q);
+        // These two are on the page with the themes.
+        if searching {
+            self.color_settings(ui, &q);
+            self.own_style(ui, &q)
+        }
         if !searching || settings_hit_any(&q, &["Zoom level", "zoom", "scale"]) {
             if searching {
                 settings_mark();
@@ -1696,31 +1702,6 @@ impl Desk {
         if self.setting_switch(ui, tr("Library as covers only"), self.extra.compact) {
             let next = !self.extra.compact;
             self.fold_library(next)
-        }
-        if self.setting_switch(ui, tr("Custom CSS (hot-reload)"), self.extra.custom_css) {
-            self.extra.custom_css ^= true;
-            self.save();
-        }
-        if self.extra.custom_css && (!searching || settings_hit_any(&q, &["Custom CSS", "CSS", "custom"])) {
-            if searching {
-                settings_mark();
-            }
-            let css_path = css::default_css_path();
-            note(
-                ui,
-                &tf(
-                    "CSS file: {path}",
-                    &[("path", &css_path.display().to_string())],
-                ),
-            );
-            ui.horizontal(|ui| {
-                if action(ui, tr("Open folder"), Icon::Folder, false) {
-                    css::open_folder(&css_path);
-                }
-                if action(ui, tr("Open file"), Icon::Pencil, false) {
-                    css::open_file(&css_path);
-                }
-            });
         }
         #[cfg(windows)]
         {
@@ -2131,7 +2112,7 @@ impl Desk {
             self.save()
         }
     }
-    fn color_settings(&mut self, ui: &mut Ui, query: &str) {
+    pub fn color_settings(&mut self, ui: &mut Ui, query: &str) {
         let searching = !query.trim().is_empty();
         let base = css::base_active();
         let spotify = css::spotify();
@@ -2206,7 +2187,7 @@ impl Desk {
             ui.ctx.request_repaint();
         }
     }
-    fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
+    pub fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
         let Some(a) = self.setting_with(ui, label, 52.) else { return false };
         let r = ui.in_rect(label, sub(a, 0., 3., 52., 32.), |ui| ui.add(Toggle::new(&mut value).scale(0.86).tint(accent_color())));
         ui.ctx.access_label(r.id, label);
