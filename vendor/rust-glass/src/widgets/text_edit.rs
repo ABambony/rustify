@@ -189,6 +189,14 @@ impl<'a> TextEdit<'a> {
     }
 }
 
+/// Selects everything in the field `id` with the next frame, so that typing takes its place.
+pub fn select_all(ctx: &mut crate::Context, id: crate::Id) {
+    let mut e: Edit = ctx.get(id);
+    // Both are brought back to the text before they are used.
+    (e.anchor, e.cursor) = (0, usize::MAX);
+    ctx.set(id, e)
+}
+
 impl Widget for TextEdit<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let multi = self.rows > 1;

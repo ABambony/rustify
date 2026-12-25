@@ -830,5 +830,7 @@
  "My colors": "Warna saya",
  "Picture": "Gambar",
  "Colors|theme": "Warna",
- "This file is no theme for Rustify": "File ini bukan tema untuk Rustify"
+ "This file is no theme for Rustify": "File ini bukan tema untuk Rustify",
+ "Automatic performance": "Performa otomatis",
+ "Measures how busy motion keeps the graphics card and the processor, and leaves out what you can’t see: first frames above 60 per second, then the finest light in the glass.": "Mengukur seberapa sibuk kartu grafis dan prosesor saat ada gerakan, lalu menghilangkan yang tidak terlihat: pertama frame di atas 60 per detik, lalu cahaya paling halus pada kaca."
 }

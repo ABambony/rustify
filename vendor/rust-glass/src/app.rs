@@ -43,6 +43,8 @@ pub struct FrameInfo {
     pub last: FrameTimes,
     /// The slowest values of the frames in the last two seconds.
     pub peak: FrameTimes,
+    /// Frames per second of the display the window is on, 0 while unknown.
+    pub refresh_hz: f32,
 }
 
 /// Timings of one frame, or the largest of several. See [`FrameInfo`].
@@ -104,6 +106,9 @@ pub trait App {
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
     fn minimized_update(&mut self) {}
+    /// The window has been out of sight for a while. Drop images and pages that the
+    /// frame it comes back with does not need. Needs [`Self::minimized_interval`].
+    fn rest(&mut self, _ctx: &mut Context) {}
     /// Retain the host window when native integration needs a live window handle.
     /// Called again when a window that Wayland had to destroy to hide it is back.
     fn host_window(&mut self, window: Arc<Window>) { self.window_created(&window); }
@@ -312,26 +317,58 @@ fn a_press_does_not_outlive_its_window() {
     assert_eq!(input.modifiers, Modifiers::default());
 }
 
+/// How long a window has to be out of sight before its memory is given back.
+const REST_AFTER: Duration = Duration::from_secs(20);
+
+/// Hands new images and glyphs to the renderer, and takes away those that were removed.
+fn send_images(renderer: &mut Renderer, ctx: &mut Context) {
+    for u in ctx.uploads.drain(..) {
+        renderer.upload_image(u);
+    }
+    for id in ctx.removed_images.drain(..) {
+        renderer.remove_image(id);
+    }
+    renderer.upload_atlas(&mut ctx.text);
+}
+
 /// Shortest time between frames that the GPU surface does not pace.
 const UNPACED_INTERVAL: Duration = Duration::from_micros(16666);
 
-/// Minimum time between frames. A frame that never reached the GPU surface
-/// (software rendering, or a surface with nothing to present to) returns at
-/// once, so an uncapped frame rate would spin the event loop. Explicit limits
-/// (60/90 fps or Energy saver) are honored even when the surface is unpaced.
-fn frame_interval(limit: Option<Duration>, paced: bool) -> Option<Duration> {
-    if paced { limit } else { limit.or(Some(UNPACED_INTERVAL)) }
+/// What the next frame has to wait for.
+#[derive(Clone, Copy, PartialEq)]
+enum Paced {
+    /// The last frame reached the GPU surface, whose present mode paces the next.
+    Display,
+    /// It looked like the one before, so the window kept that.
+    Same,
+    /// It returned at once: software rendering, or a surface with nothing to present to.
+    No,
+}
+
+/// Minimum time between frames. Without a surface that paces them an uncapped
+/// frame rate would spin the event loop. Explicit limits (60/90 fps or Energy
+/// saver) are honored in any case.
+fn frame_interval(limit: Option<Duration>, paced: Paced, refresh_hz: f32) -> Option<Duration> {
+    match paced {
+        Paced::Display => limit,
+        Paced::Same if refresh_hz > 0.0 => limit.max(Some(Duration::from_secs_f32(1.0 / refresh_hz))),
+        _ => limit.or(Some(UNPACED_INTERVAL)),
+    }
 }
 
 #[test]
 fn frames_the_surface_does_not_pace_are_limited() {
     let eco = Duration::from_micros(33333);
     let fps90 = Duration::from_micros(11111);
-    assert_eq!(frame_interval(None, true), None);
-    assert_eq!(frame_interval(Some(eco), true), Some(eco));
-    assert_eq!(frame_interval(None, false), Some(UNPACED_INTERVAL));
-    assert_eq!(frame_interval(Some(eco), false), Some(eco));
-    assert_eq!(frame_interval(Some(fps90), false), Some(fps90));
+    assert_eq!(frame_interval(None, Paced::Display, 144.0), None);
+    assert_eq!(frame_interval(Some(eco), Paced::Display, 144.0), Some(eco));
+    assert_eq!(frame_interval(None, Paced::No, 144.0), Some(UNPACED_INTERVAL));
+    assert_eq!(frame_interval(Some(eco), Paced::No, 144.0), Some(eco));
+    assert_eq!(frame_interval(Some(fps90), Paced::No, 144.0), Some(fps90));
+    // What looks the same is not shown, so the display does not hold it back either.
+    assert_eq!(frame_interval(None, Paced::Same, 100.0), Some(Duration::from_millis(10)));
+    assert_eq!(frame_interval(Some(eco), Paced::Same, 100.0), Some(eco));
+    assert_eq!(frame_interval(None, Paced::Same, 0.0), Some(UNPACED_INTERVAL));
 }
 
 /// Pixels per point of a window of `size` pixels, with the zoom of the app as far as it leaves
@@ -359,6 +396,8 @@ struct Host<A: App> {
     live: Option<Live>,
     /// Set instead of `live` while the window is hidden on Wayland.
     parked: Option<Parked>,
+    /// Since when the window is out of sight, and whether its memory was given back since.
+    away: Option<(Instant, bool)>,
     proxy: EventLoopProxy<HostEvent>,
     events: Vec<Event>,
     start: Instant,
@@ -367,8 +406,13 @@ struct Host<A: App> {
     clipboard: Option<Clipboard>,
     redraw: bool,
     was_animating: bool,
-    /// The last frame reached the GPU surface, whose present mode paces the next.
-    paced: bool,
+    paced: Paced,
+    /// The window may have lost what it shows, so the next frame is presented in any case.
+    exposed: bool,
+    /// A redraw that this loop asked for is on its way. Any other one comes from the system.
+    asked: bool,
+    /// When the refresh rate of the display is read again.
+    look_at: Instant,
     error: Option<String>,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
@@ -391,6 +435,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         options,
         live: None,
         parked: None,
+        away: None,
         proxy: el.create_proxy(),
         events: Vec::new(),
         start,
@@ -399,7 +444,10 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         clipboard: None,
         redraw: true,
         was_animating: false,
-        paced: false,
+        paced: Paced::No,
+        exposed: true,
+        asked: false,
+        look_at: start,
         error: None,
         wake_at: None,
         peaks: Peaks::default(),
@@ -539,6 +587,20 @@ impl<A: App> Host<A> {
         Ok(Live { window, gpu, surface, config, renderer, raster, corner, cursor: Cursor::Default, access, ime: None })
     }
 
+    /// Gives back what only a window in sight needs.
+    fn rest(&mut self) {
+        self.app.rest(&mut self.ctx);
+        let renderer = match (&mut self.live, &mut self.parked) {
+            (Some(l), _) => l.renderer.as_mut(),
+            (_, Some(p)) => p.renderer.as_mut(),
+            _ => None,
+        };
+        if let Some(renderer) = renderer {
+            send_images(renderer, &mut self.ctx);
+            renderer.rest();
+        }
+    }
+
     fn hide(&mut self, el: &ActiveEventLoop) {
         if !hides_by_closing(el) {
             if let Some(l) = &self.live {
@@ -597,8 +659,14 @@ impl<A: App> Host<A> {
             live.config.width = width;
             live.config.height = height;
             if live.raster.is_none() { live.surface.configure(&live.gpu.device, &live.config); }
+            self.exposed = true;
         }
         let now = Instant::now();
+        if now >= self.look_at {
+            self.look_at = now + Duration::from_secs(2);
+            let hz = live.window.current_monitor().and_then(|m| m.refresh_rate_millihertz());
+            self.info.refresh_hz = hz.unwrap_or(0) as f32 / 1000.0;
+        }
         let mut interval = 0.0;
         if self.was_animating {
             interval = (now - self.last).as_secs_f32() * 1000.0;
@@ -610,7 +678,7 @@ impl<A: App> Host<A> {
         }
         self.last = now;
         self.wake_at = None;
-        self.paced = false;
+        self.paced = Paced::No;
 
         if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
         let scale = live.window.scale_factor();
@@ -651,18 +719,17 @@ impl<A: App> Host<A> {
         self.info.ui_ms = smooth(self.info.ui_ms, ui_ms);
 
         if let Some(renderer) = &mut live.renderer {
-            for u in self.ctx.uploads.drain(..) {
-                renderer.upload_image(u);
-            }
-            for id in self.ctx.removed_images.drain(..) {
-                renderer.remove_image(id);
-            }
-            renderer.upload_atlas(&mut self.ctx.text);
+            send_images(renderer, &mut self.ctx);
         } else if let Some(raster)=&mut live.raster {raster.upload(&mut self.ctx); }
 
-        let enc;
-        if let Some(renderer) = &mut live.renderer {
+        let mut enc = Instant::now();
+        let same = live.renderer.as_mut().is_some_and(|r| !r.changed(&self.ctx.paint.data, width, height)) && !self.exposed;
+        if same {
+            self.info.gpu = live.renderer.as_ref().map(|r| r.frame_stats).unwrap_or_default();
+            self.paced = Paced::Same;
+        } else if let Some(renderer) = &mut live.renderer {
             use wgpu::CurrentSurfaceTexture as C;
+            let looked = enc.elapsed();
             let frame = match live.surface.get_current_texture() {
                 C::Success(t) => t,
                 C::Suboptimal(t) => {
@@ -672,15 +739,20 @@ impl<A: App> Host<A> {
                 }
                 C::Outdated | C::Lost => {
                     live.surface.configure(&live.gpu.device, &live.config);
+                    renderer.forget();
+                    self.exposed = true;
                     self.redraw = true;
                     return;
                 }
                 _ => {
+                    renderer.forget();
+                    self.exposed = true;
                     self.redraw = !live.window.is_minimized().unwrap_or(false);
                     return;
                 }
             };
-            enc = Instant::now();
+            // Without the wait for the display.
+            enc = Instant::now() - looked;
             let view = frame.texture.create_view(&Default::default());
             let square = live.corner <= 0.0
                 || live.window.is_maximized()
@@ -690,9 +762,9 @@ impl<A: App> Host<A> {
             self.info.gpu = renderer.frame_stats;
             live.window.pre_present_notify();
             live.gpu.queue.present(frame);
-            self.paced = true;
+            self.paced = Paced::Display;
+            self.exposed = false;
         } else {
-            enc = Instant::now();
             #[cfg(windows)]
             if let Some(raster) = &mut live.raster {
                 let pixels = raster.draw(&self.ctx, width as usize, height as usize);
@@ -790,6 +862,7 @@ impl<A: App> Host<A> {
                         l.window.set_visible(true);
                         l.window.set_minimized(false);
                         l.window.focus_window();
+                        self.exposed = true;
                         self.redraw = true;
                     }
                 }
@@ -968,6 +1041,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::RedrawRequested => {
                 self.redraw = false;
+                self.exposed |= !std::mem::take(&mut self.asked);
                 self.frame();
                 dirty = false;
             }
@@ -1053,8 +1127,14 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             WindowEvent::Ime(Ime::Disabled) => self.events.push(Event::Preedit(String::new(), None)),
             WindowEvent::Focused(f) => self.events.push(Event::Focus(f)),
             WindowEvent::DroppedFile(p) => self.app.file_dropped(&mut self.ctx, &p),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
-            WindowEvent::Occluded(false) | WindowEvent::ThemeChanged(_) => {}
+            WindowEvent::Moved(_) => {
+                self.look_at = Instant::now();
+                dirty = false
+            }
+            WindowEvent::Resized(_)
+            | WindowEvent::ScaleFactorChanged { .. }
+            | WindowEvent::Occluded(false)
+            | WindowEvent::ThemeChanged(_) => self.exposed = true,
             _ => dirty = false,
         }
         self.redraw |= dirty;
@@ -1077,12 +1157,20 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
             None => self.parked.is_some(),
         };
+        if !hidden {
+            self.away = None;
+        }
         if let Some(dt) = self.app.minimized_interval()
             && hidden
         {
             if now.duration_since(self.last) >= dt {
                 self.last = now;
                 self.app.minimized_update();
+            }
+            let (since, rested) = *self.away.get_or_insert((now, false));
+            if !rested && now.duration_since(since) >= REST_AFTER {
+                self.away = Some((since, true));
+                self.rest();
             }
             self.was_animating = false;
             self.redraw = true;
@@ -1095,13 +1183,14 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             self.redraw = true;
         }
         if self.redraw {
-            if let Some(dt) = frame_interval(self.app.frame_limit(), self.paced) {
+            if let Some(dt) = frame_interval(self.app.frame_limit(), self.paced, self.info.refresh_hz) {
                 let ready = self.last + dt;
                 if now < ready {
                     el.set_control_flow(ControlFlow::WaitUntil(ready));
                     return;
                 }
             }
+            self.asked = true;
             live.window.request_redraw();
             el.set_control_flow(ControlFlow::Wait);
             return;
@@ -1111,6 +1200,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         if let Some(renderer)=&mut live.renderer && renderer.stats_pending() {
             let stats = renderer.poll_stats();
             if self.ctx.apply_stats(stats) {
+                self.asked = true;
                 live.window.request_redraw();
             }
             let soon = now + Duration::from_millis(8);

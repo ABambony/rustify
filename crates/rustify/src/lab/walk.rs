@@ -2068,6 +2068,74 @@ async fn equalizer_in_small_windows() {
         assert!(w.desk().v.pane == Pane::Connect);
     }
 }
+/// The pencil of a device opens a field in its line, in both versions of the interface.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn devices_get_names() {
+    use crate::connect::{ClusterView, ConnectState, DeviceKind, DeviceView};
+    let label = |w: &Walk, s: &str| w.host.ctx.access_nodes().iter().any(|n| n.label == s);
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "spotify")] {
+        let mut w = Walk::playing(NORMAL).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        w.desk().extra.device_names.clear();
+        w.desk().extra.no_connect = false;
+        let device = |id: &str, name: &str, kind| DeviceView { id: id.into(), name: name.into(), kind, can_play: true, can_transfer: true, can_be_controlled: true, ..Default::default() };
+        let devices = vec![
+            DeviceView { is_active: true, ..device("tv", "Living room", DeviceKind::Tv) },
+            DeviceView { is_self: true, ..device("me", "Rustify", DeviceKind::Computer) },
+            device("id", "9f3c51d2e8a94b7c9f3c51d2e8a94b7c9f3c51d2", DeviceKind::Speaker),
+            DeviceView { is_offline: true, ..device("car", "Car", DeviceKind::Automobile) },
+        ];
+        let cluster = ClusterView { active_device_id: "tv".into(), devices, ..Default::default() };
+        w.desk().v.connect = ConnectState { enabled: true, connected: true, local_id: "me".into(), cluster: Some(cluster), ..Default::default() };
+        w.desk().v.pane = Pane::Connect;
+        w.wait().await;
+        w.save(&format!("25-names-{tag}"));
+        let line = w.node("9f3c51d2e8a94b7c9f3c51d2e8a94b7c9f3c51d2").unwrap().rect;
+        w.at(line.center());
+        w.frames(40);
+        w.save(&format!("25-names-{tag}-pencil"));
+        w.click("Rename");
+        for n in 1..=4 {
+            w.frames(9);
+            w.save(&format!("25-names-{tag}-opens-{n}"));
+        }
+        w.wait().await;
+        assert!(w.desk().v.editing && label(&w, "Save") && label(&w, "Cancel"));
+        // The old name is selected, so typing takes its place.
+        w.host.step(&mut w.app, 0.016, &[E::Text("Kitchen".into())]);
+        w.wait().await;
+        w.save(&format!("25-names-{tag}-typed"));
+        w.click("Save");
+        w.wait().await;
+        assert_eq!(w.desk().extra.device_names.get("id").map(String::as_str), Some("Kitchen"));
+        assert!(label(&w, "Kitchen") && !label(&w, "Save"));
+        w.at(Vec2::ZERO);
+        w.wait().await;
+        w.save(&format!("25-names-{tag}-saved"));
+        // Escape keeps the name and the panel, and Enter saves. An empty name brings back the usual one.
+        let line = w.node("Kitchen").unwrap().rect;
+        w.at(line.center());
+        w.frames(40);
+        w.click("Rename");
+        w.wait().await;
+        w.host.step(&mut w.app, 0.016, &[E::Text("!".into())]);
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert!(w.desk().v.pane == Pane::Connect && label(&w, "Kitchen") && !label(&w, "Save"));
+        w.at(line.center());
+        w.frames(40);
+        w.click("Rename");
+        w.wait().await;
+        w.tap(Key::Backspace);
+        w.wait().await;
+        w.save(&format!("25-names-{tag}-empty"));
+        w.tap(Key::Enter);
+        w.wait().await;
+        assert!(w.desk().extra.device_names.is_empty());
+    }
+    css::set_skin(Skin::Glass);
+}
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn zoom_in_settings() {
@@ -2814,6 +2882,17 @@ async fn themes_are_a_page() {
     w.click("Use “Liquid Glass”");
     w.wait().await;
     assert!(!css::spotify() && css::active() == usual);
+    // A theme without a background of its own shows the usual one instead of the music.
+    w.click("From the theme");
+    w.wait().await;
+    assert!(css::active().wallpaper_alpha() == 0. && css::active().has_custom_bg());
+    w.save("63-themes-glass-own-background");
+    w.go(Route::home()).await;
+    w.save("63-home-own-background");
+    w.go(Route::Themes).await;
+    w.click("From the music");
+    w.wait().await;
+    assert!(css::active() == usual);
     // A color theme needs one press, and its colors come slowly.
     w.scroll_to("Nord", 700.).await;
     w.click("Nord");
@@ -2974,10 +3053,10 @@ async fn pictures_of_the_themes() {
     let mut w = Walk::scaled((1280, 800), 1.15).await;
     w.play("water", 1, 74_000, true).await;
     w.go(Route::Themes).await;
-    // A background is part of the theme here. Without one the cover is seen as always.
-    css::set_backdrop(true, false);
     for id in &themes {
         w.app.0.use_theme_named(&mut w.host.ctx, id);
+        // A background is part of the theme here. Without one the cover is seen as always.
+        css::set_backdrop(css::theme_has_bg(), false);
         assert!(w.desk().extra.custom.as_deref().is_none_or(|worn| worn == id));
         let views = [(list("m_rain"), Pane::None), (Route::home(), Pane::None), (Route::item("spotify:artist:juno"), Pane::Queue), (Route::home(), Pane::Lyrics)];
         for (n, (route, pane)) in views.into_iter().enumerate() {

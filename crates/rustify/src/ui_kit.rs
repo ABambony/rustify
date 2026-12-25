@@ -1416,6 +1416,13 @@ impl Art {
         }
         *self = Self::default();
     }
+    /// Keeps only what the last frame showed.
+    pub fn rest(&mut self, ctx: &mut Context) {
+        for e in self.images.values_mut() {
+            e.old |= ctx.frame.saturating_sub(e.seen) > 1
+        }
+        self.trim(ctx)
+    }
     pub fn trim(&mut self, ctx: &mut Context) {
         let now = ctx.time;
         for e in self.images.values_mut().filter(|e| now - e.loaded >= COVER_SWAP) {
@@ -1441,6 +1448,8 @@ impl Art {
                 break;
             };
             let e = self.images.remove(&key).unwrap();
+            // It may come back in a small place, where the small copy does.
+            self.full.remove(&key);
             self.bytes -= e.bytes;
             for id in [Some(e.id), Some(e.blur), e.before].into_iter().flatten() {
                 ctx.remove_image(id)
@@ -2084,6 +2093,21 @@ mod tests {
         ctx.time += 61.;
         art.picture(&ctx, &jobs, &set, side, quality);
         assert_eq!(art.pending, HashSet::from([url]));
+    }
+
+    #[test]
+    fn a_hidden_window_keeps_only_what_it_showed_last() {
+        let (mut ctx, mut art) = (Context::new(), Art::default());
+        for key in ["wall", "seen", "gone"] {
+            art.insert(&mut ctx, key.into(), Ok(pixels()));
+        }
+        art.wall = Some(art.images["wall"].blur);
+        art.full.insert("gone".into());
+        ctx.frame += 9;
+        art.images.get_mut("seen").unwrap().seen = ctx.frame;
+        art.rest(&mut ctx);
+        assert!(art.images.len() == 2 && !art.images.contains_key("gone"));
+        assert!(art.full.is_empty(), "it comes back in the size it is needed in");
     }
 
     #[test]

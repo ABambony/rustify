@@ -1697,6 +1697,12 @@ impl Desk {
             }
         }
         note(ui, tr("Adaptive follows the display refresh rate."));
+        if self.setting_switch(ui, tr("Automatic performance"), !self.extra.no_tune) {
+            self.extra.no_tune ^= true;
+            self.pace = Default::default();
+            self.save()
+        }
+        note(ui, tr("Measures how busy motion keeps the graphics card and the processor, and leaves out what you can’t see: first frames above 60 per second, then the finest light in the glass."));
         if self.setting_switch(ui, tr("Energy saver, 30 fps"), self.extra.eco) {
             self.extra.eco ^= true;
             self.save()
