@@ -84,11 +84,14 @@ impl Desk {
         }
         let id = Id::new("dj-chat");
         let split = id.with("split");
-        let fresh = ctx.get::<Spring>(split).value <= 0.001;
+        let spring: Spring = ctx.get(split);
+        if spring.value <= 0.001 && !self.dj.open {
+            ctx.set(split, Spring::new(0.));
+            return;
+        }
+        // At 540 Hz its first steps are smaller than any limit, so only one at rest is about to begin.
+        let fresh = spring.value == 0. && spring.velocity == 0.;
         if fresh {
-            if !self.dj.open {
-                return;
-            }
             // A spring that is new jumps to where it is sent.
             ctx.set(split, Spring::new(0.))
         }
