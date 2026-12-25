@@ -19,8 +19,9 @@ const GUIDE: &str = include_str!("../../../themes/AGENTS.md");
 const STYLE_GUIDE: &str = include_str!("../../../themes/CUSTOM_CSS.md");
 const MOST_BYTES: u64 = 64 << 10;
 const MOST_THEMES: usize = 500;
-/// Seconds until the gallery is loaded again, and until that is tried again after it failed.
-const FRESH: f64 = 900.;
+/// Seconds until the gallery is loaded again, which is how long GitHub hands out an old one, and until
+/// that is tried again after it failed.
+const FRESH: f64 = 300.;
 const RETRY: f64 = 30.;
 /// The least width of the card of a theme and of a color theme, and the space between two.
 const CARD: f32 = 300.;
@@ -1508,7 +1509,16 @@ mod tests {
     fn the_published_gallery_can_be_read() {
         let themes = gallery(&download().expect("an answer")).expect("a gallery");
         assert!(themes.len() >= 13 && themes.iter().all(|t| t.fits() && t.colors != CustomTheme::default()));
-        assert!(themes.iter().filter(|t| t.base.is_some()).all(|t| !t.facts.pictures.is_empty() && !t.facts.avatar.is_empty()));
+        for theme in themes.iter().filter(|t| t.base.is_some()) {
+            assert!(!theme.facts.pictures.is_empty() && !theme.facts.avatar.is_empty(), "{}", theme.id);
+            for url in theme.facts.pictures.iter().chain([&theme.facts.avatar]) {
+                assert!(url.starts_with("https://"), "{url}");
+                let answer = updater::http_client(20).unwrap().get(url).send().and_then(|a| a.error_for_status()).unwrap();
+                let picture = image::load_from_memory(&answer.bytes().unwrap()).unwrap();
+                let shape = picture.height() as f32 / picture.width() as f32;
+                assert!((shape - if *url == theme.facts.avatar { 1. } else { SHAPE }).abs() < 0.02, "{url}: {shape}");
+            }
+        }
     }
     #[test]
     fn a_theme_says_what_it_needs() {
