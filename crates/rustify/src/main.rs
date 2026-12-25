@@ -8,6 +8,7 @@ mod cover_cache;
 mod credits;
 mod css;
 mod debug_info;
+mod device_names;
 mod dj;
 mod equalizer;
 mod glass;

@@ -1160,7 +1160,7 @@ impl Desk {
                     if d.is_self {
                         tr("This computer").into()
                     } else {
-                        tf("Playing on {device}", &[("device", &d.name)])
+                        tf("Playing on {device}", &[("device", self.extra.device_name(d))])
                     }
                 })
             })

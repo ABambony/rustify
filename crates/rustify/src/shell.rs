@@ -51,6 +51,7 @@ impl Desk {
         } else if self.v.search_history_open {
             self.v.search_history_open = false;
             ctx.set_focus(None)
+        } else if self.stop_renaming(ctx) {
         } else if self.v.library_typing {
             self.search_library(ctx, false)
         } else if self.v.searching || !self.v.query.is_empty() && !self.v.expanded {

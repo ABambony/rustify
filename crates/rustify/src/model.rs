@@ -558,6 +558,8 @@ pub struct Extras {
     pub zoom: i8,
     pub eco: bool,
     pub fps_limit: FpsLimit,
+    /// The listener's own names of Connect devices, by their IDs.
+    pub device_names: std::collections::BTreeMap<String, String>,
     /// Draws every frame in full, however busy the graphics card is.
     pub no_tune: bool,
     pub close_behavior: CloseBehavior,
@@ -993,6 +995,7 @@ pub struct View {
     pub connect_pending: Option<(String, f64)>,
     pub connect_volume: Option<RemoteVolume>,
     pub connect_active: Option<connect::DeviceView>,
+    pub renaming: Option<crate::device_names::Renaming>,
     pub connect_prev_active: Option<connect::DeviceView>,
     pub connect_switch_at: f64,
     /// Track export to a folder the listener can open in any player.
