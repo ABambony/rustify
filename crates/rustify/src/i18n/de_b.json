@@ -823,5 +823,7 @@
  "My colors": "Meine Farben",
  "Picture": "Bild",
  "Colors|theme": "Farben",
- "This file is no theme for Rustify": "Diese Datei ist kein Theme für Rustify"
+ "This file is no theme for Rustify": "Diese Datei ist kein Theme für Rustify",
+ "Automatic performance": "Automatische Leistung",
+ "Measures how busy motion keeps the graphics card and the processor, and leaves out what you can’t see: first frames above 60 per second, then the finest light in the glass.": "Misst, wie stark Bewegung die Grafikkarte und den Prozessor auslastet, und lässt weg, was man nicht sieht: zuerst Bilder über 60 pro Sekunde, dann die feinsten Lichter im Glas."
 }

@@ -283,12 +283,21 @@ pub fn resolve_in(own: CustomTheme, skin: Skin) -> CustomTheme {
     theme
 }
 
+/// The background of a glass theme that brings none along: its upper and its lower color.
+pub const USUAL_BG: [Color; 2] = [Color::hex(0x4a3a82), Color::hex(0x161430)];
+
 /// `own` colors over the chosen theme, whose background only shows when it is wanted: otherwise the
 /// cover of the song lies over it. A background of the listener's own stays in any case.
 fn over_theme(own: CustomTheme) -> CustomTheme {
     let theme = THEME.get();
-    if BACKDROP.get() || spotify() || own.has_custom_bg() {
-        return own.over(theme);
+    let all = own.over(theme);
+    if spotify() || own.has_custom_bg() || BACKDROP.get() && theme.has_custom_bg() {
+        return all;
+    }
+    if BACKDROP.get() {
+        let glow = all.accent.unwrap_or(crate::ui_kit::ACCENT).fade(0.3);
+        let [top, bottom] = USUAL_BG.map(Some);
+        return all.over(CustomTheme { bg_top: top, bg_bottom: bottom, bg_glow: Some(glow), ..Default::default() });
     }
     let cover = theme.has_custom_bg().then_some(1.);
     own.over(CustomTheme { bg_glow: None, wallpaper_opacity: cover, bg_overlay_opacity: None, ..theme })
@@ -310,6 +319,12 @@ pub fn set_theme(theme: CustomTheme, fade: bool) {
         FADE.set(fade.then(|| (active(), 0.)));
         refresh_active()
     }
+}
+
+/// Whether the theme has a background of its own.
+#[cfg(test)]
+pub fn theme_has_bg() -> bool {
+    THEME.get().has_custom_bg()
 }
 
 /// Chooses between the background of the theme and the cover of the song.
@@ -1921,8 +1936,10 @@ mod tests {
         for _ in 0..5 {
             tick(&mut ctx)
         }
-        assert_eq!((active().text, active().bg_top), (None, None));
+        assert_eq!((active().text, active().bg_top), (None, Some(USUAL_BG[0])));
+        assert_eq!(active().wallpaper_alpha(), 0., "a theme without a background is not the music either");
         set_backdrop(false, false);
+        assert_eq!((active().bg_top, active().wallpaper_alpha()), (None, 1.));
         set_active(CustomTheme::default());
         set_skin(skin);
     }

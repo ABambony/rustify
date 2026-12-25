@@ -823,5 +823,7 @@
  "My colors": "Мои цвета",
  "Picture": "Изображение",
  "Colors|theme": "Цвета",
- "This file is no theme for Rustify": "Этот файл не похож на тему для Rustify"
+ "This file is no theme for Rustify": "Этот файл не похож на тему для Rustify",
+ "Automatic performance": "Автонастройка производительности",
+ "Measures how busy motion keeps the graphics card and the processor, and leaves out what you can’t see: first frames above 60 per second, then the finest light in the glass.": "Измеряет, насколько движение на экране загружает видеокарту и процессор, и убирает то, чего не видно: сначала кадры сверх 60 в секунду, потом тончайшие блики стекла."
 }

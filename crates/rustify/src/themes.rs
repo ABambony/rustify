@@ -976,9 +976,8 @@ impl Desk {
         if state.ahead {
             ui.opacity *= 0.45
         }
-        // Without a background of its own the glass lies on the cover of the song.
-        let top = t.bg_top.unwrap_or(Color::hex(0x5c489c));
-        let bottom = if css::spotify() { top } else { t.bg_bottom.unwrap_or(Color::hex(0x1b1a3a)) };
+        let top = t.bg_top.unwrap_or(css::USUAL_BG[0]);
+        let bottom = if css::spotify() { top } else { t.bg_bottom.unwrap_or(css::USUAL_BG[1]) };
         let (words, accent) = (t.text.unwrap_or(WHITE), t.accent.unwrap_or(ACCENT));
         let play = t.play_bg.unwrap_or(words);
         let ground = top.lerp(bottom, 0.5);

@@ -558,6 +558,8 @@ pub struct Extras {
     pub zoom: i8,
     pub eco: bool,
     pub fps_limit: FpsLimit,
+    /// Draws every frame in full, however busy the graphics card is.
+    pub no_tune: bool,
     pub close_behavior: CloseBehavior,
     pub plain: bool,
     pub output: Option<String>,
@@ -699,6 +701,13 @@ impl Extras {
         self.discord_migrated = true;
         self.discord = true;
         true
+    }
+    /// Keeps what was removed from the history out of it. The last 500 are remembered.
+    pub fn hide_recent(&mut self, uris: Vec<String>) {
+        self.hidden_recent.retain(|u| !uris.contains(u));
+        self.hidden_recent.extend(uris);
+        let over = self.hidden_recent.len().saturating_sub(500);
+        self.hidden_recent.drain(..over);
     }
     pub fn toggle_mute(&mut self, current: f32) -> f32 {
         if current > 0.0 {
@@ -1381,6 +1390,15 @@ mod tests {
             Route::link("spotify:user:a:folder:b"),
             Some(Route::Library("spotify:user:a:folder:b".into()))
         );
+    }
+    #[test]
+    fn what_was_removed_last_stays_out_of_the_history() {
+        let mut extras = Extras::default();
+        extras.hide_recent((0..500).map(|n| n.to_string()).collect());
+        extras.hide_recent(vec!["7".into(), "new".into()]);
+        assert_eq!(extras.hidden_recent.len(), 500);
+        assert_eq!(extras.hidden_recent[498..], ["7", "new"]);
+        assert_eq!(extras.hidden_recent[0], "1", "the oldest goes");
     }
     #[test]
     fn frame_rate_limit_defaults_to_adaptive() {

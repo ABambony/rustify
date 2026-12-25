@@ -2814,6 +2814,17 @@ async fn themes_are_a_page() {
     w.click("Use “Liquid Glass”");
     w.wait().await;
     assert!(!css::spotify() && css::active() == usual);
+    // A theme without a background of its own shows the usual one instead of the music.
+    w.click("From the theme");
+    w.wait().await;
+    assert!(css::active().wallpaper_alpha() == 0. && css::active().has_custom_bg());
+    w.save("63-themes-glass-own-background");
+    w.go(Route::home()).await;
+    w.save("63-home-own-background");
+    w.go(Route::Themes).await;
+    w.click("From the music");
+    w.wait().await;
+    assert!(css::active() == usual);
     // A color theme needs one press, and its colors come slowly.
     w.scroll_to("Nord", 700.).await;
     w.click("Nord");
@@ -2974,10 +2985,10 @@ async fn pictures_of_the_themes() {
     let mut w = Walk::scaled((1280, 800), 1.15).await;
     w.play("water", 1, 74_000, true).await;
     w.go(Route::Themes).await;
-    // A background is part of the theme here. Without one the cover is seen as always.
-    css::set_backdrop(true, false);
     for id in &themes {
         w.app.0.use_theme_named(&mut w.host.ctx, id);
+        // A background is part of the theme here. Without one the cover is seen as always.
+        css::set_backdrop(css::theme_has_bg(), false);
         assert!(w.desk().extra.custom.as_deref().is_none_or(|worn| worn == id));
         let views = [(list("m_rain"), Pane::None), (Route::home(), Pane::None), (Route::item("spotify:artist:juno"), Pane::Queue), (Route::home(), Pane::Lyrics)];
         for (n, (route, pane)) in views.into_iter().enumerate() {
