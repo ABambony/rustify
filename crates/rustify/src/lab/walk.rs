@@ -2802,8 +2802,11 @@ async fn themes_are_a_page() {
     assert_eq!(css::active().accent, Some(Color::hex(0x00ff88)), "the app follows the file");
     w.scroll_to("New theme", 700.).await;
     w.save("63-themes-own-faults");
-    w.scroll_to("My theme", 300.).await;
-    let card = w.node("My theme").unwrap().rect;
+    let edge = w.page().left() + 2.;
+    w.at(vec2(edge, 200.));
+    w.events(&[E::Scroll(vec2(0., 5000.))]);
+    w.wait().await;
+    let card = w.node("My theme").expect("the listener's own comes first").rect;
     w.at(card.center());
     w.frames(30);
     assert!(label(&w, "Share with everyone") && label(&w, "Edit theme"));
@@ -2840,8 +2843,14 @@ async fn themes_are_a_page() {
     assert!(w.desk().route == Route::Themes, "the button of the bar above");
     // The settings know the way.
     w.go(Route::Settings).await;
-    w.scroll_to("Themes", 400.).await;
-    w.save("63-themes-in-settings");
+    for (query, there) in [("skin", "Themes"), ("css", "Custom CSS (hot-reload)")] {
+        w.desk().v.settings_query = query.into();
+        w.wait().await;
+        let page = w.page();
+        assert!(w.host.ctx.access_nodes().iter().any(|n| n.label == there && n.rect.top() > page.bottom()), "{query} finds {there}");
+        w.save(&format!("63-themes-in-settings-{query}"));
+    }
+    w.desk().v.settings_query.clear();
     // The file is gone: the usual colors come back.
     std::fs::remove_file(folder.join("nord.css")).unwrap();
     w.host.settle(&mut w.app, 4.);

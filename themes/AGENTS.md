@@ -106,6 +106,8 @@ And some advice:
   bright one for `--accent`, and maybe a second bright one for `--play-bg`.
 - Give `--muted` and `--faint` a touch of the color of the background instead of plain grey.
 - Keep `--bg-bottom` darker than `--bg-top`, and `--bg-glow` below 0.35.
+- Leave `--wallpaper-opacity` out, or keep it at 0.1 or less. Covers have any color, and more of them
+  hides the colors of the theme.
 - Set `--bg-top`, `--bg-bottom`, `--accent`, `--text`, `--muted`, `--ink`, `--surface-bg`,
   `--button-active-bg`, `--button-active-color`, `--play-bg` and `--play-color`. That is enough for a
   whole theme.
