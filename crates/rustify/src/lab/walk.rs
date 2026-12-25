@@ -162,7 +162,7 @@ impl Walk {
     }
     /// The width of the page, as the line above it.
     fn page(&self) -> Rect {
-        let [_, back, _, me] = self.app.0.v.floating;
+        let [_, back, _, me, _] = self.app.0.v.floating;
         Rect { min: back.min, max: me.max }
     }
     /// Names in the library column, in reading order. Liked Songs are among the places above it.
@@ -357,10 +357,8 @@ async fn songs_are_mixed() {
         w.wait().await;
         let t = current(&mut w).unwrap_or_else(|| panic!("{tag}: a draft transition"));
         assert_eq!((t.volume, t.eq, t.filter, t.shift), (VolumeBlend::Overlap, EqBlend::BassSwap, FilterBlend::None, [0, 0]));
-        if skin == Skin::Spotify {
-            w.click("Save");
-            w.wait().await;
-        }
+        w.click("Save");
+        w.wait().await;
         let stored = |w: &mut Walk| w.desk().extra.mixes.get("spotify:playlist:m_road").and_then(|m| m.pairs.values().next().copied());
         assert_eq!(stored(&mut w).map(|t| (t.volume, t.eq, t.filter)), Some((VolumeBlend::Overlap, EqBlend::BassSwap, FilterBlend::None)), "{tag}");
         w.save(&format!("mix-43-{tag}-rise"));
@@ -379,58 +377,58 @@ async fn songs_are_mixed() {
         let lane = vec2(lane.left() + 20., lane.center().y);
         let before = w.desk().mixer.editor.as_ref().unwrap().songs.clone();
         let prior = w.desk().planned(before.each_ref(), Some(&t)).unwrap();
-        if skin == Skin::Spotify {
-            // The wave follows the hand, and one undo takes that back.
-            w.at(lane);
-            w.events(&[E::PointerDown]);
-            for n in 1..=8 {
-                w.at(lane + vec2(n as f32 * 6., 0.));
-            }
-            w.events(&[E::PointerUp]);
-            w.wait().await;
-            let start = current(&mut w).and_then(|t| t.start_ms[0]);
-            assert!(start.is_some_and(|ms| ms < prior.leave_ms), "{start:?} after {}", prior.leave_ms);
-            w.key(Key::Char('z'), true, false);
-            w.wait().await;
-            assert_eq!(current(&mut w), Some(t));
-            // The buttons between the two waves are above them.
-            w.at(Vec2::ZERO);
-            w.wait().await;
-            w.click("Stop transition preview");
-            w.wait().await;
-            w.click("Play transition preview");
-            w.wait().await;
-            w.click("Length in bars");
-            w.wait().await;
-            w.click("4 bars");
-            w.wait().await;
-            assert_eq!(current(&mut w).map(|t| t.bars), Some(4));
-            w.key(Key::Char('z'), true, false);
-            w.wait().await;
-            assert_eq!(current(&mut w), Some(t));
+        // The wave follows the hand, and one undo takes that back.
+        w.at(lane);
+        w.events(&[E::PointerDown]);
+        for n in 1..=8 {
+            w.at(lane + vec2(n as f32 * 6., 0.));
         }
+        w.events(&[E::PointerUp]);
+        w.wait().await;
+        let start = current(&mut w).and_then(|t| t.start_ms[0]);
+        assert!(start.is_some_and(|ms| ms < prior.leave_ms), "{start:?} after {}", prior.leave_ms);
+        w.key(Key::Char('z'), true, false);
+        w.wait().await;
+        assert_eq!(current(&mut w), Some(t));
+        // The buttons between the two waves are above them.
+        w.at(Vec2::ZERO);
+        w.wait().await;
+        w.click("Stop transition preview");
+        w.wait().await;
+        w.click("Play transition preview");
+        w.wait().await;
+        w.click("Length in bars");
+        w.wait().await;
+        w.click("4 bars");
+        w.wait().await;
+        assert_eq!(current(&mut w).map(|t| t.bars), Some(4));
+        w.key(Key::Char('z'), true, false);
+        w.wait().await;
+        assert_eq!(current(&mut w), Some(t));
         w.press(lane);
         for _ in 0..4 {
-            w.tap(if skin == Skin::Spotify { Key::Left } else { Key::Right })
+            w.tap(Key::Left)
         }
         w.wait().await;
         let moved = current(&mut w).unwrap();
-        if skin == Skin::Spotify {
-            let edited = w.desk().planned(before.each_ref(), Some(&moved)).unwrap();
-            let grid = w.desk().grid(&before[0].uri).unwrap();
-            let expected = if prior.bars > 0 {
-                grid.beats.iter().rev().filter(|b| u64::from(b.0) < prior.leave_ms).nth(3).unwrap().0 as u64
-            } else { prior.leave_ms - 4000 };
-            assert_eq!(edited.leave_ms, expected);
-            assert_eq!(edited.enter_ms, prior.enter_ms);
-            assert_eq!(stored(&mut w), Some(t));
-        } else {
-            assert_eq!(moved.shift, [-4, 0]);
-        }
-        if skin == Skin::Spotify {
-            w.click("Save");
-            w.wait().await;
-        }
+        let edited = w.desk().planned(before.each_ref(), Some(&moved)).unwrap();
+        let grid = w.desk().grid(&before[0].uri).unwrap();
+        let expected = if prior.bars > 0 {
+            grid.beats.iter().rev().filter(|b| u64::from(b.0) < prior.leave_ms).nth(3).unwrap().0 as u64
+        } else { prior.leave_ms - 4000 };
+        assert_eq!(edited.leave_ms, expected);
+        assert_eq!(edited.enter_ms, prior.enter_ms);
+        assert_eq!(stored(&mut w), Some(t));
+        // What the player opens takes the place of the editor, after a question.
+        w.click("Queue");
+        w.wait().await;
+        assert!(w.desk().v.pane == Pane::None && w.desk().mixer.confirm.is_some());
+        w.save(&format!("mix-44-{tag}-question"));
+        w.click("Keep editing");
+        w.wait().await;
+        assert_eq!(current(&mut w), Some(moved));
+        w.click("Save");
+        w.wait().await;
         w.save(&format!("mix-42-{tag}-custom"));
         let nameless: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.role.clickable() && n.label.is_empty()).map(|n| n.rect).collect();
         assert!(nameless.is_empty(), "{tag}: controls without a name at {nameless:?}");
@@ -443,10 +441,8 @@ async fn songs_are_mixed() {
         let auto = w.top("Auto");
         w.press(auto);
         w.wait().await;
-        if skin == Skin::Spotify {
-            w.click("Save");
-            w.wait().await;
-        }
+        w.click("Save");
+        w.wait().await;
         assert_eq!(w.desk().extra.mixes.get("spotify:playlist:m_road").and_then(|m| m.pairs.values().next().copied()), None, "{tag}: nothing is kept for an automatic transition");
         w.tap(Key::Escape);
         w.wait().await;
@@ -1170,9 +1166,34 @@ async fn pointer_and_menus() {
     w.go(Route::Library("spotify:user:mira:folder:trips".into())).await;
     let tile = w.host.ctx.access_nodes().iter().find(|n| n.rect.left() > 320. && n.rect.height() > 150.).expect("a playlist in the folder").rect.center();
     w.right_press(tile);
-    w.wait().await;
     assert!(matches!(w.desk().v.menu, Some(menus::Menu::Library(_))));
+    // It grows from under the pointer, and flows back there without being in the way.
+    for n in 0..4 {
+        w.frames(3);
+        w.save(&format!("58-folder-menu-{n}"));
+    }
+    w.wait().await;
     w.save("58-folder-menu");
+    w.tap(Key::Escape);
+    for n in 4..7 {
+        w.frames(3);
+        w.save(&format!("58-folder-menu-{n}"));
+    }
+    w.wait().await;
+    assert!(w.desk().v.menu.is_none());
+    // The three dots in a row and in the head of a page: the menu covers the button it came from.
+    w.go(list("m_rain")).await;
+    let dots: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.label == "More options" || n.label == "Song options").map(|n| n.rect).collect();
+    let head = *dots.first().expect("three dots in the head");
+    w.press(head.center());
+    for n in 0..4 {
+        w.frames(3);
+        w.save(&format!("58-head-menu-{n}"));
+    }
+    w.wait().await;
+    w.save("58-head-menu");
+    assert_eq!(w.desk().v.menu_anchor, Some(head));
+    // Its submenu comes out of the line, and a choice lets both flow back.
     w.tap(Key::Escape);
     w.wait().await;
     // The big player: a press on the cover plays or pauses, and the song has its menu there.
@@ -1202,7 +1223,7 @@ async fn pointer_and_menus() {
     w.wait().await;
     w.go(Route::item(BAD_HUGE)).await;
     // The library folds to covers and back, and remembers it.
-    w.click("Show covers only");
+    w.click("Library width");
     w.wait().await;
     assert!(w.desk().extra.compact && w.desk().v.rail);
     w.save("56-rail");
@@ -1252,9 +1273,9 @@ async fn the_library_resizes() {
     // Folded there is nothing but places and covers. A press on the edge opens it as wide as it was.
     w.desk().extra.library_width = 360.;
     w.wait().await;
-    w.click("Show covers only");
+    w.click("Library width");
     w.wait().await;
-    assert!(w.desk().v.rail && ["Show covers only", "Playlists", "Podcasts"].iter().all(|n| w.find(n).is_none()));
+    assert!(w.desk().v.rail && ["Search in Library", "Playlists", "Podcasts"].iter().all(|n| w.find(n).is_none()));
     w.at(w.find("Library width").expect("an edge to press"));
     w.wait().await;
     w.save("66-library-folded");
@@ -1293,7 +1314,7 @@ async fn the_library_resizes() {
     assert!(w.desk().v.rail && w.find("Library width").is_none(), "the queue takes the room, so there is nothing to drag");
     w.tap(Key::Char('q'));
     w.wait().await;
-    w.click("Show covers only");
+    w.click("Library width");
     w.wait().await;
     assert!(w.desk().v.rail && !w.desk().extra.compact);
     // A tile that never has room for it keeps the way to Settings and back above the page.
@@ -1372,7 +1393,7 @@ async fn the_library_sorts_and_searches() {
     w.wait().await;
     assert_eq!((w.uri().as_str(), w.shelf().len()), ("spotify:artist:vera", 3));
     // Folded there is no field, so nothing may stay filtered by it.
-    w.click("Show covers only");
+    w.click("Library width");
     w.wait().await;
     assert!(w.desk().found(false).is_some_and(|f| f.len() > 10));
     w.click("Library width");
@@ -1392,6 +1413,21 @@ async fn the_library_sorts_and_searches() {
     w.desk().reload(Route::library());
     w.wait().await;
     assert_eq!(w.shelf()[3], "Études for Small Rooms");
+    // On its page nothing moves away from under the pointer. The next visit has it in front.
+    let tiles = |w: &Walk| {
+        let mut at: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.rect.left() > 330. && n.rect.height() > 150.).map(|n| (n.rect.top() as i32, n.rect.left() as i32, n.label.clone())).collect();
+        at.sort();
+        at.into_iter().map(|n| n.2).collect::<Vec<_>>()
+    };
+    w.go(Route::library()).await;
+    let before = tiles(&w);
+    assert_eq!(before[3], "Études for Small Rooms");
+    w.save("69-library-page");
+    w.play("water", 0, 1_000, false).await;
+    assert_eq!((w.shelf()[3].as_str(), tiles(&w)), ("Long Way Down to Water", before), "the column moves, the page does not");
+    w.go(list("m_rain")).await;
+    w.go(Route::library()).await;
+    assert_eq!(tiles(&w)[3], "Long Way Down to Water");
     // What was just saved is the latest of all, before Spotify has answered.
     let new = LibraryItem { uri: "spotify:album:lime".into(), name: "LOOP 04".into(), kind: LibraryKind::Album, ..Default::default() };
     w.app.0.change(&mut w.host.ctx, crate::changes::Change::Save(new, true));
@@ -1873,10 +1909,24 @@ async fn equalizer() {
     w.events(&[E::PointerUp]);
     let gain = w.desk().extra.eq_gains[3];
     assert!(gain > 3., "{gain}");
+    // Taken by its point, off its middle, a band stays where it is until the hand moves.
+    let mid = a.center().y;
+    let at = vec2(a.center().x + 5., mid - gain * (a.height() - 24. - 12.) * 0.5 / 6. + 7.);
+    w.at(at);
+    w.events(&[E::PointerDown]);
+    w.frames(3);
+    assert_eq!(w.desk().extra.eq_gains[3], gain);
+    w.at(at + vec2(0., 12.));
+    w.events(&[E::PointerUp]);
+    w.frames(3);
+    let moved = w.desk().extra.eq_gains[3];
+    assert!((gain - moved - 1.).abs() < 0.25, "12 points are about one decibel: {gain} {moved}");
+    w.wait().await;
+    let gain = moved;
     let id = w.node("1000 Hz equalizer").expect("a band").id;
     w.host.ctx.set_focus(Some(id));
     w.tap(Key::Down);
-    assert_eq!(w.desk().extra.eq_gains[3], gain - 0.5);
+    assert!((w.desk().extra.eq_gains[3] - gain).abs() <= 0.51 && w.desk().extra.eq_gains[3] < gain);
     w.wait().await;
     w.press(a.center() + vec2(0., 30.));
     w.press(a.center() + vec2(0., 30.));
@@ -2283,11 +2333,11 @@ async fn glass_layout() {
     }
 
     let mut w = Walk::playing(NORMAL).await;
-    for (n, name) in ["Home", "Your Library", "Liked Songs", "Recents", "Local files"].into_iter().enumerate() {
+    for (n, name) in ["Home", "Library", "Liked Songs", "Recents", "Local files"].into_iter().enumerate() {
         let p = w.top(name);
         w.press(p);
         w.wait().await;
-        assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 2, 3, 4, 5][n]), "{name}");
+        assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 5, 2, 3, 4][n]), "{name}");
         w.save(&format!("86-place-{n}"));
     }
     let p = w.top("Search");
@@ -2556,6 +2606,113 @@ async fn discord_activity_in_settings() {
     }
 }
 
+/// Menus come out of the button or the line they belong to and flow back into it, also after a choice.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn menus_grow_and_flow_back() {
+    for (skin, tag) in [(Skin::Glass, "glass"), (Skin::Spotify, "sp")] {
+        let mut w = Walk::playing(NORMAL).await;
+        w.app.0.set_skin(&mut w.host.ctx, skin);
+        w.go(list("m_rain")).await;
+        let row = w.top("Cabin 412");
+        w.at(row);
+        w.wait().await;
+        let dots = w.host.ctx.access_nodes().iter().find(|n| n.label == "Song options" && (n.rect.center().y - row.y).abs() < 40.).expect("three dots in the line").rect;
+        w.press(dots.center());
+        w.frames(5);
+        w.save(&format!("menu-0-{tag}-row"));
+        w.wait().await;
+        assert_eq!(w.desk().v.menu_anchor, Some(dots), "{tag}");
+        w.save(&format!("menu-1-{tag}-row"));
+        let sub = w.find("Add to playlist").expect("a line with more behind it");
+        w.at(sub);
+        for n in 0..3 {
+            w.frames(4);
+            w.save(&format!("menu-2-{tag}-sub-{n}"));
+        }
+        w.wait().await;
+        w.save(&format!("menu-3-{tag}-sub"));
+        // Back over another line the submenu goes, and the menu stays.
+        let next = w.find("Add to queue").expect("a line without more");
+        w.at(next);
+        w.wait().await;
+        assert!(w.desk().v.menu.is_some() && w.desk().v.submenu.is_none(), "{tag}: only the submenu goes");
+        let queued = |w: &mut Walk| w.desk().audio.upcoming.iter().filter(|u| matches!(u.source, rustify_player::UpcomingSource::UserQueue(_))).count();
+        let before = queued(&mut w);
+        w.click("Add to queue");
+        w.frames(4);
+        w.save(&format!("menu-4-{tag}-chosen"));
+        assert!(w.desk().menu_leaves(), "{tag}: it flows back after a choice");
+        // On its way out it is in nobody's way: another menu opens at once.
+        w.right_press(row);
+        w.frames(6);
+        w.save(&format!("menu-5-{tag}-again"));
+        w.wait().await;
+        assert!(w.desk().v.menu.is_some() && !w.desk().menu_leaves() && w.desk().v.menu_anchor.is_none(), "{tag}: a second menu");
+        assert_eq!(queued(&mut w), before + 1, "{tag}: one press adds one song");
+        w.tap(Key::Escape);
+        w.wait().await;
+        assert!(w.desk().v.menu.is_none() && w.desk().v.menu_exit.is_none(), "{tag}: nothing is left");
+    }
+}
+/// The editor of a transition next to the page, over it in a small window, and expanded.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn mix_editor_in_glass() {
+    let mut w = Walk::playing(WIDE).await;
+    w.desk().extra.mixes.remove("spotify:playlist:m_road");
+    w.go(list("m_road")).await;
+    w.click("Mix");
+    w.wait().await;
+    let chip = w.top("Transition: Auto");
+    w.press(chip);
+    w.frames(6);
+    w.save("mixglass-0-opens");
+    w.wait().await;
+    w.save("mixglass-1-docked");
+    w.click("Expand to fullscreen");
+    for n in 0..3 {
+        w.frames(5);
+        w.save(&format!("mixglass-2-expands-{n}"));
+    }
+    w.wait().await;
+    w.save("mixglass-3-full");
+    assert!(w.find("Home").is_none() && w.find("Library width").is_none(), "nothing under it can be reached");
+    w.click("EQ");
+    w.wait().await;
+    w.save("mixglass-4-menu");
+    w.click("End bass swap");
+    w.wait().await;
+    let draft = w.desk().mixer.editor.as_ref().and_then(|e| e.draft).expect("a custom draft");
+    assert_eq!(draft.eq, EqBlend::BassSwapAtEnd);
+    w.click("Try out");
+    w.wait().await;
+    w.save("mixglass-5-effects");
+    w.tap(Key::Escape);
+    w.wait().await;
+    assert!(w.desk().mixer.editor.as_ref().is_some_and(|e| !e.expanded));
+    w.save("mixglass-6-docked-effects");
+    // The mark of the song opens the big player, which waits for an answer first.
+    w.desk().expand_player();
+    w.wait().await;
+    assert!(!w.desk().v.expanded && w.desk().mixer.confirm.is_some());
+    w.click("Discard");
+    w.wait().await;
+    assert!(w.desk().v.expanded && w.desk().mixer.editor.is_none());
+    w.save("mixglass-7-player");
+    w.tap(Key::Escape);
+    w.wait().await;
+    // A press outside asks nothing when nothing was changed.
+    let chip = w.top("Transition: Auto");
+    w.press(chip);
+    w.wait().await;
+    w.click("Queue");
+    w.wait().await;
+    assert!(w.desk().v.pane == Pane::Queue && w.desk().mixer.editor.is_none());
+    w.save("mixglass-8-queue");
+    w.desk().extra.mix_effects = false;
+    w.desk().extra.mixes.remove("spotify:playlist:m_road");
+}
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn mix_editor_visuals() {

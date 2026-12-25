@@ -678,6 +678,10 @@ impl Desk {
         if r == Route::Settings {
             self.jobs.cache(false)
         }
+        if matches!(r, Route::Library(_)) {
+            self.v.library_plays.remove(&r);
+            self.v.found[2] = None
+        }
         self.ensure(&r);
         self.route = r;
         if matches!(self.route, Route::Recents(_))

@@ -927,7 +927,8 @@ impl Desk {
             ctx.set_popup(id, false)
         }
         if song {
-            self.song_menu(ctx)
+            self.song_menu(ctx);
+            self.v.menu_anchor = Some(self.v.more)
         }
     }
     pub fn full_screen(&mut self) {
