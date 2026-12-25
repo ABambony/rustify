@@ -59,6 +59,9 @@ impl Route {
         }
         let k = parts.next()?;
         let id = parts.next()?;
+        if k == "user" && parts.clone().next().is_none() {
+            return Some(Self::User(format!("spotify:user:{}", person(id)?)));
+        }
         if id.is_empty()
             || !id
                 .chars()
@@ -68,9 +71,6 @@ impl Route {
         }
         if k == "user" && parts.next() == Some("folder") {
             return Some(Self::Library(uri));
-        }
-        if k == "user" {
-            return Some(Self::User(uri));
         }
         matches!(
             k,
@@ -91,6 +91,22 @@ impl Route {
             )
         })
     }
+}
+
+/// The name in a link to a profile. It may hold any letter, which links write as `%C3%A9`.
+fn person(id: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut rest = id.bytes();
+    while let Some(b) = rest.next() {
+        out.push(if b == b'%' {
+            let hex = [rest.next()?, rest.next()?];
+            u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?
+        } else {
+            b
+        });
+    }
+    let name = String::from_utf8(out).ok()?;
+    (!name.is_empty() && !name.contains(|c: char| c.is_control() || c.is_whitespace() || "/:?#%".contains(c))).then_some(name)
 }
 
 #[derive(Clone)]
@@ -1287,6 +1303,13 @@ mod tests {
             Some(Route::item(LIKED))
         );
         assert_eq!(Route::link("other:track:abc"), None);
+        let person = |name: &str| Some(Route::User(format!("spotify:user:{name}")));
+        assert_eq!(Route::link("https://open.spotify.com/user/electropos%C3%A9?si=x"), person("electroposé"));
+        assert_eq!(Route::link("spotify:user:electroposé"), person("electroposé"));
+        assert_eq!(Route::link("spotify:user:some.one_1"), person("some.one_1"));
+        for bad in ["spotify:user:", "spotify:user:a%2Fb", "spotify:user:a%4", "spotify:user:a%FF"] {
+            assert_eq!(Route::link(bad), None, "{bad}");
+        }
         assert_eq!(
             Route::link("spotify:user:a:folder:b"),
             Some(Route::Library("spotify:user:a:folder:b".into()))
