@@ -462,10 +462,8 @@
  "Right-click a song to queue it": "Klik kanan lagu untuk menambahkannya ke antrean",
  "Rustify keeps playing and waits in the tray.": "Rustify terus memutar dan menunggu di tray.",
  "Rustify {version} is independent of Spotify AB.": "Rustify {version} independen dari Spotify AB.",
- "Search Spotify": "Cari di Spotify",
  "Search for one and add it from its menu": "Cari lagu dan tambahkan dari menunya",
  "Search in Library": "Cari di Pustaka",
- "Search library and Spotify": "Cari di pustaka dan Spotify",
  "Seek": "Geser",
  "Show all {count} songs": "Tampilkan semua {count} lagu",
  "Show covers only": "Tampilkan hanya sampul",
@@ -775,5 +773,14 @@
  "{count} Follower": "{count} pengikut",
  "{count} Followers|few": "{count} pengikut",
  "{count} Following|one": "{count} mengikuti",
- "{count} Following|few": "{count} mengikuti"
+ "{count} Following|few": "{count} mengikuti",
+ "Glass": "Kaca",
+ "Clear|glass": "Bening",
+ "Default|glass": "Biasa",
+ "Tinted|glass": "Buram",
+ "Transparency": "Transparansi",
+ "Blur": "Keburaman",
+ "Refraction": "Pembiasan",
+ "Edge highlights": "Kilau di tepi",
+ "Rounded corners": "Kelengkungan sudut"
 }

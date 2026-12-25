@@ -770,7 +770,9 @@ impl Desk {
         let layer = ctx.layer(id, Order::Popover);
         let screen = ctx.screen;
         let margin = 14.;
-        let gap = (home.height() * 0.36).clamp(5., 12.);
+        // From the player it opens above all of it, so that no other button is covered.
+        let bar = self.v.floating[0];
+        let gap = if bar.contains(home.center()) { home.top() - bar.top() + 8. } else { (home.height() * 0.36).clamp(5., 12.) };
         let w = 452f32.min((screen.width() - 2. * margin).max(1.));
         let desired = (screen.height() - 171.).clamp(340., 404.);
         let above_room = (home.top() - gap - margin).max(0.);

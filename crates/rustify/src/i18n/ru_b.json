@@ -462,10 +462,8 @@
  "Right-click a song to queue it": "Нажмите правой кнопкой на песню, чтобы добавить её в очередь",
  "Rustify keeps playing and waits in the tray.": "Rustify продолжает играть и остаётся в трее.",
  "Rustify {version} is independent of Spotify AB.": "Rustify {version} не связан со Spotify AB.",
- "Search Spotify": "Поиск в Spotify",
  "Search for one and add it from its menu": "Найдите песню и добавьте её из её меню",
  "Search in Library": "Поиск в медиатеке",
- "Search library and Spotify": "Поиск по медиатеке и Spotify",
  "Seek": "Перемотка",
  "Show all {count} songs": "Показать все песни ({count})",
  "Show covers only": "Показывать только обложки",
@@ -768,5 +766,14 @@
  "{count} Follower": "{count} подписчик",
  "{count} Followers|few": "{count} подписчика",
  "{count} Following|one": "{count} подписка",
- "{count} Following|few": "{count} подписки"
+ "{count} Following|few": "{count} подписки",
+ "Glass": "Стекло",
+ "Clear|glass": "Прозрачное",
+ "Default|glass": "Обычное",
+ "Tinted|glass": "Матовое",
+ "Transparency": "Прозрачность",
+ "Blur": "Размытие",
+ "Refraction": "Преломление",
+ "Edge highlights": "Блики по краям",
+ "Rounded corners": "Скругление углов"
 }

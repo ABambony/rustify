@@ -34,17 +34,23 @@ fn preview(ui: &mut Ui, a: Rect, skin: Skin) {
         Skin::Glass => {
             let glass = Color::white(0.15);
             p.gradient(a, 6., Color::hex(0x6d55b8), Color::hex(0x1b1a3a), vec2(0.4, 1.));
-            p.fill(at(3., 4., 22., 51.), 5., glass);
-            p.fill(at(30., 7., 13., 13.), 3., Color::hex(0xe7beff));
-            p.fill(at(46., 9., 28., 4.), 2., Color::WHITE);
+            p.fill(at(3., 3., 22., 42.), 5., glass);
+            p.fill(at(28., 3., 8., 4.), Corner::Capsule, glass);
+            p.fill(at(44., 3., 36., 4.), Corner::Capsule, Color::white(0.24));
+            p.fill(at(93., 3., 4., 4.), Corner::Capsule, Color::hex(0xe7beff));
+            p.fill(at(28., 12., 13., 13.), 3., Color::hex(0xe7beff));
+            p.fill(at(44., 14., 28., 4.), 2., Color::WHITE);
             for n in 0..5 {
-                p.fill(at(30., 24. + n as f32 * 4.4, 50., 1.4), 1., line);
-                p.fill(at(6., 9. + n as f32 * 8., 5., 5.), 1.5, Color::white(0.24));
-                p.fill(at(13., 10.8 + n as f32 * 8., 9., 1.4), 1., line);
+                if n < 4 {
+                    p.fill(at(28., 29. + n as f32 * 4.4, 52., 1.4), 1., line);
+                }
+                p.fill(at(6., 6. + n as f32 * 7.6, 5., 5.), 1.5, Color::white(0.24));
+                p.fill(at(13., 7.8 + n as f32 * 7.6, 9., 1.4), 1., line);
             }
-            p.fill(at(34., 45., 58., 9.), Corner::Capsule, Color::white(0.24));
-            p.fill(at(36., 46.5, 6., 6.), 2., Color::hex(0xe7beff));
-            p.fill(at(60., 46.8, 5.4, 5.4), Corner::Capsule, Color::WHITE);
+            p.fill(at(3., 48., 94., 9.), 5., Color::white(0.24));
+            p.fill(at(4.5, 49.5, 6., 6.), 2., Color::hex(0xe7beff));
+            p.fill(at(47.3, 49.8, 5.4, 5.4), Corner::Capsule, Color::WHITE);
+            p.fill(at(78., 51.8, 15., 1.4), 1., line);
         }
     }
 }
@@ -128,7 +134,7 @@ impl Desk {
             return;
         }
         self.extra.skin = Some(skin);
-        self.look = Look::of(skin);
+        self.look = Look::of(skin, &self.extra.glass);
         css::set_skin(skin);
         self.look.apply(ctx);
         // Only one of the two keeps blurred covers.

@@ -10,6 +10,7 @@ mod css;
 mod debug_info;
 mod dj;
 mod equalizer;
+mod glass;
 mod hotkeys;
 mod i18n;
 mod instance;
@@ -438,7 +439,7 @@ impl Rustify {
     fn apply_skin(&self, ctx: &mut Context) {
         let skin = self.skin().unwrap_or_default();
         css::set_skin(skin);
-        Look::of(skin).apply(ctx)
+        Look::of(skin, &Default::default()).apply(ctx)
     }
 }
 impl App for Rustify {

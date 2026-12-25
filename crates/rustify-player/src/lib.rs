@@ -3153,7 +3153,7 @@ mod blends {
                 std::fs::write(&path, wav).unwrap();
                 rustify_core::local_files::LocalFile {
                     uri: format!("spotify:local:x:x:{title}:3"), path, title: title.into(),
-                    artist: String::new(), album: String::new(), duration_ms: 3000, playable: true,
+                    artist: String::new(), album: String::new(), duration_ms: 3000, playable: true, disk: None,
                 }
             }).into();
             rustify_core::local_files::save_registry(&files).unwrap();

@@ -160,11 +160,16 @@ impl Walk {
         self.events(&[E::PointerUp]);
         self.wait().await;
     }
-    /// Names in the library column, in reading order.
+    /// The width of the page, as the line above it.
+    fn page(&self) -> Rect {
+        let [_, back, _, me] = self.app.0.v.floating;
+        Rect { min: back.min, max: me.max }
+    }
+    /// Names in the library column, in reading order. Liked Songs are among the places above it.
     fn shelf(&mut self) -> Vec<String> {
         let names: HashSet<String> = self.desk().library().iter().map(|i| i.name.clone()).collect();
-        let edge = self.desk().v.library_edge;
-        let mut out: Vec<_> = self.host.ctx.access_nodes().iter().filter(|n| n.rect.right() <= edge.right() && names.contains(&n.label)).map(|n| (n.rect.top() as i32, n.rect.left() as i32, n.label.clone())).collect();
+        let (edge, player) = (self.desk().v.library_edge, self.desk().v.floating[0]);
+        let mut out: Vec<_> = self.host.ctx.access_nodes().iter().filter(|n| n.rect.right() <= edge.right() && !player.contains(n.rect.center()) && names.contains(&n.label)).map(|n| (n.rect.top() as i32, n.rect.left() as i32, n.label.clone())).collect();
         out.sort();
         out.dedup();
         out.into_iter().map(|n| n.2).collect()
@@ -172,7 +177,7 @@ impl Walk {
     /// Scrolls the page until the control is `y` below the top of the window.
     async fn scroll_to(&mut self, label: &str, y: f32) {
         // At the edge of the page, where no slider takes the wheel.
-        let at = self.app.0.v.floating[0].left() + 2.;
+        let at = self.page().left() + 2.;
         self.at(vec2(at, 200.));
         // What is far below is not drawn yet.
         for _ in 0..20 {
@@ -279,7 +284,7 @@ async fn every_page() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn every_size() {
     let titles: HashSet<String> = fixture::all_tracks().into_iter().map(|t| t.title).collect();
-    for (size, tag, rows) in [(SMALL, "small", 3), ((1000, 640), "medium", 6), (NORMAL, "normal", 10), (WIDE, "wide", 15), ((2560, 1400), "huge", 22)] {
+    for (size, tag, rows) in [(SMALL, "small", 2), ((1000, 640), "medium", 4), (NORMAL, "normal", 9), (WIDE, "wide", 13), ((2560, 1400), "huge", 21)] {
         let mut w = Walk::playing(size).await;
         w.save(&format!("30-{tag}-home"));
         w.go(list("m_road")).await;
@@ -955,28 +960,23 @@ async fn search_answers_twice() {
     w.wait().await;
     assert!(w.desk().v.search_history_open);
     w.save("40-recent-searches");
-    // Typing filters the library at once and searches Spotify a moment later.
+    // Typing searches Spotify a moment later, and leaves the library as it is.
+    let shelf = w.shelf();
     w.text("ve");
     w.frames(4);
     assert!(!w.desk().v.search_history_open, "a query replaces the recent searches");
-    assert!(w.desk().found(false).is_some_and(|f| f.len() < 10), "the library filters before the search runs");
     assert_eq!(w.uri(), "spotify:playlist:m_rain");
     w.text("ra");
     w.wait().await;
     assert_eq!(w.desk().route, Route::Search("vera".into()));
+    assert_eq!(w.shelf(), shelf);
     w.save("41-typed");
-    // Two matches in a row, without typing again.
-    for name in ["Long Way Down to Water", "Vera Lund"] {
-        let p = w.host.ctx.access_nodes().iter().find(|n| n.label == name && n.rect.left() < 320.).expect("a match in the library").rect.center();
-        w.press(p);
-        w.wait().await;
-    }
-    assert_eq!(w.uri(), "spotify:artist:vera");
-    assert_eq!(w.desk().v.query, "vera");
-    w.tap(Key::Escape);
+    // What is opened from the library ends the search.
+    let p = w.host.ctx.access_nodes().iter().find(|n| n.label == shelf[1] && n.rect.left() < 320.).expect("an entry of the library").rect.center();
+    w.press(p);
     w.wait().await;
-    assert_eq!(w.desk().v.query, "");
-    assert_eq!(w.uri(), "spotify:artist:vera", "Esc clears the filter and leaves the page alone");
+    assert!(w.desk().v.query.is_empty() && !matches!(w.desk().route, Route::Search(_)));
+    w.go(Route::item("spotify:artist:vera")).await;
     // Ctrl+K keeps the page until something is typed, and Esc on the results returns to it.
     w.key(Key::Char('k'), true, false);
     w.wait().await;
@@ -998,14 +998,14 @@ async fn search_answers_twice() {
     w.wait().await;
     assert_eq!(w.uri(), "spotify:album:oda");
     assert!(w.desk().v.query.is_empty() && !w.desk().v.searching);
-    // The rail has no field, so the shortcut leads to the page that has one.
+    // The field is there in the smallest window too.
     let mut w = Walk::playing(SMALL).await;
     w.key(Key::Char('k'), true, false);
     w.text("ода");
     w.wait().await;
     assert_eq!(w.desk().route, Route::Search("ода".into()), "the field keeps the focus while results change");
     w.save("43-small-search");
-    // Esc returns to the page, and then closes other things again: the field is gone with its focus.
+    // Esc returns to the page, and then closes other things again.
     w.tap(Key::Escape);
     w.wait().await;
     assert!(!matches!(w.desk().route, Route::Search(_)) && !w.desk().v.searching);
@@ -1143,7 +1143,7 @@ async fn pointer_and_menus() {
     w.save("54-player-menu");
     w.tap(Key::Escape);
     w.wait().await;
-    assert!(w.desk().v.pane == Pane::Details && w.find("Full screen").is_none());
+    assert!(w.desk().v.pane == Pane::Details && w.find("Audio output").is_none());
     w.click("More controls");
     w.wait().await;
     w.click("Devices");
@@ -1211,7 +1211,7 @@ async fn pointer_and_menus() {
     w.click("Library width");
     w.wait().await;
     assert!(!w.desk().extra.compact && !w.desk().v.rail);
-    // The DJ button is at the top, so its panel opens downwards and stays on screen.
+    // The DJ button is in the player, so its panel opens upwards and stays on screen.
     for i in 0..4 {
         let p = w.desk().dj.anchor.center();
         w.press(p);
@@ -1219,9 +1219,13 @@ async fn pointer_and_menus() {
         assert_eq!(w.desk().dj.open, i % 2 == 0, "rapid DJ press {i}");
     }
     w.desk().open_dj();
+    for n in 0..4 {
+        w.frames(5);
+        w.save(&format!("57-dj-opens-{n}"));
+    }
     w.wait().await;
-    let b = w.desk().dj.bounds;
-    assert!(b.top() >= 0. && b.bottom() <= 844. && b.left() >= 0., "{b:?}");
+    let (b, bar) = (w.desk().dj.bounds, w.desk().v.floating[0]);
+    assert!(b.top() >= 0. && b.bottom() <= bar.top() && b.left() >= 0. && b.right() <= 1340., "{b:?}");
     w.save("57-dj");
 }
 #[tokio::test(flavor = "multi_thread")]
@@ -1238,7 +1242,7 @@ async fn the_library_resizes() {
     assert_eq!(w.desk().extra.library_width, usual + 140., "it follows the pointer");
     w.save("65-library-wider");
     w.pull(1200.).await;
-    assert_eq!(w.desk().v.floating[0].width(), 420., "and leaves the page its share");
+    assert_eq!(w.page().width(), 420., "and leaves the page its share");
     w.pull(-1200.).await;
     assert!(w.desk().extra.compact && w.desk().v.rail, "far to the left it folds to covers");
     w.pull(60.).await;
@@ -1273,7 +1277,7 @@ async fn the_library_resizes() {
     w.desk().extra.library_width = 420.;
     w.wait().await;
     w.pull(200.).await;
-    assert!(w.desk().v.floating[0].width() >= 420., "{:?}", w.desk().v.floating[0]);
+    assert!(w.page().width() >= 420., "{:?}", w.page());
     w.save("66-library-and-queue");
     // A small window folds it by itself. It opens there too, but that is not what a wide one remembers.
     let mut w = Walk::playing(SMALL).await;
@@ -1281,7 +1285,7 @@ async fn the_library_resizes() {
     assert!(w.desk().v.rail);
     w.click("Library width");
     w.wait().await;
-    assert!(!w.desk().v.rail && w.find("Profile and settings").is_some() && w.desk().v.floating[0].width() >= 420.);
+    assert!(!w.desk().v.rail && w.find("Profile and settings").is_some() && w.page().width() >= 420.);
     assert_eq!(w.desk().extra.library_width, 450.);
     w.save("67-small-library");
     w.tap(Key::Char('q'));
@@ -1292,7 +1296,7 @@ async fn the_library_resizes() {
     w.click("Show covers only");
     w.wait().await;
     assert!(w.desk().v.rail && !w.desk().extra.compact);
-    // A tile that never has room for it keeps the way to Settings and back in the rail.
+    // A tile that never has room for it keeps the way to Settings and back above the page.
     let mut w = Walk::playing((632, 900)).await;
     assert!(w.find("Library width").is_none());
     w.click("Profile and settings");
@@ -1342,7 +1346,7 @@ async fn the_library_sorts_and_searches() {
     w.desk().extra.library_width = 520.;
     w.wait().await;
     w.save("69-wide-compact-grid");
-    let top = w.host.ctx.access_nodes().iter().find(|n| n.label == pins[0] && n.rect.left() < 320.).expect("the first cover").id;
+    let top = w.host.ctx.access_nodes().iter().find(|n| n.label == pins[1] && n.rect.left() < 320.).expect("the first cover").id;
     w.host.ctx.set_focus(Some(top));
     for (key, at) in [(Key::Right, 1), (Key::Down, 7), (Key::Left, 6), (Key::Up, 0)] {
         w.tap(key);
@@ -1361,12 +1365,12 @@ async fn the_library_sorts_and_searches() {
     w.text("vera");
     w.wait().await;
     assert_eq!(w.uri(), "spotify:playlist:m_rain", "it does not search Spotify");
-    assert_eq!(w.shelf(), ["Long Way Down to Water", "Vera Lund"], "names and creators match");
+    assert_eq!(w.shelf(), ["Liked Songs", "Long Way Down to Water", "Vera Lund"], "names and creators match");
     w.save("69-library-search");
     let p = w.host.ctx.access_nodes().iter().find(|n| n.label == "Vera Lund" && n.rect.right() < 320.).expect("a match").rect.center();
     w.press(p);
     w.wait().await;
-    assert_eq!((w.uri().as_str(), w.shelf().len()), ("spotify:artist:vera", 2));
+    assert_eq!((w.uri().as_str(), w.shelf().len()), ("spotify:artist:vera", 3));
     // Folded there is no field, so nothing may stay filtered by it.
     w.click("Show covers only");
     w.wait().await;
@@ -1446,7 +1450,7 @@ async fn zoom_by_keys() {
 async fn keyboard_alone() {
     let mut w = Walk::playing(NORMAL).await;
     // Past the buttons, the places and the kinds to the list, which is one stop.
-    let names: HashSet<String> = w.desk().library().iter().map(|i| i.name.clone()).collect();
+    let names: HashSet<String> = w.desk().library().iter().map(|i| i.name.clone()).filter(|n| n != "Liked Songs").collect();
     let mut stops = 0;
     while !names.contains(&w.on()) {
         w.tap(Key::Tab);
@@ -1778,7 +1782,7 @@ async fn play_sound(w: &mut Walk, album: &str) {
     let page = w.desk().pages[&r].clone();
     let mut track = page.playback().expect("a playable page").2[1].clone();
     (track.uri, track.duration_ms) = (uri.into(), len as u64 * 1000 / rate as u64);
-    let file = local_files::LocalFile { uri: uri.into(), path, title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms, playable: true };
+    let file = local_files::LocalFile { uri: uri.into(), path, title: track.title.clone(), artist: String::new(), album: String::new(), duration_ms: track.duration_ms, playable: true, disk: None };
     local_files::save_registry(&[file]).expect("a profile to write to");
     w.desk().start("Sound", uri, &[track], 0);
     w.wait().await;
@@ -1791,8 +1795,9 @@ async fn player_bar_columns() {
     impl App for Bar {
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
             background(ctx, self.1, 0x8056fa);
-            let a = rect(8., 8., self.2, if self.2 < 560. { 96. } else { 76. });
-            Panel::new("bar", a).padding(0.).show(ctx, |ui| self.0.player_bar(ui, a, self.2 < 560.));
+            let small = self.2 < playback::SMALL_BAR;
+            let a = rect(8., 8., self.2, if small { 104. } else { 84. });
+            Panel::new("bar", a).padding(0.).show(ctx, |ui| self.0.player_bar(ui, a, small));
         }
     }
     let Walk { mut host, app: Demo(desk, glow, _), out, .. } = Walk::new((1060, 540)).await;
@@ -1809,7 +1814,7 @@ async fn player_bar_columns() {
             }).collect(),
             ..Default::default()
         });
-        for width in [340, 400, 559, 560, 620, 859, 860, 1040] {
+        for width in [340, 400, 639, 640, 736, 859, 860, 1040] {
             bar.2 = width as f32;
             host.step(&mut bar, 0.05, &[]);
             let find = |s: &str| host.ctx.access_nodes().iter().find(|n| n.label == s).map(|n| n.rect);
@@ -1819,7 +1824,7 @@ async fn player_bar_columns() {
                 continue;
             }
             let heart = heart.expect("heart");
-            assert!(heart.right() < find(if width < 560 { "Previous" } else { "Shuffle" }).unwrap().left());
+            assert!(heart.right() < find(if width < 640 { "Previous" } else { "Shuffle" }).unwrap().left());
             for label in [title, "E madk1d", second] {
                 if let Some(column) = find(label) {
                     assert!(column.right() + 7. <= heart.left(), "{width}: {label}");
@@ -1829,7 +1834,7 @@ async fn player_bar_columns() {
                 assert!((heart.left() - find(second).unwrap().right() - 8.).abs() < 1.);
             }
             let image = image::RgbaImage::from_raw(1060, 540, host.pixels()).unwrap();
-            image::imageops::crop_imm(&image, 0, 0, width + 16, 112).to_image()
+            image::imageops::crop_imm(&image, 0, 0, width + 16, 120).to_image()
                 .save(out.join(format!("bar-{case}-{width}.png"))).unwrap();
         }
     }
@@ -2058,11 +2063,11 @@ async fn settings_at_every_size() {
             w.desk().extra.zoom = zoom;
             w.wait().await;
             w.scroll_to("100%", 260.).await;
-            let (a, bar) = (w.node("100%").expect("the usual size").rect, w.desk().v.floating[0]);
-            assert!((a.center().x - bar.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
+            let (a, page) = (w.node("100%").expect("the usual size").rect, w.page());
+            assert!((a.center().x - page.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
             assert!(a.width() >= 30. && a.height() >= 30.);
             let first = w.node("Dense zoom").expect("a picture").rect;
-            assert!(first.left() >= bar.left(), "{tag}{also}: the pictures leave the page");
+            assert!(first.left() >= page.left(), "{tag}{also}: the pictures leave the page");
             w.save(&format!("91-{tag}{also}-zoom"));
             w.scroll_to(CLOSE, 200.).await;
             w.save(&format!("92-{tag}{also}-window"));
@@ -2205,7 +2210,6 @@ async fn playback_shortcuts() {
     w.wait().await;
     assert!(w.desk().audio.volume > 0. && w.desk().audio.position_ms == at);
     w.desk().player.set_volume(0.);
-    // Back and Forward have no button while the library is folded.
     let page = w.desk().route.clone();
     w.go(list("m_rain")).await;
     for (key, route) in [(Key::Left, page), (Key::Right, list("m_rain"))] {
@@ -2236,6 +2240,105 @@ async fn covers_and_debug_info_in_settings() {
     let copied: Vec<_> = w.host.ctx.host_commands.iter().filter_map(|c| if let rust_glass::context::HostCommand::Copy(s) = c { Some(s.clone()) } else { None }).collect();
     let [text] = &copied[..] else { panic!("copied {} times", copied.len()) };
     assert!(text.starts_with(&format!("**Rustify** {}", debug_info::build())) && text.contains("- RAM: ") && !text.contains("Mira"), "{text}");
+}
+
+/// The search is above every page, the player keeps its buttons in place, and the glass can be
+/// changed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn glass_layout() {
+    const RIGHT: [&str; 6] = ["Spotify DJ", "Lyrics", "Queue", "Mini player", "Full screen", "More controls"];
+    for (size, tag) in [(SMALL, "small"), ((1000, 640), "medium"), (NORMAL, "normal"), (WIDE, "wide")] {
+        let mut w = Walk::playing(size).await;
+        w.save(&format!("85-{tag}-home"));
+        let places = |w: &Walk| RIGHT.map(|n| w.node(n).unwrap_or_else(|| panic!("{tag}: no {n:?}")).rect);
+        let before = places(&w);
+        assert!(before.is_sorted_by(|a, b| a.right() <= b.left() + 1.), "{tag}: {before:?}");
+        assert!(before.iter().all(|r| w.app.0.v.floating[0].contains(r.center())), "{tag}: {before:?}");
+        for (route, name) in [(Route::home(), "home"), (Route::Recents(0), "recents"), (Route::item("spotify:artist:juno"), "artist"), (Route::Settings, "settings")] {
+            w.go(route).await;
+            let field = w.desk().v.search_rect;
+            assert!(field.width() > 180. && w.page().contains(field.center()), "{tag} {name}: {field:?}");
+        }
+        w.desk().v.pane = Pane::Queue;
+        w.wait().await;
+        assert_eq!(places(&w), before, "{tag}: the queue moved the buttons");
+        w.save(&format!("85-{tag}-queue"));
+        w.desk().v.pane = Pane::None;
+        w.desk().expand_player();
+        w.wait().await;
+        w.save(&format!("85-{tag}-stage"));
+        let dj = w.desk().dj.anchor;
+        assert!(dj.right() <= size.0 as f32 && dj.top() < 120., "{tag}: the DJ moves into the big player, {dj:?}");
+        w.desk().v.expanded = false;
+        w.wait().await;
+        w.click("Mini player");
+        assert!(w.desk().v.mini_requested);
+    }
+
+    let mut w = Walk::playing(NORMAL).await;
+    for (n, name) in ["Home", "Your Library", "Liked Songs", "Recents", "Local files"].into_iter().enumerate() {
+        let p = w.top(name);
+        w.press(p);
+        w.wait().await;
+        assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 2, 3, 4, 5][n]), "{name}");
+        w.save(&format!("86-place-{n}"));
+    }
+    let p = w.top("Search");
+    let p = w.host.ctx.access_nodes().iter().filter(|n| n.label == "Search" && n.rect.left() < 300.).map(|n| n.rect.center()).next().unwrap_or(p);
+    w.press(p);
+    w.wait().await;
+    assert!(w.desk().v.searching && matches!(w.desk().route, Route::Search(_)));
+    w.save("86-place-search");
+
+    w.host.ctx.set_focus(None);
+    w.go(Route::Settings).await;
+    w.scroll_to("Transparency", 300.).await;
+    w.save("87-glass-usual");
+    let usual = w.host.ctx.theme.clone();
+    for preset in ["Clear", "Tinted"] {
+        w.click(preset);
+        w.wait().await;
+        assert_ne!(w.host.ctx.theme.glass_tint, usual.glass_tint, "{preset}");
+        w.save(&format!("87-glass-{}", preset.to_lowercase()));
+    }
+    let round = w.find("Rounded corners").expect("a slider");
+    for (dx, tag, radius) in [(-160., "square", 4.), (160., "round", 42.)] {
+        w.at(round);
+        w.events(&[E::PointerDown]);
+        for n in 1..=8 {
+            w.at(round + vec2(dx * n as f32 / 8., 0.))
+        }
+        w.events(&[E::PointerUp]);
+        w.wait().await;
+        assert_eq!(w.desk().look.radius, radius);
+        w.save(&format!("87-glass-{tag}"));
+    }
+    w.desk().extra.glass = Default::default();
+    w.frames(3);
+    assert_eq!(w.host.ctx.theme, usual);
+    // The search finds all of it, and one part alone.
+    for (query, all) in [("glass", true), ("blur", false)] {
+        w.desk().v.settings_query = query.into();
+        w.wait().await;
+        assert!(w.find("Blur").is_some());
+        assert_eq!(w.find("Refraction").is_some(), all, "{query}");
+        w.save(&format!("88-search-{query}"));
+    }
+
+    // Longer words.
+    for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
+        let mut w = Walk::playing(size).await;
+        i18n::set(i18n::Language::Russian);
+        w.wait().await;
+        assert!(w.find("Мини-плеер").is_some());
+        w.save(&format!("88-russian-{tag}"));
+        w.go(Route::Settings).await;
+        w.desk().v.settings_query = tr("Glass").into();
+        w.wait().await;
+        w.save(&format!("88-russian-{tag}-glass"));
+        i18n::set(i18n::Language::English);
+    }
 }
 
 /// Lines that the search hides leave nothing behind for Tab, pages have titles for screen readers,

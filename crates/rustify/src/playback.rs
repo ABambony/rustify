@@ -278,6 +278,43 @@ impl TempoBlock {
         }
     }
 }
+/// A narrower player puts the seek line on a row of its own.
+pub const SMALL_BAR: f32 = 640.;
+/// The buttons at the right end of the player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tool {
+    More,
+    Full,
+    Mini,
+    Volume,
+    Details,
+    Devices,
+    Queue,
+    Lyrics,
+    Dj,
+}
+impl Tool {
+    const FROM_THE_RIGHT: [Self; 9] = [Self::More, Self::Full, Self::Mini, Self::Volume, Self::Details, Self::Devices, Self::Queue, Self::Lyrics, Self::Dj];
+    fn width(self) -> f32 {
+        match self {
+            Self::Volume => 104.,
+            Self::Dj => 42.,
+            _ => 36.,
+        }
+    }
+    /// What fits into `room`, and what is left of that then. The rest is in the menu behind More.
+    fn fitting(room: f32, dj: bool) -> (Vec<Self>, f32) {
+        let mut left = room;
+        let mut out = Vec::new();
+        for tool in [Self::More, Self::Queue, Self::Lyrics, Self::Dj, Self::Mini, Self::Volume, Self::Full, Self::Devices, Self::Details] {
+            if tool.width() <= left && (dj || tool != Self::Dj) {
+                left -= tool.width();
+                out.push(tool)
+            }
+        }
+        (out, left)
+    }
+}
 impl Desk {
     pub fn progress(&mut self, ui: &mut Ui, a: Rect) {
         let duration = self.audio.duration_ms.max(1);
@@ -689,7 +726,7 @@ impl Desk {
             }
         }
     }
-    /// The player that floats over the page. `small` puts the seek line on a row of its own.
+    /// The player under the page. `small` puts the seek line on a row of its own.
     pub fn player_bar(&mut self, ui: &mut Ui, a: Rect, small: bool) {
         let w = a.width();
         let speaking = self.audio.now_playing.as_ref().is_some_and(|t| t.narration.is_some());
@@ -706,19 +743,24 @@ impl Desk {
             self.want_tempos(&t.uri, audio.upcoming.len(), ahead.chain([t.uri.as_str()]));
             None
         });
-        let art = sub(a, 14., if small { 10. } else { 14. }, 48., 48.);
+        let art = if small { sub(a, 14., 10., 48., 48.) } else { sub(a, 14., 14., 56., 56.) };
         self.now_cover(ui, art);
         let (r, h) = hit(ui, "expand", art, tr("Expand player"));
-        ui.painter().fill(art, 8., Color::black(0.5 * h));
+        ui.painter().fill(art, cover_radius(art.width()), Color::black(0.5 * h));
         ui.painter().icon(art.center(), 20., Icon::ArrowsOut, WHITE.fade(h));
         if r.clicked() {
             self.expand_player()
         } else if r.secondary_clicked {
             self.song_menu(ui.ctx)
         }
+        let dj = self.dj_access == Some(true);
         if small {
             let right = w - 44.;
-            let mid = right - 62.;
+            let mut mid = right - 62.;
+            if dj && w >= 420. {
+                self.dj_button(sub(a, right - 38., 17., 34., 34.));
+                mid -= 40.
+            }
             let room = mid - 57. - 8. - 74.;
             self.track_line_tempo(ui, sub(a, 74., 14., room, 48.), 14.5, tempo.as_ref());
             self.steps(ui, vec2(a.left() + mid, a.top() + 34.));
@@ -728,35 +770,50 @@ impl Desk {
             }
             return;
         }
-        let panes = w >= 620.;
-        let mid_w = (w * 0.36).clamp(220., 368.);
-        // Keep room for at least a short track line, then centre the transport.
-        // When the full tool row would squeeze it, let the transport give way
-        // just enough instead of jumping to a breakpoint.
-        let track_min = 150.;
-        let needed = 74. + track_min + 12. + mid_w * 0.5;
-        let volume_fits = needed <= w - 260. - 12. - mid_w * 0.5;
-        let tools = if volume_fits { 260. } else if panes { 124. } else { 52. };
-        let limit = w - tools - 12. - mid_w * 0.5;
-        let mid = (w * 0.5).clamp(needed, limit.max(needed));
-        let room = (mid - mid_w * 0.5 - 12. - 74.).max(0.);
-        self.track_line_tempo(ui, sub(a, 74., 17., room, 48.), 14.5, tempo.as_ref());
-        self.transport(ui, vec2(a.left() + mid, a.top() + 27.), 0.82);
+        let mid_w = (w * 0.28).clamp(220., 560.);
+        // The transport is in the middle, unless that leaves no room for a short track line.
+        let track = 84.;
+        let mid = (w * 0.5).max(track + 150. + 12. + mid_w * 0.5);
+        self.track_line_tempo(ui, sub(a, track, 20., mid - mid_w * 0.5 - 12. - track, 48.), 14.5, tempo.as_ref());
+        self.transport(ui, vec2(a.left() + mid, a.top() + 30.), 0.86);
         if !speaking {
-            self.progress(ui, sub(a, mid - mid_w * 0.5, 43., mid_w, 32.));
+            self.progress(ui, sub(a, mid - mid_w * 0.5, 47., mid_w, 32.));
         }
-        let x = w - 122.;
-        if volume_fits {
-            self.volume(ui, sub(a, x - 138., 21., 126., 34.))
-        }
-        if panes {
-            for (n, i, label, pane) in [(0., Icon::Lyrics, "Lyrics", Pane::Lyrics), (1., Icon::MusicQueue, "Queue", Pane::Queue)] {
-                if icon(ui, label, sub(a, x + n * 36., 20., 36., 36.), i, tr(label), self.v.pane == pane) {
-                    self.flip(pane)
+        let (tools, spare) = Tool::fitting(w - 10. - mid - mid_w * 0.5 - 12., dj);
+        let loud = tools.contains(&Tool::Volume);
+        let mut x = w - 10.;
+        for tool in Tool::FROM_THE_RIGHT.into_iter().filter(|t| tools.contains(t)) {
+            let size = tool.width() + if tool == Tool::Volume { spare.min(50.) } else { 0. };
+            x -= size;
+            let b = sub(a, x, 24., 36., 36.);
+            let pane = |ui: &mut Ui, desk: &mut Self, i: Icon, label: &'static str, pane: Pane| {
+                if icon(ui, label, b, i, tr(label), desk.v.pane == pane) {
+                    desk.flip(pane)
                 }
+            };
+            match tool {
+                Tool::More => self.more_button(ui, b, loud),
+                Tool::Full => {
+                    if icon(ui, "full-screen", b, Icon::ArrowsOut, tr("Full screen"), false) {
+                        self.full_screen()
+                    }
+                }
+                Tool::Mini => self.mini_button(ui, b),
+                Tool::Volume => self.volume(ui, sub(a, x, 25., size - 10., 34.)),
+                Tool::Details => pane(ui, self, Icon::TrackDetails, "Song details", Pane::Details),
+                Tool::Devices => pane(ui, self, Icon::Connect, "Devices", Pane::Connect),
+                Tool::Queue => pane(ui, self, Icon::MusicQueue, "Queue", Pane::Queue),
+                Tool::Lyrics => pane(ui, self, Icon::Lyrics, "Lyrics", Pane::Lyrics),
+                Tool::Dj => self.dj_button(sub(a, x, 24., 36., 36.)),
             }
         }
-        self.more_button(ui, sub(a, x + 72., 20., 36., 36.), volume_fits)
+    }
+    /// Plays on in a small window of its own.
+    pub fn mini_button(&mut self, ui: &mut Ui, a: Rect) {
+        let can = self.can_mini_player();
+        if ui.add_enabled(can, |ui| icon(ui, "mini", a, Icon::ArrowsIn, tr("Mini player"), false)) {
+            self.v.mini_requested = true
+        }
     }
     fn steps(&mut self, ui: &mut Ui, mid: Vec2) {
         let busy = self.audio.audio_loading || self.v.pending_play.is_some();
@@ -822,7 +879,7 @@ impl Desk {
                 self.volume(ui, sub(a, 6., 3., a.width() - 16., 34.))
             }
             let audio = self.audio.clone();
-            if width < 560. && audio.context_uri != rustify_core::dj::URI {
+            if width < SMALL_BAR && audio.context_uri != rustify_core::dj::URI {
                 if ui.add(MenuItem::new(tr("Shuffle")).icon(Icon::Shuffle).checked(audio.shuffle)).clicked() {
                     self.toggle_shuffle_active()
                 }
@@ -831,7 +888,7 @@ impl Desk {
                     self.cycle_repeat_active()
                 }
             }
-            if let Some(t) = audio.now_playing.as_ref().filter(|t| width < 560. && t.narration.is_none() && !local_files::is_local_uri(&t.uri)) {
+            if let Some(t) = audio.now_playing.as_ref().filter(|t| width < SMALL_BAR && t.narration.is_none() && !local_files::is_local_uri(&t.uri)) {
                 if ui.add(MenuItem::new(tr("Liked")).icon(Icon::Heart).checked(self.saved(&t.uri))).clicked() {
                     self.like(ui.ctx, t)
                 }
@@ -839,7 +896,7 @@ impl Desk {
             if audio.now_playing.as_ref().is_some_and(|t| t.narration.is_none()) && ui.add(MenuItem::new(tr("Song options")).icon(Icon::Music)).clicked() {
                 (close, song) = (true, true)
             }
-            if width < 620. {
+            if width < SMALL_BAR {
                 for (i, label, pane) in [(Icon::Lyrics, "Lyrics", Pane::Lyrics), (Icon::MusicQueue, "Queue", Pane::Queue)] {
                     if ui.add(MenuItem::new(tr(label)).icon(i).checked(self.v.pane == pane)).clicked() {
                         self.flip(pane);

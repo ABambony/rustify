@@ -46,6 +46,9 @@ const RAIL_ITEM: f32 = 54.;
 /// Widths that covers in the column come close to, with a name below them and without.
 const COVER: f32 = 124.;
 const SMALL_COVER: f32 = 80.;
+/// Height of a place in the column, and how high the column has to be for that.
+const PLACE: f32 = 38.;
+const TALL: f32 = 560.;
 const SHORTCUTS: [(&str, &str); 15] = [
     ("Space", "Play or pause"),
     ("Ctrl ← →", "Previous or next"),
@@ -72,6 +75,8 @@ pub struct Found {
     kind: Option<usize>,
     sort: LibrarySort,
     q: String,
+    /// Without Liked Songs, which are among the places above the list.
+    apart: bool,
     items: Rc<Vec<LibraryItem>>,
 }
 /// How an entry is drawn: a line of text, a cover next to two lines, or just a cover this large.
@@ -206,20 +211,17 @@ impl Desk {
         let q = if whole { "" } else { self.library_filter() }.to_owned();
         self.sorted(whole as usize, &Route::library(), self.v.kind.filter(|_| !whole), q)
     }
-    /// What the library is searched for. The field on top of the Spotify version leaves it alone.
+    /// What the library is searched for. The search above the page leaves it alone.
     fn library_filter(&self) -> &str {
-        match () {
-            _ if self.v.library_search && !self.v.rail => &self.v.library_query,
-            _ if css::spotify() => "",
-            _ => &self.v.query,
-        }
+        if self.v.library_search && !self.v.rail { &self.v.library_query } else { "" }
     }
     fn sorted(&mut self, slot: usize, route: &Route, kind: Option<usize>, q: String) -> Option<Rc<Vec<LibraryItem>>> {
         let page = self.pages.get(route)?.clone();
         let sort = self.extra.library_sort;
         let search = !q.trim().is_empty();
         let pages = if search { self.pages.len() } else { 0 };
-        if let Some(f) = self.v.found[slot].as_ref().filter(|f| Arc::ptr_eq(&f.page, &page) && (f.pages, f.kind, f.sort) == (pages, kind, sort) && f.q == q) {
+        let apart = slot < 2 && self.v.liked_apart && !search;
+        if let Some(f) = self.v.found[slot].as_ref().filter(|f| Arc::ptr_eq(&f.page, &page) && (f.pages, f.kind, f.sort, f.apart) == (pages, kind, sort, apart) && f.q == q) {
             return Some(f.items.clone());
         }
         // A search looks into folders too. Those that are not loaded yet join in when they arrive.
@@ -243,15 +245,23 @@ impl Desk {
             Page::Library(l) => &l.items[..],
             _ => &[],
         });
-        let items = Rc::new(filter(all, kind, &q, sort));
-        self.v.found[slot] = Some(Found { page, pages, kind, sort, q, items: items.clone() });
+        let mut items = filter(all, kind, &q, sort);
+        if apart {
+            items.retain(|i| i.kind != LibraryKind::LikedSongs)
+        }
+        let items = Rc::new(items);
+        self.v.found[slot] = Some(Found { page, pages, kind, sort, q, apart, items: items.clone() });
         Some(items)
     }
-    fn places(&self) -> [(Icon, &'static str, Route, bool); 3] {
+    /// Where [`sidebar_index`] says they are.
+    fn places(&self) -> [(Icon, &'static str, Route); 6] {
         [
-            (Icon::Home, "Home", Route::home(), matches!(self.route, Route::Home(_))),
-            (Icon::Clock, "Recents", Route::Recents(0), matches!(self.route, Route::Recents(_))),
-            (Icon::Folder, "Local files", Route::Files, self.route == Route::Files),
+            (Icon::Home, "Home", Route::home()),
+            (Icon::Search, "Search", Route::Search(String::new())),
+            (Icon::Library, "Your Library", Route::library()),
+            (Icon::Heart, "Liked Songs", Route::item(LIKED)),
+            (Icon::Clock, "Recents", Route::Recents(0)),
+            (Icon::Folder, "Local files", Route::Files),
         ]
     }
     /// The page with the listener's own files, not the downloads it shares a place with.
@@ -263,7 +273,9 @@ impl Desk {
         if route == Route::Files {
             self.v.files_tab = 0;
         }
-        let index = sidebar_index(&route).unwrap_or_default();
+        self.v.focus_search = matches!(&route, Route::Search(_));
+        // Settings are below everything else.
+        let index = sidebar_index(&route).unwrap_or(usize::MAX);
         self.navigate_side(route, index)
     }
     pub fn fold_library(&mut self, fold: bool) {
@@ -277,45 +289,46 @@ impl Desk {
             self.save()
         }
     }
-    /// The library column: search, places, and everything saved.
+    /// The library column: the places, everything saved, and the settings.
     pub fn shelf(&mut self, ui: &mut Ui) {
         let a = ui.available();
         let w = a.width() - 32.;
-        self.history_buttons(ui, sub(a, 8., 12., 68., 36.));
-        let dj = self.dj_access == Some(true);
-        self.dj_button(sub(a, a.width() - 90., 13., 34., 34.));
-        if self.can_mini_player()
-            && icon(
-                ui,
-                "mini",
-                sub(a, a.width() - if dj { 124. } else { 90. }, 13., 34., 34.),
-                Icon::ArrowsIn,
-                tr("Mini player"),
-                false,
-            )
-        {
-            self.v.mini_requested = true;
-        }
-        self.me(ui, sub(a, a.width() - 46., 15., 30., 30.));
-        ui.in_rect("find", sub(a, 16., 60., w, 36.), |ui| {
-            let hint = if w < 250. { tr("Search") } else { tr("Search library and Spotify") };
-            self.search_box(ui, w, hint)
-        });
-        let b = sub(a, 16., 108., w, 48.);
-        let cell = (w - 8.) / 3.;
-        for (n, (i, label, route, on)) in self.places().into_iter().enumerate() {
-            let c = sub(b, n as f32 * (cell + 4.), 0., cell, 48.);
-            let (r, h) = hit(ui, label, c, tr(label));
-            let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
-            let color = muted_color().lerp(WHITE, h.max(t));
-            ui.painter().fill(c, 14., Color::white(0.13 * t + 0.07 * h * (1. - t)));
-            ui.painter().icon(vec2(c.center().x, c.top() + 17.), 18., i, color);
-            center(ui, sub(c, 0., 27., cell, 16.), tr(label), 12., Weight::Medium, color);
-            if r.clicked() {
-                self.visit(route)
+        // A low window needs the room for the library. The rest is in reach from there or above
+        // the page.
+        let tall = a.height() >= TALL;
+        self.v.liked_apart = tall;
+        let mut y = 10.;
+        if tall {
+            self.place_rows(ui, sub(a, 8., y, a.width() - 16., PLACE * 6.));
+            y += PLACE * 6. + 8.;
+            let b = sub(a, 8., a.height() - PLACE - 8., a.width() - 16., PLACE);
+            let on = self.route == Route::Settings;
+            let t = ui.ctx.animate_bool(ui.make_id("settings-on"), on, Tuning::SNAP).clamp(0., 1.);
+            ui.painter().fill(b, 12., accent_color().fade(0.16 * t));
+            if place(ui, b, Icon::Gear, "Settings", on) {
+                self.visit(Route::Settings)
             }
+        } else {
+            let places = [0, 1, 4, 5].map(|n| self.places()[n].clone());
+            let at = sidebar_index(&self.route);
+            let cell = (w - 12.) / 4.;
+            for (n, (i, label, route)) in places.into_iter().enumerate() {
+                let c = sub(a, 16. + n as f32 * (cell + 4.), y, cell, 48.);
+                let (r, h) = hit(ui, label, c, tr(label));
+                let t = ui.ctx.animate_bool(r.id.with("on"), at == sidebar_index(&route), Tuning::SNAP);
+                let color = muted_color().lerp(WHITE, h.max(t));
+                ui.painter().fill(c, 12., Color::white(0.13 * t + 0.07 * h * (1. - t)));
+                ui.painter().icon(vec2(c.center().x, c.top() + 17.), 18., i, color);
+                center(ui, sub(c, 1., 27., cell - 2., 16.), tr(label), 11.5, Weight::Medium, color);
+                if r.clicked() {
+                    self.visit(route)
+                }
+            }
+            y += 56.
         }
-        let b = sub(a, 16., 172., w, 28.);
+        ui.painter().fill(sub(a, 16., y, w, 1.), 0., Color::white(0.1));
+        y += 11.;
+        let b = sub(a, 16., y, w, 28.);
         let library = tr("Library");
         let name = ui.ctx.measure(library, 17., Weight::Bold).x;
         text(ui, sub(b, 0., 0., name + 4., 28.), library, 17., Weight::Bold, WHITE);
@@ -329,13 +342,32 @@ impl Desk {
         if icon(ui, "create", sub(b, w - 28., 0., 28., 28.), Icon::Plus, tr("Create playlist or folder"), false) {
             self.popup(ui.ctx, Menu::Create)
         }
-        let mut y = 208.;
+        y += 36.;
         if self.v.library_search {
             self.library_field(ui, sub(a, 16., y, w, 36.));
             y += 46.
         }
         let kinds = self.kinds(ui, sub(a, 16., y, w, 28.));
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8. + kinds), max: a.max }, false)
+        let bottom = a.bottom() - if tall { PLACE + 12. } else { 0. };
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8. + kinds), max: vec2(a.right(), bottom) }, false)
+    }
+    /// The places as lines. The mark of the open one slides from line to line.
+    fn place_rows(&mut self, ui: &mut Ui, a: Rect) {
+        let at = sidebar_index(&self.route);
+        let last = ui.make_id("place-last");
+        if let Some(n) = at {
+            ui.ctx.set(last, n as f32)
+        }
+        let to: f32 = ui.ctx.get(last);
+        let y = ui.ctx.animate(ui.make_id("place-at"), to, Tuning::SNAP);
+        let shown = ui.ctx.animate_bool(ui.make_id("place-shown"), at.is_some(), Tuning::SNAP).clamp(0., 1.);
+        let mark = sub(a, 0., y * PLACE, a.width(), PLACE);
+        ui.painter().fill(mark, 12., accent_color().fade(0.16 * shown));
+        for (n, (i, label, route)) in self.places().into_iter().enumerate() {
+            if place(ui, sub(a, 0., n as f32 * PLACE, a.width(), PLACE), i, label, at == Some(n)) {
+                self.visit(route)
+            }
+        }
     }
     /// The search field of the library alone.
     pub fn library_field(&mut self, ui: &mut Ui, a: Rect) {
@@ -476,17 +508,14 @@ impl Desk {
             ui.spacing = 0.;
             let grid = !rail && view == LibraryView::Grid;
             let key = ui.make_id("filter");
-            let now = if rail { Id::new(sort) } else { Id::new((self.v.kind, &self.v.query, &self.v.library_query, sort, view)) };
+            let now = if rail { Id::new(sort) } else { Id::new((self.v.kind, &self.v.library_query, sort, view)) };
             if ui.ctx.try_get::<Id>(key) != Some(now) {
                 ui.ctx.set(key, now);
                 set_scroll_offset(ui, if grid { "covers" } else { "items" }, Vec2::ZERO);
                 self.v.shelf_row = 0
             }
             if grid {
-                // The filter stays, so several matches can be opened in a row.
-                let q = self.v.query.clone();
                 ScrollArea::new().id("covers").content_width(a.width() - 32.).fade(8., 24.).insets(6., 16.).show(ui, |ui| self.covers(ui, &items, COVER));
-                self.v.query = q;
                 return;
             }
             ScrollArea::new().id("items").fade(8., 24.).insets(0., 12.).show_rows(ui, h, items.len().div_ceil(cols), |ui, range| {
@@ -584,12 +613,7 @@ impl Desk {
         if r.clicked() {
             self.v.shelf_row = n;
             match route {
-                Some(route) => {
-                    // The filter stays, so several matches can be opened in a row.
-                    let q = self.v.query.clone();
-                    self.navigate_side(route, 5 + n);
-                    self.v.query = q
-                }
+                Some(route) => self.navigate_side(route, 6 + n),
                 None => self.open(ui.ctx, &i.uri),
             }
         } else if r.secondary_clicked {
@@ -610,40 +634,45 @@ impl Desk {
             self.cover(ui, a, &i.art, i.kind == LibraryKind::Artist, item_icon(i))
         }
     }
-    /// The library folded to covers. A press on its edge opens it again.
-    pub fn rail(&mut self, ui: &mut Ui, history: bool) {
+    /// The library folded to covers. Its first button opens it again, and so does a press on its edge.
+    pub fn rail(&mut self, ui: &mut Ui) {
         let a = ui.available();
-        let find = (Icon::Search, "Search", Route::Search(String::new()), matches!(self.route, Route::Search(_)));
-        let all = (Icon::Library, "Library", Route::library(), matches!(self.route, Route::Library(_)));
-        let places = std::iter::once(find).chain(self.places()).chain([all]);
-        let mut y = 16.;
-        self.me(ui, sub(a, a.width() * 0.5 - 15., y, 30., 30.));
-        if history {
-            self.history_buttons(ui, sub(a, a.width() * 0.5 - 28., y + 34., 56., 30.));
-            y += 70.;
-        } else {
-            y += 42.;
-        }
-        for (n, (i, label, route, on)) in places.enumerate() {
-            let b = sub(a, a.width() * 0.5 - 22., y + n as f32 * 36., 44., 34.);
+        let at = sidebar_index(&self.route);
+        self.v.liked_apart = true;
+        let line = |ui: &mut Ui, y: f32, i: Icon, label: &'static str, on: bool| {
+            let b = sub(a, a.width() * 0.5 - 22., y, 44., 34.);
             let (r, h) = hit(ui, label, b, tr(label));
             let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP);
-            ui.painter().fill(b, 12., Color::white(0.14 * t + 0.07 * h * (1. - t)));
-            ui.painter().icon(b.center(), 19., i, muted_color().lerp(WHITE, h.max(t)));
+            ui.painter().fill(b, 12., Color::white(0.07 * h * (1. - t)));
+            ui.painter().fill(b, 12., accent_color().fade(0.16 * t));
+            ui.painter().icon(b.center(), 19., i, place_color(i, h, t));
             if r.hovered {
                 beside(ui, r.id, b, tr(label))
             }
-            if r.clicked() {
-                self.v.focus_search = i == Icon::Search;
+            r.clicked()
+        };
+        let mut y = 12.;
+        // A small tile has no room to open it.
+        if !self.v.library_stuck {
+            if line(ui, y, Icon::Sidebar, "Open library", false) {
+                self.fold_library(false)
+            }
+            y += 36.
+        }
+        for (n, (i, label, route)) in self.places().into_iter().enumerate() {
+            if line(ui, y, i, label, at == Some(n)) {
                 self.visit(route)
             }
+            y += 36.
         }
-        y += 180.;
-        self.dj_button(sub(a, a.width() * 0.5 - 17., y + 2., 34., 34.));
-        if self.dj_access == Some(true) {
-            y += 40.
+        let mut bottom = a.bottom();
+        if a.height() >= TALL {
+            if line(ui, a.height() - 46., Icon::Gear, "Settings", self.route == Route::Settings) {
+                self.visit(Route::Settings)
+            }
+            bottom -= 50.
         }
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8.), max: a.max }, true)
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 8.), max: vec2(a.right(), bottom) }, true)
     }
     /// The library as covers, for people who search by eye. It follows the filters of the column.
     pub fn library_page(&mut self, ui: &mut Ui, route: &Route) {
@@ -667,7 +696,8 @@ impl Desk {
             }
             ui.space(16.);
         }
-        let items = if root { self.found(false) } else { self.sorted(2, route, None, String::new()) }.unwrap_or_default();
+        let (kind, q) = if root { (self.v.kind, self.library_filter().to_owned()) } else { (None, String::new()) };
+        let items = self.sorted(2, route, kind, q).unwrap_or_default();
         if items.is_empty() {
             let (title, hint) = if root {
                 (tr("Nothing here"), tr("Choose another filter, or clear the search"))
@@ -1222,7 +1252,8 @@ impl Desk {
         let keep: Vec<_> = self.prefs.local_folders.iter().chain(&self.prefs.local_files).filter(|p| !gone.contains(p)).cloned().collect();
         tokio::task::spawn_blocking(move || {
             let done = local_files::change_registry(|files| {
-                files.retain(|f| !gone.iter().any(|g| f.path.starts_with(g)) || keep.iter().any(|k| f.path.starts_with(k)));
+                let any = |list: &[String], f: &local_files::LocalFile| list.iter().any(|p| local_files::within(&f.path, p.as_ref()));
+                files.retain(|f| !any(&gone, f) || any(&keep, f));
                 Ok(())
             });
             jobs.send(match done {
@@ -1565,6 +1596,9 @@ impl Desk {
             if let Some(skin) = skin::cards(ui, a, self.extra.skin.or(Some(Skin::Glass))) {
                 self.set_skin(ui.ctx, skin)
             }
+        }
+        if !css::spotify() {
+            self.glass_settings(ui)
         }
         self.color_settings(ui, &q);
         if !searching || settings_hit_any(&q, &["Zoom level", "zoom", "scale"]) {
@@ -2019,6 +2053,52 @@ impl Desk {
         }
         Some(setting_row(ui, label, size))
     }
+    /// The glass. The window itself shows what a change does.
+    fn glass_settings(&mut self, ui: &mut Ui) {
+        let before = self.extra.glass;
+        let mut done = false;
+        if let Some(b) = self.setting(ui, tr("Glass")) {
+            let w = (b.width() - 8.) / 3.;
+            for (n, (label, preset)) in glass::GlassStyle::PRESETS.into_iter().enumerate() {
+                // How round the corners are is a matter of its own.
+                let preset = glass::GlassStyle { round: before.round, ..preset };
+                if chip(ui, label, sub(b, n as f32 * (w + 4.), 1., w, 32.), tr(label), 12.5, before == preset) {
+                    self.extra.glass = preset;
+                    done = true
+                }
+            }
+        }
+        // Whoever looks for the glass finds all of it.
+        let query = self.v.settings_query.trim().to_string();
+        let all = !query.is_empty() && settings_hit(&query, tr("Glass"));
+        for (label, field, usual) in glass::GlassStyle::SLIDERS {
+            let row = if all { Some(setting_row(ui, tr(label), control_width(ui))) } else { self.setting(ui, tr(label)) };
+            let Some(b) = row else { continue };
+            let set = *field(&mut self.extra.glass);
+            let mut value = set.map_or_else(|| usual(&ui.ctx.theme).round(), f32::from);
+            let r = ui.in_rect(label, sub(b, 0., 1., b.width() - 74., 32.), |ui| {
+                ui.add(Slider::new(&mut value, 0.0..=100.0).step(1.).scale(0.59).width(ui.available_width()).tint(accent_color()).track_color(Color::white(0.18)))
+            });
+            ui.ctx.access_label(r.id, tr(label));
+            right(ui, sub(b, b.width() - 70., 0., 40., 34.), &format!("{value:.0}%"), 13., Weight::Medium, MUTED);
+            if r.changed() {
+                *field(&mut self.extra.glass) = Some(value as u8)
+            }
+            // A drag is written down when it ends.
+            done |= r.released || r.changed() && !r.held;
+            if set.is_some() && icon(ui, (label, "reset"), sub(b, b.width() - 28., 3., 28., 28.), Icon::Undo, tr("Reset"), false) {
+                *field(&mut self.extra.glass) = None;
+                done = true
+            }
+        }
+        if before != self.extra.glass {
+            self.look = Look::of(Skin::Glass, &self.extra.glass);
+            ui.ctx.request_repaint()
+        }
+        if done {
+            self.save()
+        }
+    }
     fn color_settings(&mut self, ui: &mut Ui, query: &str) {
         let searching = !query.trim().is_empty();
         let base = css::base_active();
@@ -2100,6 +2180,19 @@ impl Desk {
         ui.ctx.access_label(r.id, label);
         r.changed()
     }
+}
+/// One line of the places. `label` is not translated yet.
+fn place(ui: &mut Ui, a: Rect, i: Icon, label: &'static str, on: bool) -> bool {
+    let (r, h) = hit(ui, label, a, tr(label));
+    let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
+    let down = press(ui, &r);
+    ui.painter().fill(a.shrink(down * 2.), 12., Color::white(0.07 * h * (1. - t)));
+    ui.painter().icon(vec2(a.left() + 22., a.center().y), 19. - down * 2., i, place_color(i, h, t));
+    text(ui, sub(a, 44., 0., a.width() - 52., a.height()), tr(label), 14.5, Weight::Semibold, muted_color().lerp(WHITE, h.max(t)));
+    r.clicked()
+}
+fn place_color(i: Icon, hover: f32, on: f32) -> Color {
+    if i == Icon::Heart { PINK } else { muted_color().lerp(WHITE, hover).lerp(accent_color(), on) }
 }
 /// Width of the control in most settings lines. Three choices next to each other need the lower
 /// limit. The label wraps then.

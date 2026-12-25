@@ -263,6 +263,7 @@ impl Desk {
         rustify_core::spclient::set_audio_quality(extra.audio_quality);
         let cached_access = extra.dj_access;
         let skin = extra.skin.unwrap_or_default();
+        let glass = extra.glass;
         let account = s.username().unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         let jobs = Jobs {
@@ -356,9 +357,9 @@ impl Desk {
             news: updater::News::startup(),
             v: View::default(),
             #[cfg(not(feature = "lab"))]
-            look: Look::of(skin),
+            look: Look::of(skin, &glass),
             #[cfg(feature = "lab")]
-            look: if skin == Skin::Glass { lab::look() } else { Look::of(skin) },
+            look: if skin == Skin::Glass { lab::look() } else { Look::of(skin, &glass) },
             #[cfg(feature = "lab")]
             lab: Default::default(),
         };
