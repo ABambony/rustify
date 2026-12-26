@@ -91,13 +91,41 @@ fn read_session(path: &Path) -> Option<StoredSession> {
 /// Reads a file of [`write_private`]. The flag is set when it is still plain text on a system
 /// that encrypts it.
 pub(crate) fn read_private<T: DeserializeOwned>(path: &Path) -> Result<(T, bool), SpotifyError> {
+    #[cfg(target_os = "ios")]
+    {
+        use security_framework::passwords::{generic_password, PasswordOptions};
+        let account = ios_account(path)?;
+        let bytes = generic_password(PasswordOptions::new_generic_password("io.github.davidonchik.Rustify", &account))
+            .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+        return Ok((serde_json::from_slice(&bytes)?, false));
+    }
+    #[cfg(not(target_os = "ios"))]
     let bytes = fs::read(path)?;
     #[cfg(windows)]
     return dpapi::decode(bytes);
     #[cfg(target_os = "macos")]
     return keychain::decode(bytes);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     Ok((serde_json::from_slice(&bytes)?, false))
+}
+
+#[cfg(target_os = "ios")]
+fn ios_account(path: &Path) -> Result<String, SpotifyError> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| SpotifyError::Io(std::io::Error::other("invalid keychain account path")))
+}
+
+#[cfg(target_os = "ios")]
+pub(crate) fn private_item_exists(path: &Path) -> Result<bool, SpotifyError> {
+    use security_framework::passwords::{generic_password, PasswordOptions};
+    let account = ios_account(path)?;
+    match generic_password(PasswordOptions::new_generic_password("io.github.davidonchik.Rustify", &account)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.code() == -25300 => Ok(false),
+        Err(error) => Err(SpotifyError::Io(std::io::Error::other(error.to_string()))),
+    }
 }
 
 static SESSION_WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -107,8 +135,28 @@ pub fn save_stored_session(session: &StoredSession) -> Result<(), SpotifyError> 
     write_private(&session_path(), session)
 }
 
+pub(crate) fn persist_username_for_session(refresh:&str,username:&str)->Result<(),SpotifyError>{
+    let _writer=SESSION_WRITER.lock().unwrap_or_else(|e|e.into_inner());
+    if let Some(mut stored)=read_session(&session_path()){
+        if stored.refresh_token==refresh&&stored.username.is_none(){
+            stored.username=Some(username.into());write_private(&session_path(),&stored)?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes a file only this user can read, encrypted where the system keeps a key for it.
 pub(crate) fn write_private(path: &Path, value: &impl Serialize) -> Result<(), SpotifyError> {
+    #[cfg(target_os = "ios")]
+    {
+        let account = ios_account(path)?;
+        let data = serde_json::to_vec(value)?;
+        security_framework::passwords::set_generic_password("io.github.davidonchik.Rustify", &account, &data)
+            .map_err(|e| SpotifyError::Io(std::io::Error::other(e.to_string())))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -116,7 +164,7 @@ pub(crate) fn write_private(path: &Path, value: &impl Serialize) -> Result<(), S
     let data = dpapi::encode(value)?;
     #[cfg(target_os = "macos")]
     let data = keychain::encode(value)?;
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
     let data = serde_json::to_vec_pretty(value)?;
     let tmp = path.with_extension("json.tmp");
     #[cfg(unix)]
@@ -137,6 +185,7 @@ pub(crate) fn write_private(path: &Path, value: &impl Serialize) -> Result<(), S
     fs::write(&tmp, &data)?;
     fs::rename(&tmp, path)?;
     Ok(())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -177,6 +226,16 @@ pub async fn refresh_stored_session() -> Result<StoredRefreshInfo, SpotifyError>
 pub fn logout() -> Result<(), SpotifyError> {
     let _writer = SESSION_WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let path = session_path();
+    #[cfg(target_os = "ios")]
+    {
+        let account = ios_account(&path)?;
+        return match security_framework::passwords::delete_generic_password("io.github.davidonchik.Rustify", &account) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == -25300 => Ok(()), // errSecItemNotFound
+            Err(e) => Err(SpotifyError::Io(std::io::Error::other(e.to_string()))),
+        };
+    }
+    #[cfg(not(target_os = "ios"))]
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -238,12 +297,11 @@ pub async fn start_device_login(scope: &str) -> Result<DeviceCode, SpotifyError>
         CLIENT_ID,
         form_encode(scope)
     );
-    let resp = client
+    let resp = crate::http_gate::send(client
         .post(DEVICE_AUTHORIZE_URL)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(body)
-        .send()
-        .await?;
+,crate::http_gate::Operation::Auth,false).await?;
     let status = resp.status().as_u16();
     let bytes = resp.bytes().await?;
     if status != 200 {
@@ -316,12 +374,11 @@ pub async fn poll_device_token(device_code: &str) -> Result<DevicePoll, SpotifyE
         form_encode(device_code),
         CLIENT_ID
     );
-    let resp = client
+    let resp = crate::http_gate::send(client
         .post(TOKEN_URL)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(body)
-        .send()
-        .await?;
+,crate::http_gate::Operation::Auth,false).await?;
     let status = resp.status().as_u16();
     let bytes = resp.bytes().await?;
     let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -482,20 +539,18 @@ mod tests {
 
 /// Best-effort lookup of the current account id (username).
 ///
-/// Tries the Web API `/v1/me` first, then falls back to the desktop spclient
-/// Liked Songs virtual playlist, whose `ownerUsername` is the signed-in account.
-/// The fallback keeps library loading working with desktop/device tokens even
-/// when `api.spotify.com` rate-limits this client.
+/// Tries the Web API first; a missing/unsupported response may use the existing
+/// library metadata route. A rate limit or exhausted quota is never a fallback signal.
 pub async fn fetch_current_username(access_token: &str) -> Option<String> {
     let client = crate::proxy::client_builder()
         .user_agent(SPOTIFY_USER_AGENT)
         .build()
         .ok()?;
-    if let Ok(resp) = client
+    let result = crate::http_gate::send(client
         .get("https://api.spotify.com/v1/me")
-        .bearer_auth(access_token)
-        .send()
-        .await
+        .bearer_auth(access_token),crate::http_gate::Operation::WebApi,false).await;
+    if matches!(&result,Err(SpotifyError::Status{status:429,..})) || result.as_ref().is_ok_and(|r|r.status().as_u16()==429){return None;}
+    if let Ok(resp) = result
     {
         if resp.status().is_success() {
             if let Ok(v) = resp.json::<Value>().await {
@@ -507,14 +562,16 @@ pub async fn fetch_current_username(access_token: &str) -> Option<String> {
             }
         }
     }
-    let resp = client
+    #[cfg(target_os="ios")]
+    return None;
+    #[cfg(not(target_os="ios"))]
+    {
+    let resp = crate::http_gate::send(client
         .get("https://spclient.wg.spotify.com/playlist/v2/playlist/37i9dQZF1F5p3rmiWPIYgZ?format=json")
         .bearer_auth(access_token)
         .header("Accept", "application/json")
         .header("App-Platform", "Win32")
-        .send()
-        .await
-        .ok()?;
+,crate::http_gate::Operation::Catalog,false).await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -523,6 +580,7 @@ pub async fn fetch_current_username(access_token: &str) -> Option<String> {
         .and_then(|x| x.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
+    }
 }
 
 pub(crate) fn form_encode(s: &str) -> String {

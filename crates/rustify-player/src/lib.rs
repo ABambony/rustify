@@ -13,7 +13,7 @@ use loader::{Load, Loaded, Loader};
 use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
-pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
+pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ, EQ_FILTER_Q}, Spectrum};
 use rustify_core::catalog::{self, Track};
 use rustify_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
 
@@ -110,6 +110,18 @@ pub struct UpcomingItem {
     pub track: Track,
 }
 
+/// Identity of a row from one specific displayed queue snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpcomingGuard {
+    pub generation: u64,
+    pub context_revision: u64,
+    pub upcoming_revision: u64,
+    pub index: usize,
+    pub source: UpcomingSource,
+    pub uri: String,
+}
+
+
 #[derive(Clone)]
 pub struct PlayerState {
     pub now_playing: Option<Track>,
@@ -164,6 +176,8 @@ pub struct PlayerState {
     pub audio_backend: &'static str,
     pub dj_level: f32,
     pub upcoming: Arc<Vec<UpcomingItem>>,
+    /// Changes when the published upcoming order/occurrences change.
+    pub upcoming_revision: u64,
 }
 
 impl Default for PlayerState {
@@ -206,6 +220,7 @@ impl Default for PlayerState {
             audio_backend: "",
             dj_level: 0.,
             upcoming: Arc::new(Vec::new()),
+            upcoming_revision: 0,
         }
     }
 }
@@ -246,10 +261,15 @@ pub enum PlayerCommand {
         tracks: Vec<Track>,
         start: usize,
     },
+    /// Atomically starts a context at an explicit source position (speech resume).
+    PlayContextAt { label: String, uri: String, tracks: Vec<Track>, start: usize, position_ms: u64 },
     PlayTrack(Track),
     Prefetch(String),
     TogglePause,
     SetPaused(bool),
+    /// Explicit mobile pause/resume belongs to one local playback occurrence.
+    SetPausedForGeneration { generation: u64, paused: bool, deadline: Instant,
+                             reply: std::sync::mpsc::Sender<Result<(), String>> },
     /// Loads the current track again for the streaming quality selected now.
     ReloadAudio,
     Transfer {
@@ -263,6 +283,9 @@ pub enum PlayerCommand {
     Next,
     Previous,
     SeekMs(u64),
+    /// A timeline/lyrics seek belongs to the exact displayed playback occurrence.
+    SeekForGeneration { generation: u64, position_ms: u64, deadline: Instant,
+                        reply: std::sync::mpsc::Sender<Result<(),String>> },
     SetAbRepeat { generation: u64, action: AbRepeatAction },
     SetVolume(f32),
     SetEqualizer {
@@ -283,6 +306,9 @@ pub enum PlayerCommand {
     /// How the songs of a context go over into each other, by the uris of the outgoing and the
     /// incoming one. An empty map turns it off.
     SetMix { context_uri: String, blends: HashMap<(String, String), Blend> },
+    /// Runtime planner that applies a transition only to the verified next occurrence.
+    SetUpcomingMix { context_uri: String, generation: u64, context_revision: u64,
+                     upcoming_revision: u64, from: String, next: UpcomingSource, to: String, blend: Blend },
     PreviewMix { songs: [(String, u64); 2], blend: Blend },
     /// Update an audible pair in place. Discard restores the saved blend without
     /// starting another audition.
@@ -308,10 +334,22 @@ pub enum PlayerCommand {
     PlayUpcoming(usize),
     /// Moves a track within the user queue, context order or autoplay tail.
     MoveUpcoming { from: usize, to: usize },
+    /// Mobile UI's exact occurrence guard, checked on the engine thread.
+    GuardedUpcoming {
+        from: UpcomingGuard,
+        to: Option<UpcomingGuard>,
+        deadline: Instant,
+        reply: std::sync::mpsc::Sender<Result<(), String>>,
+    },
+    /// Inserts a newly requested DJ set only into the context it replaced.
+    ReplaceDjContext { context_revision: u64, tracks: Vec<Track>, deadline: Instant,
+                       reply: std::sync::mpsc::Sender<Result<u64, String>> },
     AppendDj { revision: u64, tracks: Vec<Track> },
     SkipDjSpeech(bool),
     /// How fast podcasts are played.
     SetPace(f32),
+    SetPaceForGeneration { generation: u64, uri: String, pace: f32, deadline: Instant,
+                           reply: std::sync::mpsc::Sender<Result<(), String>> },
     Stop,
     /// Replaces the context/volume without starting playback (used for restore).
     Restore {
@@ -514,6 +552,7 @@ pub struct QueueModel {
     skip_dj_speech: bool,
     blocked_artists: HashSet<String>,
     mix_context: String,
+    mix_next: Option<(u64, usize, String, UpcomingSource, String)>,
     blends: HashMap<(String, String), Blend>,
 }
 
@@ -541,6 +580,7 @@ impl Default for QueueModel {
             skip_dj_speech: false,
             blocked_artists: HashSet::new(),
             mix_context: String::new(),
+            mix_next: None,
             blends: HashMap::new(),
         }
     }
@@ -916,6 +956,15 @@ impl QueueModel {
         if !self.auto_advance || self.repeat == RepeatMode::Track
             || self.blends.is_empty() || self.context_uri != self.mix_context {
             return None;
+        }
+        if let Some((revision, index, from, source, to)) = &self.mix_next {
+            let items = self.upcoming(64);
+            let next = items.iter().find(|i| i.track.is_playable())?;
+            if self.revision != *revision || self.context_index != *index || &current.uri != from ||
+                &next.source != source || &next.track.uri != to ||
+                !match source { UpcomingSource::Context(n) => *n == self.context_index + 1,
+                                UpcomingSource::Autoplay(_) => !self.shuffle,
+                                UpcomingSource::UserQueue(_) => false } { return None; }
         }
         let next = self.peek_next().filter(|t| t.narration.is_none())?;
         let blend = self.blends.get(&(current.uri.clone(), next.uri.clone()))?;
@@ -1532,8 +1581,18 @@ impl Engine {
     /// responsive. Returns `None` on stop/context change/error.
     fn wait_for_autoplay(&mut self) -> Option<Vec<Track>> {
         let started = Instant::now();
+        let mut ready: Option<Vec<Track>> = None;
         loop {
             while let Ok(cmd) = self.rx.try_recv() {
+                // There is no playable output to seek while recommendations load.
+                let cmd = match cmd {
+                    PlayerCommand::SeekForGeneration { reply, .. } => {
+                        let _ = reply.send(Err("Wait for the next track to load.".into()));
+                        continue;
+                    }
+                    cmd => cmd,
+                };
+                let Some(cmd) = self.resolve_guarded_command(cmd) else { continue; };
                 match cmd {
                     PlayerCommand::Stop => {
                         self.pending = None;
@@ -1550,7 +1609,16 @@ impl Engine {
                         self.publish();
                         return None;
                     }
-                    PlayerCommand::TogglePause => {}
+                    PlayerCommand::TogglePause => {
+                        self.state.paused = !self.state.paused;
+                        self.state.audio_loading = !self.state.paused;
+                        self.publish();
+                    }
+                    PlayerCommand::SetPaused(paused) => {
+                        self.state.paused = paused;
+                        self.state.audio_loading = !paused;
+                        self.publish();
+                    }
                     other => {
                         let changes = self.apply_meta_command(other);
                         if changes {
@@ -1564,27 +1632,33 @@ impl Engine {
                     }
                 }
             }
-            let result = match self.autoplay.as_ref() {
-                Some(job) => match job.rx.try_recv() {
-                    Ok(res) => Some(res),
-                    Err(TryRecvError::Empty) => None,
-                    Err(TryRecvError::Disconnected) => {
-                        Some(Err("autoplay worker stopped".to_string()))
-                    }
-                },
-                None => return None,
-            };
-            if let Some(res) = result {
-                self.autoplay = None;
-                return match res {
-                    Ok(tracks) if !tracks.is_empty() => Some(tracks),
-                    _ => None,
-                };
-            }
-            if started.elapsed() > Duration::from_secs(20) {
+            if !self.can_autoplay() {
                 self.autoplay = None;
                 return None;
             }
+            if ready.is_none() {
+                let result = match self.autoplay.as_ref() {
+                    Some(job) => match job.rx.try_recv() {
+                        Ok(res) => Some(res),
+                        Err(TryRecvError::Empty) => None,
+                        Err(TryRecvError::Disconnected) => Some(Err("autoplay worker stopped".to_string())),
+                    },
+                    None => return None,
+                };
+                if let Some(res) = result {
+                    self.autoplay = None;
+                    ready = match res {
+                        Ok(tracks) if !tracks.is_empty() => Some(tracks),
+                        _ => return None,
+                    };
+                } else if started.elapsed() > Duration::from_secs(20) {
+                    self.autoplay = None;
+                    return None;
+                }
+            }
+            // A fetched continuation waits without opening an audio output
+            // while paused, until Play resumes it or another command replaces it.
+            if ready.is_some() && !self.state.paused { return ready.take(); }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -1645,7 +1719,12 @@ impl Engine {
         self.state.before_suggested = before.map(|i| self.queue.context_tracks[i].uri.clone());
         self.state.repeat = self.queue.repeat;
         self.state.auto_advance = self.queue.auto_advance;
-        self.state.upcoming = Arc::new(self.queue.upcoming(64));
+        let upcoming = self.queue.upcoming(64);
+        // Every queue synchronization follows an engine command or transition,
+        // not presentation polling. Even an identical-URI occurrence swap or
+        // a duplicate pushed into a full 64-row window must stale old guards.
+        self.state.upcoming_revision = self.state.upcoming_revision.wrapping_add(1);
+        self.state.upcoming = Arc::new(upcoming);
         self.refresh_duration();
     }
 
@@ -2136,8 +2215,11 @@ impl Engine {
         }
         if let Some(ms) = self.pending_seek.take() {
             let target = ms.min(duration_ms);
+            // A resume position is an intent until the decoder seeks. Do
+            // not publish it as heard when the output refused the operation.
             let _ = player.seek_ms(target);
-            self.state.position_ms = target;
+            let actual = player.position_ms();
+            self.state.position_ms = if duration_ms > 0 { actual.min(duration_ms) } else { actual };
         }
         self.publish();
         self.player = Some(player);
@@ -2166,6 +2248,119 @@ impl Engine {
         track
     }
 
+    fn seek_request(cmd: PlayerCommand) -> (u64, Option<std::sync::mpsc::Sender<Result<(), String>>>) {
+        match cmd {
+            PlayerCommand::SeekMs(ms) => (ms, None),
+            PlayerCommand::SeekForGeneration { position_ms, reply, .. } => (position_ms, Some(reply)),
+            _ => unreachable!("not a seek request"),
+        }
+    }
+
+    fn finish_seek(reply: Option<std::sync::mpsc::Sender<Result<(), String>>>, result: Result<(), String>) {
+        if let Some(reply) = reply { let _ = reply.send(result); }
+    }
+
+    /// Publish the actual driver position before acknowledging the request.
+    /// A rejected seek is a transport failure, not a new playback timestamp.
+    fn finish_active_seek(&mut self, actual_ms: u64, result: Result<(), String>,
+                           reply: Option<std::sync::mpsc::Sender<Result<(), String>>>) {
+        if result.is_err() && self.state.ab_repeat != AbRepeat::Off {
+            self.state.ab_repeat.clear();
+            self.refresh_duration();
+        }
+        self.state.position_ms = if self.state.duration_ms > 0 { actual_ms.min(self.state.duration_ms) } else { actual_ms };
+        self.publish();
+        Self::finish_seek(reply, result.map_err(|e| format!("Could not seek: {e}")));
+    }
+
+    fn resolve_guarded_command(&mut self, cmd: PlayerCommand) -> Option<PlayerCommand> {
+        let (from, to, reply) = match cmd {
+            PlayerCommand::SeekForGeneration { generation, position_ms, deadline, reply } => {
+                // A command queued during a transition must not seek its replacement,
+                // including two playback occurrences with the same URI.
+                if Instant::now() >= deadline || generation != self.state.playback_generation ||
+                    self.pending.is_some() || self.state.now_playing.is_none() {
+                    let _ = reply.send(Err("The current track changed. Try seeking again.".into()));
+                    return None;
+                }
+                // Retain the reply until an active output reports its actual
+                // seek result. Idle/loading handlers acknowledge only the
+                // pending position they have accepted for that occurrence.
+                return Some(PlayerCommand::SeekForGeneration { generation, position_ms, deadline, reply });
+            }
+            PlayerCommand::SetPausedForGeneration { generation, paused, deadline, reply } => {
+                if Instant::now() >= deadline || generation != self.state.playback_generation ||
+                    self.pending.is_some() || self.state.now_playing.is_none() {
+                    let _ = reply.send(Err("Local playback changed; ignored stale command.".into()));
+                    return None;
+                }
+                // Acknowledge admission and immediately dispatch to the existing
+                // active/loading/idle pause handler on this same engine thread.
+                return reply.send(Ok(())).ok().map(|_| PlayerCommand::SetPaused(paused));
+            }
+            PlayerCommand::SetPaceForGeneration { generation, uri, pace, deadline, reply } => {
+                if Instant::now() >= deadline || generation != self.state.playback_generation ||
+                    self.pending.is_some() || !pace.is_finite() || !(0.5..=3.).contains(&pace) ||
+                    !self.state.now_playing.as_ref().is_some_and(|t| is_speech(t) && t.uri == uri) {
+                    let _ = reply.send(Err("Episode speed is available only on the current local episode.".into()));
+                    return None;
+                }
+                return reply.send(Ok(())).ok().map(|_| PlayerCommand::SetPace(pace));
+            }
+            PlayerCommand::ReplaceDjContext { context_revision, tracks, deadline, reply } => {
+                if Instant::now() >= deadline || context_revision != self.queue.revision ||
+                    !tracks.iter().any(Track::is_playable) {
+                    let _ = reply.send(Err("DJ request cancelled".into()));
+                    return None;
+                }
+                // The following PlayContext is consumed immediately, on this
+                // thread, and increments the revision exactly once.
+                let revision = self.queue.revision.wrapping_add(1);
+                return reply.send(Ok(revision)).ok().map(|_| PlayerCommand::PlayContext {
+                    label: "DJ".into(), uri: rustify_core::dj::URI.into(), tracks, start: 0
+                });
+            }
+            PlayerCommand::GuardedUpcoming { from, to, deadline, reply } => {
+                if Instant::now() >= deadline {
+                    let _ = reply.send(Err("Queue command expired. Refresh the queue.".into()));
+                    return None;
+                }
+                (from, to, reply)
+            },
+            other => return Some(other),
+        };
+        // Validate and mutate on this player engine thread. No stale HTTP/UI
+        // snapshot or duplicate URI can silently choose a different occurrence.
+        let items = self.queue.upcoming(64);
+        let valid = |guard: &UpcomingGuard| {
+            guard.generation == self.state.playback_generation &&
+                guard.context_revision == self.state.context_revision &&
+                guard.upcoming_revision == self.state.upcoming_revision &&
+                items.get(guard.index).is_some_and(|e| e.source == guard.source && e.track.uri == guard.uri)
+        };
+        if !valid(&from) || to.as_ref().is_some_and(|g| !valid(g)) {
+            let _ = reply.send(Err("The queue changed. Choose the current item again.".into()));
+            return None;
+        }
+        if let Some(to) = to {
+            if from.index == to.index || std::mem::discriminant(&from.source) != std::mem::discriminant(&to.source) ||
+                !self.queue.move_upcoming(from.index, to.index) {
+                let _ = reply.send(Err("That queue move is unavailable.".into()));
+                return None;
+            }
+            self.sync_queue_state();
+            self.publish();
+            let _ = reply.send(Ok(()));
+            None
+        } else {
+            if !items[from.index].track.is_playable() {
+                let _ = reply.send(Err("That item cannot be played.".into()));
+                return None;
+            }
+            reply.send(Ok(())).ok().map(|_| PlayerCommand::PlayUpcoming(from.index))
+        }
+    }
+
     /// Drains commands while a track is loading. Returns `true` if the current
     /// load was superseded by a new playback request or a stop.
     fn drain_during_load(&mut self) -> bool {
@@ -2173,6 +2368,7 @@ impl Engine {
         // The track that was paused before it started.
         let mut held: Option<Track> = None;
         while let Ok(cmd) = self.rx.try_recv() {
+            let Some(cmd) = self.resolve_guarded_command(cmd) else { continue; };
             self.before_command(&cmd);
             match cmd {
                 PlayerCommand::PlayContext {
@@ -2190,6 +2386,24 @@ impl Engine {
                     if let Some(t) = self.queue.current_track() {
                         self.pending = Some(t);
                         self.pending_seek = None;
+                        interrupted = true;
+                    }
+                }
+                PlayerCommand::PlayContextAt {
+                    label,
+                    uri,
+                    tracks,
+                    start, position_ms,
+                } => {
+                    self.queue.set_context(label, uri, tracks, start);
+                    self.autoplay = None;
+                    self.autoplay_suppress = None;
+                    self.auto_skips = 0;
+                    self.pending_auto = false;
+                    self.sync_queue_state();
+                    if let Some(t) = self.queue.current_track() {
+                        self.pending = Some(t);
+                        self.pending_seek = self.pending.as_ref().map(|t| position_ms.min(t.duration_ms));
                         interrupted = true;
                     }
                 }
@@ -2283,8 +2497,10 @@ impl Engine {
                     self.publish();
                     interrupted = true;
                 }
-                PlayerCommand::SeekMs(ms) => {
+                cmd @ (PlayerCommand::SeekMs(_) | PlayerCommand::SeekForGeneration { .. }) => {
+                    let (ms, reply) = Self::seek_request(cmd);
                     self.pending_seek = Some(ms);
+                    Self::finish_seek(reply, Ok(()));
                 }
                 other => {
                     self.apply_meta_command(other);
@@ -2406,9 +2622,23 @@ impl Engine {
                 // NaN equals nothing, so it would look like a change all the time.
                 blends.values_mut().filter(|b| b.speed.is_nan()).for_each(|b| b.speed = 1.);
                 self.queue.mix_context = context_uri;
+                self.queue.mix_next = None;
                 self.queue.blends = blends;
                 if self.refresh_duration() {
                     self.publish();
+                }
+            }
+            PlayerCommand::SetUpcomingMix { context_uri, generation, context_revision, upcoming_revision, from, next, to, mut blend } => {
+                if generation == self.state.playback_generation && context_revision == self.queue.revision &&
+                    upcoming_revision == self.state.upcoming_revision && context_uri == self.queue.context_uri &&
+                    self.state.now_playing.as_ref().is_some_and(|t| t.uri == from) &&
+                    self.queue.upcoming(64).iter().find(|i| i.track.is_playable())
+                        .is_some_and(|i| i.source == next && i.track.uri == to) {
+                    if blend.speed.is_nan() { blend.speed = 1.; }
+                    self.queue.mix_context = context_uri;
+                    self.queue.mix_next = Some((context_revision, self.queue.context_index, from.clone(), next, to.clone()));
+                    self.queue.blends = HashMap::from([((from, to), blend)]);
+                    if self.refresh_duration() { self.publish(); }
                 }
             }
             PlayerCommand::SetAutoAdvance(on) => {
@@ -2453,6 +2683,22 @@ impl Engine {
                 self.pending_seek = None;
                 return true;
             }
+            PlayerCommand::PlayContextAt {
+                label,
+                uri,
+                tracks,
+                start, position_ms,
+            } => {
+                self.queue.set_context(label, uri, tracks, start);
+                self.autoplay = None;
+                self.autoplay_suppress = None;
+                self.auto_skips = 0;
+                self.pending_auto = false;
+                self.sync_queue_state();
+                self.pending = self.queue.current_track();
+                self.pending_seek = self.pending.as_ref().map(|t| position_ms.min(t.duration_ms));
+                return true;
+            }
             PlayerCommand::PlayTrack(t) => {
                 self.queue.set_single(t.clone());
                 self.autoplay = None;
@@ -2484,6 +2730,11 @@ impl Engine {
                     return true;
                 }
             }
+            // Every dispatch boundary resolves these before reaching this match.
+            PlayerCommand::GuardedUpcoming { .. } | PlayerCommand::SeekForGeneration { .. } |
+            PlayerCommand::SetPausedForGeneration { .. } | PlayerCommand::SetPaceForGeneration { .. } |
+            PlayerCommand::ReplaceDjContext { .. } =>
+                unreachable!("guard must be resolved on receipt"),
             PlayerCommand::PlayUpcoming(i) => {
                 if let Some(t) = self.queue.select_upcoming(i) {
                     self.sync_queue_state();
@@ -2600,7 +2851,6 @@ impl Engine {
                         return;
                     }
                 };
-                self.before_command(&cmd);
                 if self.follow_blend() {
                     duration_ms = self
                         .state
@@ -2609,6 +2859,8 @@ impl Engine {
                         .map_or(duration_ms, |t| if t.duration_ms > 0 { t.duration_ms } else { self.player.as_ref().map_or(duration_ms, |p| p.total_ms()) });
                     warmed = false;
                 }
+                let Some(cmd) = self.resolve_guarded_command(cmd) else { continue; };
+                self.before_command(&cmd);
                 match cmd {
                     PlayerCommand::SetPaused(paused) => {
                         if let Some(player) = self.player.as_ref() {
@@ -2656,7 +2908,8 @@ impl Engine {
                             }
                         }
                     }
-                    PlayerCommand::SeekMs(ms) => {
+                    cmd @ (PlayerCommand::SeekMs(_) | PlayerCommand::SeekForGeneration { .. }) => {
+                        let (ms, reply) = Self::seek_request(cmd);
                         let target = self.state.ab_repeat.seek_target(ms.min(self.state.duration_ms).min(duration_ms));
                         if target == self.state.duration_ms && target < duration_ms && self.state.ab_repeat == AbRepeat::Off {
                             if let Some((_, blend)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_blend(t)) {
@@ -2664,21 +2917,19 @@ impl Engine {
                                     self.pending = Some(next);
                                     self.pending_seek = Some(blend.enter_ms);
                                     self.sync_queue_state();
+                                    Self::finish_seek(reply, Ok(()));
                                     self.fade_player();
                                     return;
                                 }
                             }
                         }
-                        if let Some(player) = self.player.as_ref() {
-                            if player.seek_ms(target).is_err() && self.state.ab_repeat != AbRepeat::Off {
-                                self.state.ab_repeat.clear();
-                                self.refresh_duration();
-                                self.publish();
-                                continue;
-                            }
-                        }
-                        self.state.position_ms = target;
-                        self.publish();
+                        let (result, actual) = if let Some(player) = self.player.as_ref() {
+                            let result = player.seek_ms(target);
+                            (result, player.position_ms())
+                        } else {
+                            (Err("audio output unavailable".into()), self.state.position_ms)
+                        };
+                        self.finish_active_seek(actual, result, reply);
                     }
                     PlayerCommand::Stop => {
                         self.stop_requested = true;
@@ -2984,6 +3235,7 @@ impl Engine {
                     let Ok(cmd) = self.rx.recv() else { return };
                     cmd
                 };
+                let Some(command) = self.resolve_guarded_command(command) else { continue; };
                 self.before_command(&command);
                 match command {
                     PlayerCommand::TogglePause => {
@@ -2996,21 +3248,24 @@ impl Engine {
                         self.pending_auto = false;
                         continue;
                     }
-                    PlayerCommand::SeekMs(ms) if self.state.paused => {
-                        self.state.position_ms = ms.min(self.state.duration_ms);
-                        self.pending_seek = Some(self.state.position_ms);
-                        self.publish();
-                        continue;
-                    }
-                    PlayerCommand::SeekMs(ms) => {
-                        // If a track is loaded but currently idle (e.g. finished),
-                        // restart it from the requested position.
-                        if let Some(track) = self.state.now_playing.clone() {
+                    cmd @ (PlayerCommand::SeekMs(_) | PlayerCommand::SeekForGeneration { .. }) => {
+                        let (ms, reply) = Self::seek_request(cmd);
+                        if self.state.paused {
+                            self.state.position_ms = ms.min(self.state.duration_ms);
+                            self.pending_seek = Some(self.state.position_ms);
+                            self.publish();
+                            Self::finish_seek(reply, Ok(()));
+                        } else if let Some(track) = self.state.now_playing.clone() {
+                            // A finished track may be restarted at this pending
+                            // position; the new output reports the actual one.
                             self.pending = Some(track);
                             self.pending_seek = Some(ms);
+                            self.auto_skips = 0;
+                            self.pending_auto = false;
+                            Self::finish_seek(reply, Ok(()));
+                        } else {
+                            Self::finish_seek(reply, Err("No current track to seek.".into()));
                         }
-                        self.auto_skips = 0;
-                        self.pending_auto = false;
                         continue;
                     }
                     PlayerCommand::ReloadAudio => {
@@ -4090,6 +4345,234 @@ mod blends {
         assert!(!shared.lock().unwrap().playing);
         drop(commands);
         idle.join().unwrap();
+    }
+
+    #[test]
+    fn speech_context_resumes_atomically_during_loading() {
+        let (mut engine, tx, _load) = loading();
+        let mut episode = track("episode");
+        episode.uri = "spotify:episode:synthetic".into();
+        episode.duration_ms = 90_000;
+        tx.send(PlayerCommand::PlayContextAt { label: "Synthetic".into(), uri: "spotify:show:synthetic".into(),
+            tracks: vec![episode.clone()], start: 0, position_ms: 12_345 }).unwrap();
+        assert!(engine.drain_during_load());
+        assert_eq!(engine.pending.as_ref().unwrap().uri, episode.uri);
+        assert_eq!(engine.pending_seek, Some(12_345));
+    }
+
+    #[test]
+    fn guarded_seek_never_targets_the_new_occurrence() {
+        let (mut engine, _tx) = engine();
+        engine.begin_track(track("one"));
+        let generation = engine.state.playback_generation;
+        engine.begin_track(track("one")); // same URI, different playback
+        let issue = |engine: &mut Engine, generation| {
+            let (reply, rx) = std::sync::mpsc::channel();
+            let cmd = engine.resolve_guarded_command(PlayerCommand::SeekForGeneration { generation, position_ms: 34_567,
+                deadline: Instant::now() + Duration::from_secs(2), reply });
+            (cmd, rx)
+        };
+        let (cmd, result) = issue(&mut engine, generation);
+        assert!(cmd.is_none() && result.recv().unwrap().is_err());
+        let current = engine.state.playback_generation;
+        let (cmd, result) = issue(&mut engine, current);
+        assert!(matches!(&cmd, Some(PlayerCommand::SeekForGeneration { position_ms: 34_567, .. })));
+        assert!(matches!(result.try_recv(), Err(TryRecvError::Empty)), "guard alone must not acknowledge");
+        let (target, reply) = Engine::seek_request(cmd.unwrap());
+        engine.state.duration_ms = 100_000;
+        engine.finish_active_seek(target, Ok(()), reply);
+        assert!(result.recv().unwrap().is_ok());
+        assert_eq!(engine.state.position_ms, target);
+        engine.pending = Some(track("other"));
+        let (cmd, result) = issue(&mut engine, current);
+        assert!(cmd.is_none() && result.recv().unwrap().is_err());
+    }
+
+    #[test]
+    fn failed_active_seek_reports_only_the_heard_position_and_error() {
+        let (mut engine, _tx) = engine();
+        engine.state.duration_ms = 90_000;
+        engine.state.position_ms = 11_000;
+        engine.state.playing = true;
+        let (reply, rx) = mpsc::channel();
+        // Synthetic output failure: a requested 70s seek was refused and the
+        // actual output continued from 11.3s. No real audio device is involved.
+        engine.finish_active_seek(11_300, Err("synthetic decoder refusal".into()), Some(reply));
+        assert!(rx.recv().unwrap().unwrap_err().contains("synthetic decoder refusal"));
+        assert_eq!(engine.state.position_ms, 11_300);
+        assert_eq!(engine.shared.lock().unwrap().position_ms, 11_300);
+        assert!(engine.state.playing && engine.state.error.is_none());
+        // Success also publishes the driver's actual value, including clamp.
+        let (reply, rx) = mpsc::channel();
+        engine.finish_active_seek(89_999, Ok(()), Some(reply));
+        assert!(rx.recv().unwrap().is_ok());
+        assert_eq!(engine.state.position_ms, 89_999);
+    }
+
+    #[test]
+    fn timed_out_queue_move_and_identical_occurrence_reorder_never_apply_stale() {
+        let (mut engine, _tx) = engine();
+        engine.queue.set_context("list".into(), "test:context".into(), vec![track("current"), track("same"), track("same")], 0);
+        engine.sync_queue_state();
+        let guard = |engine: &Engine, index: usize| {
+            let item = &engine.state.upcoming[index];
+            UpcomingGuard { generation: engine.state.playback_generation, context_revision: engine.state.context_revision,
+                upcoming_revision: engine.state.upcoming_revision, index, source: item.source, uri: item.track.uri.clone() }
+        };
+        let from = guard(&engine, 0); let to = guard(&engine, 1);
+        let deadline = Instant::now();
+        let (reply, rx) = mpsc::channel();
+        engine.resolve_guarded_command(PlayerCommand::GuardedUpcoming { from: from.clone(), to: Some(to.clone()), deadline, reply });
+        assert!(rx.recv().unwrap().is_err());
+        assert_eq!(engine.state.upcoming_revision, from.upcoming_revision);
+        let (reply, rx) = mpsc::channel();
+        engine.resolve_guarded_command(PlayerCommand::GuardedUpcoming { from: from.clone(), to: Some(to), deadline: Instant::now()+Duration::from_secs(2), reply });
+        assert!(rx.recv().unwrap().is_ok());
+        assert_ne!(engine.state.upcoming_revision, from.upcoming_revision);
+        let (reply, rx) = mpsc::channel();
+        assert!(engine.resolve_guarded_command(PlayerCommand::GuardedUpcoming { from, to: None, deadline: Instant::now()+Duration::from_secs(2), reply }).is_none());
+        assert!(rx.recv().unwrap().is_err());
+    }
+
+    #[test]
+    fn explicit_local_pause_rejects_stale_pending_or_expired_occurrences() {
+        let (mut engine, tx, _load) = loading();
+        let old = engine.state.playback_generation;
+        // Same URI playing again is a different occurrence.
+        engine.begin_track(track("a"));
+        let current = engine.state.playback_generation;
+        let issue = |generation, paused, deadline| {
+            let (reply, rx) = mpsc::channel();
+            tx.send(PlayerCommand::SetPausedForGeneration { generation, paused, deadline, reply }).unwrap();
+            rx
+        };
+        let future = || Instant::now() + Duration::from_secs(2);
+        let rx = issue(old, true, future());
+        assert!(!engine.drain_during_load());
+        assert!(rx.recv().unwrap().is_err() && !engine.state.paused);
+        let rx = issue(current, true, Instant::now());
+        assert!(!engine.drain_during_load());
+        assert!(rx.recv().unwrap().is_err() && !engine.state.paused);
+        let rx = issue(current, true, future());
+        assert!(engine.drain_during_load());
+        assert!(rx.recv().unwrap().is_ok() && engine.state.paused);
+
+        // A queued Next has set pending but has not published a new generation.
+        engine.pending = Some(track("b"));
+        let (reply, rx) = mpsc::channel();
+        assert!(engine.resolve_guarded_command(PlayerCommand::SetPausedForGeneration {
+            generation: current, paused: false, deadline: future(), reply
+        }).is_none());
+        assert!(rx.recv().unwrap().is_err());
+        assert!(engine.state.paused);
+
+        // A caller that timed out/dropped its reply cannot apply a late action.
+        engine.pending = None;
+        let (reply, rx) = mpsc::channel();
+        drop(rx);
+        assert!(engine.resolve_guarded_command(PlayerCommand::SetPausedForGeneration {
+            generation: current, paused: false, deadline: future(), reply
+        }).is_none());
+        assert!(engine.state.paused);
+    }
+
+    #[test]
+    fn pace_and_dj_replacement_are_bound_to_engine_generation() {
+        let (mut engine, _tx) = engine();
+        let mut episode = track("spoken");
+        episode.uri = "spotify:episode:synthetic".into();
+        engine.begin_track(episode.clone());
+        let old = engine.state.playback_generation;
+        engine.begin_track(episode.clone());
+        let ask_pace = |engine: &mut Engine, generation| {
+            let (reply, rx) = mpsc::channel();
+            let command = engine.resolve_guarded_command(PlayerCommand::SetPaceForGeneration {
+                generation, uri: episode.uri.clone(), pace: 1.75, deadline: Instant::now()+Duration::from_secs(2), reply
+            });
+            (command, rx.recv().unwrap())
+        };
+        let (command, result) = ask_pace(&mut engine, old);
+        assert!(command.is_none() && result.is_err());
+        let current = engine.state.playback_generation;
+        let (command, result) = ask_pace(&mut engine, current);
+        assert!(result.is_ok());
+        engine.apply_meta_command(command.unwrap());
+        assert_eq!(engine.state.speed(), 1.75);
+        engine.begin_track(track("next"));
+        assert_eq!(engine.state.speed(), 1.0);
+        engine.queue.set_context("other".into(), "test:context".into(), vec![track("next")], 0);
+        engine.sync_queue_state();
+        let revision = engine.queue.revision;
+        let (reply, rx) = mpsc::channel();
+        assert!(engine.resolve_guarded_command(PlayerCommand::ReplaceDjContext {
+            context_revision: revision.wrapping_sub(1), tracks: vec![track("synthetic")],
+            deadline: Instant::now()+Duration::from_secs(2), reply
+        }).is_none());
+        assert!(rx.recv().unwrap().is_err());
+        let (reply, rx) = mpsc::channel();
+        let command = engine.resolve_guarded_command(PlayerCommand::ReplaceDjContext {
+            context_revision: revision, tracks: vec![track("synthetic")],
+            deadline: Instant::now()+Duration::from_secs(2), reply
+        }).unwrap();
+        let expected = rx.recv().unwrap().unwrap();
+        assert!(engine.apply_meta_command(command));
+        assert_eq!(engine.queue.revision, expected);
+        assert_eq!(engine.queue.context_uri, rustify_core::dj::URI);
+    }
+
+    #[test]
+    fn a_paused_autoplay_wait_holds_the_ready_continuation_until_play() {
+        let (mut engine, tx) = engine();
+        engine.state.now_playing = Some(track("ending"));
+        engine.state.audio_loading = true;
+        let shared = engine.shared.clone();
+        let (source, received) = mpsc::channel();
+        engine.autoplay = Some(AutoplayJob { key: ("synthetic".into(), "ending".into()), rx: received });
+        source.send(Ok(vec![track("continuation")])).unwrap();
+        tx.send(PlayerCommand::TogglePause).unwrap();
+        let (result, done) = mpsc::channel();
+        let worker = std::thread::spawn(move || { let _ = result.send(engine.wait_for_autoplay()); });
+        let start = Instant::now();
+        while !shared.lock().unwrap().paused {
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(done.try_recv(), Err(TryRecvError::Empty)));
+        assert!(!shared.lock().unwrap().is_on());
+        tx.send(PlayerCommand::SetPaused(false)).unwrap();
+        let tracks = done.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        assert_eq!(tracks[0].title, "continuation");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn guarded_queue_rejects_stale_and_cross_source_occurrences() {
+        let (mut engine, _tx) = engine();
+        engine.queue.set_context("list".into(), "test:context".into(), vec![track("a"), track("dup"), track("b")], 0);
+        engine.queue.up_next = vec![track("dup"), track("queued")];
+        engine.sync_queue_state();
+        fn guard(engine:&Engine, index:usize) -> UpcomingGuard {
+            let item = &engine.state.upcoming[index];
+            UpcomingGuard { generation: engine.state.playback_generation, context_revision: engine.state.context_revision,
+                upcoming_revision: engine.state.upcoming_revision, index, source: item.source, uri: item.track.uri.clone() }
+        }
+        let (reply, rx) = std::sync::mpsc::channel();
+        let stale = guard(&engine, 0);
+        let opposite = guard(&engine, 2);
+        assert!(engine.resolve_guarded_command(PlayerCommand::GuardedUpcoming { from: stale.clone(), to: Some(opposite), deadline: Instant::now() + Duration::from_secs(2), reply }).is_none());
+        assert!(rx.recv().unwrap().is_err());
+        let (reply, rx) = std::sync::mpsc::channel();
+        let to = guard(&engine, 1);
+        assert!(engine.resolve_guarded_command(PlayerCommand::GuardedUpcoming { from: stale.clone(), to: Some(to), deadline: Instant::now() + Duration::from_secs(2), reply }).is_none());
+        assert!(rx.recv().unwrap().is_ok());
+        assert_eq!(engine.queue.up_next[0].title, "queued");
+        let (reply, rx) = std::sync::mpsc::channel();
+        assert!(engine.resolve_guarded_command(PlayerCommand::GuardedUpcoming { from: stale, to: None, deadline: Instant::now() + Duration::from_secs(2), reply }).is_none());
+        assert!(rx.recv().unwrap().is_err());
+        let (reply, rx) = std::sync::mpsc::channel();
+        let current = guard(&engine, 2);
+        assert!(matches!(engine.resolve_guarded_command(PlayerCommand::GuardedUpcoming { from: current, to: None, deadline: Instant::now() + Duration::from_secs(2), reply }), Some(PlayerCommand::PlayUpcoming(2))));
+        assert!(rx.recv().unwrap().is_ok());
     }
 
     #[test]

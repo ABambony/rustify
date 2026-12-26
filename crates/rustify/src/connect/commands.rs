@@ -114,73 +114,28 @@ impl Selection {
                 .queue
                 .tracks
                 .iter()
-                .filter(|t| t.uri.starts_with("spotify:track:") && item(&t.uri))
-                .take(20)
+                .filter(|t| item(&t.uri))
                 .map(|t| t.uri.clone())
                 .collect(),
             ..Default::default()
         })
     }
 
-    fn cached_transfer(&self, jobs: &Jobs, cluster: Option<&ClusterView>) -> Option<PlayerCommand> {
-        let current = {
-            let cache = jobs.tracks.lock().ok()?;
-            cache.get(&self.uri).cloned()?
-        };
-        let mut tracks = vec![current.clone()];
-        let mut seen = std::collections::HashSet::from([self.uri.clone()]);
-        let upcoming = cluster
-            .into_iter()
-            .flat_map(|c| c.player.next.iter().map(|t| t.uri.as_str()))
-            .chain(self.queue.iter().map(String::as_str));
-        let cache = jobs.tracks.lock().ok()?;
-        for uri in upcoming {
-            if item(uri) && seen.insert(uri.to_string()) {
-                if let Some(track) = cache.get(uri) {
-                    tracks.push(track.clone());
-                }
-            }
-        }
-        let label = cluster
-            .and_then(|c| {
-                ["context_description", "context_title"]
-                    .into_iter()
-                    .find_map(|k| {
-                        c.player
-                            .context_metadata
-                            .get(k)
-                            .or_else(|| c.player.page_metadata.get(k))
-                            .filter(|s| !s.is_empty())
-                    })
-                    .cloned()
-            })
-            .unwrap_or_else(|| {
-                if self.context == self.uri {
-                    current.title.clone()
-                } else {
-                    "Connect".into()
-                }
-            });
-        let context = if self.context.starts_with("spotify:")
-            && !self.context.starts_with("spotify:local")
-        {
-            self.context.clone()
-        } else {
-            self.uri.clone()
-        };
-        let position = if current.duration_ms > 0 {
-            self.position.min(current.duration_ms.saturating_sub(1))
-        } else {
-            self.position
-        };
-        Some(PlayerCommand::Transfer {
-            label,
-            uri: context,
-            tracks,
-            index: 0,
-            position_ms: position,
-            paused: self.paused,
-        })
+    fn cached_transfer(&self,jobs:&Jobs,cluster:Option<&ClusterView>)->Option<(PlayerCommand,Vec<Track>)>{
+        let cache=jobs.tracks.lock().ok()?;
+        self.cached_transfer_from(&cache,cluster)
+    }
+
+    fn cached_transfer_from(&self,cache:&HashMap<String,Track>,cluster:Option<&ClusterView>)->Option<(PlayerCommand,Vec<Track>)>{
+        // A cache of the current URI and a window of upcoming tracks is not
+        // proof of a complete album/playlist. Only optimize an explicit
+        // standalone track/episode; never collapse repeated queue entries.
+        if self.context!=self.uri||!item(&self.uri)||self.index.is_some_and(|i|i!=0){return None;}
+        if cluster.is_some_and(|c|c.player.context_uri!=self.uri&&!c.player.context_uri.is_empty()){return None;}
+        let current=cache.get(&self.uri).filter(|t|t.playable)?.clone();
+        let queue=self.queue.iter().map(|uri|cache.get(uri).filter(|t|t.playable).cloned()).collect::<Option<Vec<_>>>()?;
+        let position=self.position.min(current.duration_ms.saturating_sub(1));
+        Some((PlayerCommand::Transfer{label:current.title.clone(),uri:self.uri.clone(),tracks:vec![current],index:0,position_ms:position,paused:self.paused},queue))
     }
 
     fn select(&self, page: &Page) -> Option<PlayerCommand> {
@@ -196,20 +151,23 @@ impl Selection {
             page.playback()?
         };
         let asked = !self.uri.is_empty() || !self.uid.is_empty() || self.index.is_some();
-        let uid_index = match page {
-            Page::List(p) if !self.uid.is_empty() => p.uids.iter().position(|u| u == &self.uid),
-            _ => None,
+        let uid_index=match page {
+            Page::List(p) if !self.uid.is_empty()&&!p.uids.is_empty()=>p.uids.iter().position(|u|u==&self.uid),
+            _=>None,
         };
-        let requested = uid_index.or(self.index).unwrap_or_default();
-        let index =
-            if !asked {
-                // A whole album or playlist starts with the first song that can be played.
-                tracks.iter().position(|t| item(&t.uri) && t.playable)?
-            } else if !self.uri.is_empty() && tracks.get(requested).is_none_or(|t| t.uri != self.uri) {
-                tracks.iter().position(|t| t.uri == self.uri)?
-            } else {
-                requested
-            };
+        // An explicit selector must identify the same occurrence, not merely
+        // the first copy of its URI in a duplicate-containing context.
+        if let (Some(uid),Some(index))=(uid_index,self.index){if uid!=index{return None;}}
+        let index=if !asked {
+            tracks.iter().position(|t|item(&t.uri)&&t.playable)?
+        } else if let Some(i)=uid_index.or(self.index){
+            let selected=tracks.get(i)?;
+            if !self.uri.is_empty()&&selected.uri!=self.uri{return None;} i
+        } else if !self.uri.is_empty(){
+            let mut matches=tracks.iter().enumerate().filter(|(_,t)|t.uri==self.uri);
+            let (i,_)=matches.next()?;
+            if matches.next().is_some(){return None;} i
+        }else{return None;};
         let track = tracks.get(index)?;
         if !item(&track.uri) || !track.playable {
             return None;
@@ -232,10 +190,12 @@ impl Selection {
                 }
             }
         }
-        if self.context == self.uri || !item(&self.uri) {
-            return None;
-        }
-        self.select(&jobs.fetch(&Route::item(&self.uri)).await.ok()?)
+        // A known context that couldn't be resolved or whose selector
+        // contradicted it is not equivalent to playing its first URI alone.
+        if route(&self.context).is_some()||!item(&self.uri)||self.index.is_some(){return None;}
+        let mut standalone=Self{context:self.uri.clone(),uri:self.uri.clone(),position:self.position,paused:self.paused,..Default::default()};
+        standalone.options=self.options.clone();
+        standalone.select(&jobs.fetch(&Route::item(&self.uri)).await.ok()?)
     }
 }
 
@@ -276,6 +236,15 @@ fn options(c: &Value, player: &Player) -> bool {
     shuffle.is_some() || context.is_some() || track.is_some()
 }
 
+async fn wait_state(player:&Player, ready:impl Fn(&PlayerState)->bool)->bool{
+    let started=Instant::now();
+    while started.elapsed()<Duration::from_millis(1_500){
+        if ready(&player.snapshot()){return true;}
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    ready(&player.snapshot())
+}
+
 pub(super) async fn apply(
     c: &Value,
     jobs: &Jobs,
@@ -294,32 +263,55 @@ pub(super) async fn apply(
             } else {
                 Selection::play(c)
             };
-            if endpoint == "transfer" {
-                if let Some(cmd) = sel.cached_transfer(jobs, cluster) {
-                    options(&sel.options, player);
-                    player.send(cmd);
-                    return Some(());
+            let cached=if endpoint=="transfer"{sel.cached_transfer(jobs,cluster)}else{None};
+            let (cmd,queued)=if let Some(pair)=cached {pair}else {
+                let cmd=sel.resolve(jobs).await?;
+                // Resolve gaps in queue metadata before accepting the transfer,
+                // then restore every explicit occurrence in its original order.
+                let mut records=jobs.tracks.lock().ok()?.clone();
+                let missing:Vec<_>=sel.queue.iter().filter(|uri|!records.contains_key(*uri)).cloned().collect::<std::collections::HashSet<_>>().into_iter().collect();
+                // The cache avoids redundant reads. Resolve each genuinely
+                // missing URI once; stop on the first denial or transport
+                // error rather than fan out requests under a rate limit.
+                for uri in missing{
+                    let track=match jobs.fetch(&Route::item(&uri)).await.ok()?{
+                        Page::Track(t)=>t,Page::Episode(e)=>e.as_track(),_=>return None,
+                    };
+                    if !track.playable{return None;}
+                    records.insert(track.uri.clone(),track);
                 }
-            }
-            let cmd = sel.resolve(jobs).await?;
-            let queued = if sel.queue.is_empty() {
-                vec![]
-            } else {
-                load_tracks(&jobs.api, &sel.queue).await
+                let queued=sel.queue.iter().map(|uri|records.get(uri).filter(|t|t.playable).cloned()).collect::<Option<Vec<_>>>()?;
+                (cmd,queued)
             };
+            let (target_uri,target_context,target_index,target_position,paused)=match &cmd{
+                PlayerCommand::Transfer{uri,tracks,index,position_ms,paused,..} =>
+                    (tracks.get(*index)?.uri.clone(),uri.clone(),*index,*position_ms,*paused),
+                _=>return None,
+            };
+            let planned_queue=queued.iter().map(|t|t.uri.clone()).collect::<Vec<_>>();
+            let generation=s.playback_generation;
             options(&sel.options, player);
             player.send(cmd);
-            for track in queued.into_iter().filter(Track::is_playable) {
-                player.add_to_queue(track);
-            }
+            for track in queued.into_iter().filter(Track::is_playable) {player.add_to_queue(track);}
+            // Confirm the local command was actually accepted by the player.
+            // Loading is acceptance, not a claim that audio already started.
+            if !wait_state(player,|p|p.playback_generation!=generation&&p.context_uri==target_context
+                &&p.context_index==target_index&&p.now_playing.as_ref().is_some_and(|t|t.uri==target_uri)
+                &&p.position_ms.abs_diff(target_position)<=2500&&p.error.is_none()
+                &&if paused{p.paused}else{p.audio_loading||p.is_playing()}
+                &&p.upcoming.iter().filter(|i|matches!(i.source,rustify_player::UpcomingSource::UserQueue(_)))
+                    .map(|i|i.track.uri.as_str()).eq(planned_queue.iter().map(String::as_str))).await{return None;}
         }
-        "pause" | "resume" => player.send(PlayerCommand::SetPaused(endpoint == "pause")),
-        "seek_to" => player.seek_ms(
-            c["value"]
-                .as_u64()
-                .or_else(|| c["position"].as_u64())?
-                .min(s.duration_ms),
-        ),
+        "pause" | "resume" => {
+            let paused=endpoint=="pause";
+            player.send(PlayerCommand::SetPaused(paused));
+            if !wait_state(player,|p|if paused{p.paused}else{p.is_playing()||p.audio_loading}).await{return None;}
+        }
+        "seek_to" => {
+            let ms=c["value"].as_u64().or_else(||c["position"].as_u64())?.min(s.duration_ms);
+            player.seek_ms(ms);
+            if !wait_state(player,|p|p.playback_generation==s.playback_generation&&p.position_ms.abs_diff(ms)<1600).await{return None;}
+        }
         "skip_next" | "skip_to_next_track" => {
             let target = text(&c["track"]["uri"]);
             if target.is_empty()
@@ -442,6 +434,116 @@ mod tests {
         assert_eq!(sel.position, 1345);
         c["options"]["restore_position"] = json!("last_known");
         assert_eq!(Selection::transfer(&c, 12000).unwrap().position, 345);
+    }
+
+
+    const FAKE_A: &str = "spotify:track:0000000000000000000001";
+    const FAKE_B: &str = "spotify:track:0000000000000000000002";
+    const FAKE_EP: &str = "spotify:episode:0000000000000000000003";
+    const FAKE_CONTEXT: &str = "spotify:playlist:0000000000000000000004";
+
+    fn trace_track(uri: &str) -> Track {
+        Track {
+            uri: uri.into(), title: "Synthetic metadata".into(), playable: true,
+            duration_ms: 120_000, ..Default::default()
+        }
+    }
+
+    #[test]
+    fn inbound_explicit_duplicate_preserves_occurrence_and_seek() {
+        let page = Page::List(PlaylistPage {
+            uri: FAKE_CONTEXT.into(), total_tracks: 3,
+            tracks: vec![trace_track(FAKE_A), trace_track(FAKE_B), trace_track(FAKE_A)],
+            uids: vec!["occurrence-a".into(), "occurrence-b".into(), "occurrence-a-again".into()],
+            ..Default::default()
+        });
+        let pending = Selection::play(&json!({
+            "context":{"uri":FAKE_CONTEXT},
+            "options":{"skip_to":{"track_uri":FAKE_A,"track_uid":"occurrence-a-again","track_index":2},
+                       "seek_to":81_000,"initially_paused":true}
+        }));
+        let cmd = pending.select(&page).expect("exact synthetic occurrence");
+        match cmd {
+            PlayerCommand::Transfer { uri, tracks, index, position_ms, paused, .. } => {
+                assert_eq!(uri, FAKE_CONTEXT);
+                assert_eq!(index, 2);
+                assert_eq!(tracks.iter().map(|t|t.uri.as_str()).collect::<Vec<_>>(), vec![FAKE_A, FAKE_B, FAKE_A]);
+                assert_eq!(position_ms, 81_000);
+                assert!(paused);
+            }
+            _ => panic!("expected transfer"),
+        }
+    }
+
+    #[test]
+    fn inbound_explicit_duplicate_requires_matching_occurrence_not_first_uri() {
+        let page = Page::List(PlaylistPage {
+            uri: FAKE_CONTEXT.into(), total_tracks: 3,
+            tracks: vec![trace_track(FAKE_A), trace_track(FAKE_B), trace_track(FAKE_A)],
+            uids: vec!["occurrence-a".into(), "occurrence-b".into(), "occurrence-a-again".into()],
+            ..Default::default()
+        });
+        let sel = Selection::play(&json!({"context":{"uri":FAKE_CONTEXT},
+            "options":{"skip_to":{"track_uri":FAKE_A,"track_uid":"unknown","track_index":1}}}));
+        assert!(sel.select(&page).is_none(), "a mismatched explicit index and unknown UID cannot select either duplicate by guess");
+        let known = Selection::play(&json!({"context":{"uri":FAKE_CONTEXT},
+            "options":{"skip_to":{"track_uri":FAKE_A,"track_uid":"occurrence-b"}}}));
+        assert!(known.select(&page).is_none(), "a known but mismatched UID must not silently pick the wrong item");
+    }
+
+    #[test]
+    fn inbound_transfer_preserves_repeated_queue_occurrences_episodes_and_paused_position() {
+        let mut data = TransferState::new();
+        let p = data.playback.mut_or_insert_default();
+        p.current_track.mut_or_insert_default().uri = FAKE_A.into();
+        p.current_track.mut_or_insert_default().uid = "occurrence-a".into();
+        p.timestamp = 1_000;
+        p.position_as_of_timestamp = 34_567;
+        p.is_paused = true;
+        data.current_session.mut_or_insert_default().context.mut_or_insert_default().uri = FAKE_CONTEXT.into();
+        let queue = data.queue.mut_or_insert_default();
+        // The queue has three legitimate items; the first and last are intentionally
+        // repeated occurrences. A non-shareable local path is deliberately rejected.
+        queue.tracks = [FAKE_B, FAKE_EP, FAKE_B, "spotify:local:fixture:file"].iter()
+            .map(|u| ContextTrack { uri: (*u).into(), ..Default::default() }).collect();
+        let input = json!({"data": STANDARD.encode(data.write_to_bytes().unwrap()),
+            "options":{"restore_paused":"resume"}});
+        let transfer = Selection::transfer(&input, 10_000).expect("synthetic transfer descriptor");
+        assert_eq!(transfer.context, FAKE_CONTEXT);
+        assert_eq!(transfer.uid, "occurrence-a");
+        assert_eq!(transfer.position, 34_567, "paused source clock must not drift before resuming");
+        assert!(!transfer.paused);
+        assert_eq!(transfer.queue, vec![FAKE_B, FAKE_EP, FAKE_B]);
+    }
+
+    #[test]
+    fn cached_receiver_only_acknowledges_complete_standalone_with_exact_duplicate_queue() {
+        let mut cache: HashMap<String,Track> = [FAKE_A, FAKE_B, FAKE_EP]
+            .into_iter().map(|u|(u.to_owned(),trace_track(u))).collect();
+        let sel=Selection {
+            context:FAKE_A.into(),uri:FAKE_A.into(),position:99_000,paused:true,
+            queue:vec![FAKE_B.into(),FAKE_EP.into(),FAKE_B.into()],..Default::default()
+        };
+        let (command,queue)=sel.cached_transfer_from(&cache,None).expect("entire standalone synthetic queue is cached");
+        match command {
+            PlayerCommand::Transfer{tracks,index,position_ms,paused,..}=>{
+                assert_eq!(tracks.len(),1,"user queue must not also appear inside the context");
+                assert_eq!(tracks[0].uri,FAKE_A);
+                assert_eq!(index,0);
+                assert_eq!(position_ms,99_000);
+                assert!(paused);
+            }
+            _=>panic!("expected transfer"),
+        }
+        assert_eq!(queue.iter().map(|t|t.uri.as_str()).collect::<Vec<_>>(),vec![FAKE_B,FAKE_EP,FAKE_B],
+                   "cached repeated entries and episodes must remain separate, in order");
+        cache.remove(FAKE_EP);
+        assert!(sel.cached_transfer_from(&cache,None).is_none(),"partial cached queue is not a complete successful transfer");
+
+        let playlist=Selection {context:FAKE_CONTEXT.into(),uri:FAKE_A.into(),..Default::default()};
+        assert!(playlist.cached_transfer_from(&cache,None).is_none(),"cached current item isn't proof of a complete context");
+        let stale_cluster=ClusterView {player:RemotePlayerView{context_uri:FAKE_CONTEXT.into(),..Default::default()},..Default::default()};
+        assert!(sel.cached_transfer_from(&cache,Some(&stale_cluster)).is_none());
     }
 
     #[test]

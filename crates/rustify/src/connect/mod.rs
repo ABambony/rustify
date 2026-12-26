@@ -12,7 +12,7 @@ use protobuf::{Message, MessageField};
 use serde_json::{json, Value};
 use std::future::Future;
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::{
@@ -30,6 +30,37 @@ use wire::*;
 const BASE: &str = "https://spclient.wg.spotify.com/connect-state/v1";
 type Socket = WebSocketStream<reqwest::Upgraded>;
 type Result<T> = std::result::Result<T, &'static str>;
+
+/// One cooldown across dealer handshakes, polling and commands, including
+/// reconnects. A user refresh may not override a server Retry-After deadline.
+#[derive(Clone, Default)]
+struct RateLimit(Arc<AtomicU64>);
+impl RateLimit {
+    fn remaining(&self) -> u64 {
+        self.0.load(Ordering::Relaxed).saturating_sub(timestamp()).div_ceil(1000).max(rustify_core::http_gate::status().retry_after)
+    }
+    fn check(&self) -> Result<()> {
+        if self.remaining() > 0 { Err("Rate limited") } else { Ok(()) }
+    }
+    fn observe(&self, response: &reqwest::Response) {
+        if response.status().as_u16() == 429 {
+            let seconds = rustify_core::client::retry_after_seconds(response.headers());
+            let deadline = timestamp().saturating_add(seconds.saturating_mul(1000));
+            self.0.fetch_max(deadline, Ordering::Relaxed);
+            diagnostic("Retry-After seconds", seconds);
+        }
+    }
+}
+
+// A 429 on the state HTTP channel is not a WebSocket disconnect. Before
+// registration it still prevents opening a session; inside a registered
+// session pause HTTP only. Other transport failures keep their usual behavior.
+fn live_http<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Err("Rate limited"|"HTTP busy") => Ok(None),
+        other => other.map(Some),
+    }
+}
 
 fn timestamp() -> u64 {
     std::time::SystemTime::now()
@@ -60,6 +91,11 @@ fn diagnostic(event: &str, detail: u64) {
 }
 
 pub(super) fn device_name() -> &'static str {
+    #[cfg(target_os = "ios")]
+    { return "Rustify iPhone"; }
+
+    #[cfg(not(target_os = "ios"))]
+    {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let env = std::env::var("COMPUTERNAME")
@@ -78,13 +114,19 @@ pub(super) fn device_name() -> &'static str {
         }
         "PC".to_owned()
     })
+    }
 }
 
 fn device(id: &str, volume: f32) -> DeviceInfo {
     DeviceInfo {
         name: device_name().into(),
         device_id: id.into(),
-        device_type: DeviceType::COMPUTER.into(),
+        device_type: {
+            #[cfg(target_os = "ios")]
+            { DeviceType::SMARTPHONE.into() }
+            #[cfg(not(target_os = "ios"))]
+            { DeviceType::COMPUTER.into() }
+        },
         device_software_version: rustify_core::client::SPOTIFY_DESKTOP_VERSION.into(),
         spirc_version: "3.2.6".into(),
         volume: (volume.clamp(0., 1.) * 65535.).round() as u32,
@@ -95,7 +137,7 @@ fn device(id: &str, volume: f32) -> DeviceInfo {
         is_private_session: true,
         client_id: "65b708073fc0480ea92a077233ca87bd".into(),
         brand: "spotify".into(),
-        model: "PC desktop".into(),
+        model: if cfg!(target_os = "ios") { "iPhone" } else { "PC desktop" }.into(),
         license: "premium".into(),
         capabilities: MessageField::some(Capabilities {
             can_be_player: true,
@@ -496,10 +538,15 @@ fn payload(value: &Value) -> Option<Vec<u8>> {
 }
 
 /// Opens a WebSocket through `http`, because tungstenite knows no proxies.
+#[cfg(test)]
 async fn dealer_socket(http: &reqwest::Client, url: reqwest::Url) -> Result<Socket> {
+    dealer_socket_with_limit(http, url, &RateLimit::default(),None).await
+}
+async fn dealer_socket_with_limit(http: &reqwest::Client, url: reqwest::Url, limit: &RateLimit,cancel:Option<&AtomicBool>) -> Result<Socket> {
+    limit.check()?;
     let key = generate_key();
     // Never propagate transport errors: the handshake URL contains a bearer token.
-    let response = http
+    let response = rustify_core::http_gate::send_cancelable(http
         .get(url)
         .header("Connection", "Upgrade")
         .header("Upgrade", "websocket")
@@ -508,9 +555,10 @@ async fn dealer_socket(http: &reqwest::Client, url: reqwest::Url) -> Result<Sock
         .header("User-Agent", rustify_core::client::SPOTIFY_USER_AGENT)
         .header("App-Platform", "Win32")
         .header("Spotify-App-Version", rustify_core::client::SPOTIFY_DESKTOP_VERSION)
-        .send()
-        .await
-        .map_err(|_| "Dealer unavailable")?;
+, rustify_core::http_gate::Operation::Dealer,false,cancel).await
+        .map_err(|e| if matches!(e, rustify_core::SpotifyError::Status{status:429,..}) {"Rate limited"} else if matches!(e,rustify_core::SpotifyError::Io(ref e) if e.kind()==std::io::ErrorKind::WouldBlock) {"HTTP busy"} else {"Dealer unavailable"})?;
+    limit.observe(&response);
+    if response.status().as_u16() == 429 { return Err("Rate limited"); }
     let accept = response.headers().get("Sec-WebSocket-Accept");
     if response.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS
         || accept.is_none_or(|a| a.as_bytes() != derive_accept_key(key.as_bytes()).as_bytes())
@@ -551,6 +599,7 @@ struct Client {
     session: AuthSession,
     http: reqwest::Client,
     sender: event_sender::Sender,
+    limit: RateLimit,
 }
 
 struct Link {
@@ -559,7 +608,12 @@ struct Link {
 }
 
 impl Link {
+    #[cfg(test)]
     async fn open(session: &AuthSession, id: &str) -> Result<Self> {
+        Self::open_with_limit(session, id, RateLimit::default()).await
+    }
+    async fn open_with_limit(session: &AuthSession, id: &str, limit: RateLimit) -> Result<Self> {
+        limit.check()?;
         let token = session.token().await.map_err(|_| "Sign in again")?;
         let mut url = reqwest::Url::parse("https://dealer.g2.spotify.com:443/").unwrap();
         url.query_pairs_mut().append_pair("access_token", &token);
@@ -569,7 +623,7 @@ impl Link {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| "HTTP unavailable")?;
-        let mut socket = dealer_socket(&http, url).await?;
+        let mut socket = dealer_socket_with_limit(&http, url, &limit,Some(session.cancellation_flag())).await?;
         let hello = receive(&mut socket).await?;
         let connection = hello["headers"]["Spotify-Connection-Id"]
             .as_str()
@@ -593,6 +647,7 @@ impl Link {
                 session: session.clone(),
                 sender: event_sender::Sender::new(session, http.clone(), id),
                 http,
+                limit,
             },
         })
     }
@@ -622,6 +677,7 @@ impl Link {
 
 impl Client {
     async fn request(&self, method: reqwest::Method, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
+        self.limit.check()?;
         let token = self.session.token().await.map_err(|_| "Sign in again")?;
         let kind = match method.as_str() {
             "PUT" if path.contains("/inactive") => "Inactive HTTP",
@@ -629,7 +685,13 @@ impl Client {
             "DELETE" => "Delete HTTP",
             _ => "Cluster HTTP",
         };
-        let resp = self
+        let op=match kind {
+            "State HTTP"=>rustify_core::http_gate::Operation::NativePublish,
+            "Inactive HTTP"=>rustify_core::http_gate::Operation::NativeInactive,
+            "Delete HTTP"=>rustify_core::http_gate::Operation::NativeDetach,
+            _=>rustify_core::http_gate::Operation::NativeCluster,
+        };
+        let resp = rustify_core::http_gate::send_cancelable(self
             .http
             .request(method, format!("{BASE}/{path}"))
             .bearer_auth(&token)
@@ -638,15 +700,15 @@ impl Client {
             .header("Accept", "application/x-protobuf")
             .header(reqwest::header::CONTENT_LENGTH, body.len())
             .body(body)
-            .send()
-            .await
+            ,op,false,Some(self.session.cancellation_flag())).await
             .map_err(|e| {
-                if e.is_timeout() {
+                if matches!(e,rustify_core::SpotifyError::Status{status:429,..}) {"Rate limited"} else if matches!(e,rustify_core::SpotifyError::Io(ref e) if e.kind()==std::io::ErrorKind::WouldBlock) {"HTTP busy"} else if matches!(e,rustify_core::SpotifyError::Http(ref e) if e.is_timeout()) {
                     "State request timed out"
                 } else {
                     "Connect unavailable"
                 }
             })?;
+        self.limit.observe(&resp);
         if !resp.status().is_success() {
             diagnostic(kind, resp.status().as_u16() as u64);
         }
@@ -691,8 +753,9 @@ impl Client {
         path: &str,
         body: &Value,
     ) -> Result<Vec<u8>> {
+        self.limit.check()?;
         let token = self.session.token().await.map_err(|_| "Sign in again")?;
-        let resp = self
+        let resp = rustify_core::http_gate::send_cancelable(self
             .http
             .request(method, format!("{BASE}/{path}"))
             .bearer_auth(&token)
@@ -700,15 +763,15 @@ impl Client {
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .json(body)
-            .send()
-            .await
+            ,rustify_core::http_gate::Operation::NativeCommand,false,Some(self.session.cancellation_flag())).await
             .map_err(|e| {
-                if e.is_timeout() {
+                if matches!(e,rustify_core::SpotifyError::Status{status:429,..}) {"Rate limited"} else if matches!(e,rustify_core::SpotifyError::Io(ref e) if e.kind()==std::io::ErrorKind::WouldBlock) {"HTTP busy"} else if matches!(e,rustify_core::SpotifyError::Http(ref e) if e.is_timeout()) {
                     "Connect request timed out"
                 } else {
                     "Connect unavailable"
                 }
             })?;
+        self.limit.observe(&resp);
         let status = resp.status().as_u16();
         if !(200..=299).contains(&status) {
             let kind = if path.contains("/transfer/") {
@@ -835,6 +898,7 @@ pub struct Receiver {
     commands: tokio::sync::mpsc::UnboundedSender<Request>,
     state: watch::Receiver<ConnectState>,
     seen: bool,
+    rate_limit: RateLimit,
 }
 
 fn set_status(tx: &watch::Sender<ConnectState>, status: &str) {
@@ -857,8 +921,18 @@ fn publish_cluster(
     status: Option<&str>,
 ) -> bool {
     let view = cluster_view(cluster, local_id);
-    let remote = view.active_is_remote(local_id);
+    let mut remote = view.active_is_remote(local_id);
     tx.send_modify(|s| {
+        // A slow reconciliation response must not roll the UI/controller back
+        // to the target preceding a newer dealer notification. Registration
+        // starts a new link; there its baseline is authoritative again.
+        if status.is_none() && s.cluster.as_ref().is_some_and(|current|
+            current.changed_timestamp_ms > 0 && view.changed_timestamp_ms > 0 &&
+            current.changed_timestamp_ms > view.changed_timestamp_ms)
+        {
+            remote = s.cluster.as_ref().is_some_and(|c|c.active_is_remote(local_id));
+            return;
+        }
         s.connected = true;
         s.enabled = true;
         if let Some(status) = status {
@@ -955,6 +1029,8 @@ impl Receiver {
         };
         let (tx, state) = watch::channel(initial);
         let (commands, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
+        let rate_limit = RateLimit::default();
+        let limit = rate_limit.clone();
         tokio::spawn(async move {
             loop {
                 if !*flag.borrow() {
@@ -981,7 +1057,7 @@ impl Receiver {
                     let opened = tokio::select! {
                         biased;
                         _ = flag.changed() => break,
-                        r = timeout(Duration::from_secs(15), Link::open(&session, &id)) => r.unwrap_or(Err("Connection timed out")),
+                        r = timeout(Duration::from_secs(15), Link::open_with_limit(&session, &id, limit.clone())) => r.unwrap_or(Err("Connection timed out")),
                     };
                     let err = match opened {
                         Err(e) => e,
@@ -1011,7 +1087,9 @@ impl Receiver {
                         s.connected = false;
                         s.status = err.into();
                     });
-                    if matches!(err, "Rate limited" | "Connect access denied") {
+                    if err == "Rate limited" {
+                        delay = limit.remaining().max(1);
+                    } else if err == "Connect access denied" {
                         delay = 120;
                     }
                     diagnostic(err, delay);
@@ -1022,7 +1100,7 @@ impl Receiver {
                         tokio::select! {
                             _ = flag.changed() => break,
                             Some(req) = cmd_rx.recv() => {
-                                if matches!(req, Request::Refresh) {
+                                if matches!(req, Request::Refresh) && limit.remaining() == 0 {
                                     wake_retry = true;
                                     break;
                                 }
@@ -1046,6 +1124,7 @@ impl Receiver {
             commands,
             state,
             seen: false,
+            rate_limit,
         }
     }
 
@@ -1072,6 +1151,7 @@ impl Receiver {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+    pub fn retry_after_seconds(&self) -> u64 { self.rate_limit.remaining() }
     pub fn status(&self) -> String {
         self.state.borrow().status.clone()
     }
@@ -1229,6 +1309,7 @@ impl Link {
         let mut last_refresh = Instant::now();
         let mut ping = None::<Instant>;
         let mut last_state = None;
+        let mut pending_publication = false;
         let mut last_key = String::new();
         let mut tracker = event_sender::PlayTracker::new();
         loop {
@@ -1247,21 +1328,34 @@ impl Link {
                     if ping.is_some_and(|p| p.elapsed() > Duration::from_secs(10)) {
                         return Err("Dealer heartbeat timed out");
                     }
+                    if self.client.limit.remaining() > 0 {
+                        // Keep listening for dealer push and replying to heartbeat,
+                        // without polling or publishing until Spotify's deadline.
+                        continue;
+                    }
                     let snapshot = player.snapshot();
                     if let Some(report) = tracker.observe(&snapshot, Instant::now(), timestamp()) {
                         self.client.sender.report(report);
                     }
-                    if state.update(snapshot) {
-                        if state.request.put_state_reason.enum_value_or_default() == PutStateReason::BECAME_INACTIVE {
-                            self.client.request(reqwest::Method::PUT, &format!("devices/{}/inactive?notify=false",id), vec![]).await?;
-                        } else {
-                            let cluster = self.put(&state.request).await?;
+                    let changed = state.update(snapshot);
+                    if changed || (pending_publication && !state.yielding) {
+                        // Coalesce unsent state into the most recent snapshot after
+                        // cooldown; never replay a seek, transfer or user command.
+                        let published = if state.request.put_state_reason.enum_value_or_default() == PutStateReason::BECAME_INACTIVE {
+                            live_http(self.client.request(reqwest::Method::PUT,
+                                &format!("devices/{}/inactive?notify=false", id), vec![]).await)?.is_some()
+                        } else if let Some(cluster) = live_http(self.put(&state.request).await)? {
                             remote_active = publish_cluster(view, &cluster, &id, None);
                             if state.observe(&cluster) {
                                 diagnostic("Handoff after state update", 0);
                                 player.send(PlayerCommand::SetPaused(true));
                             }
-                        }
+                            true
+                        } else {
+                            false
+                        };
+                        pending_publication = !published;
+                        if !published { continue; }
                         last_check = Instant::now();
                         last_refresh = Instant::now();
                         let current = (state.request.is_active, state.request.device.player_state.is_paused);
@@ -1282,11 +1376,13 @@ impl Link {
                             last_check = Instant::now();
                             let cluster = match self.cluster().await {
                                 Ok(c) => c,
+                                Err("Rate limited") => continue,
                                 Err(e) => {
                                     diagnostic(e, 0);
                                     continue;
                                 }
                             };
+                            last_refresh = Instant::now();
                             remote_active = publish_cluster(view, &cluster, &id, None);
                             if state.observe(&cluster) {
                                 diagnostic("Handoff on pause", 0);
@@ -1296,19 +1392,28 @@ impl Link {
                                 return Err("Device missing on pause");
                             }
                         }
-                        let every = if remote_active {
+                        // Push notifications already update the cluster. iOS uses
+                        // a less frequent recovery poll; displaying the UI does not
+                        // trigger extra traffic. Keep desktop cadence unchanged.
+                        let every = if cfg!(target_os = "ios") {
+                            Duration::from_secs(if remote_active { 15 } else { 60 })
+                        } else if remote_active {
                             Duration::from_secs(3)
                         } else {
                             Duration::from_secs(15)
                         };
                         if last_refresh.elapsed() >= every {
                             last_refresh = Instant::now();
-                            if let Ok(cluster) = self.cluster().await {
-                                remote_active = publish_cluster(view, &cluster, &id, None);
-                                if state.observe(&cluster) {
-                                    diagnostic("Handoff on refresh", 0);
-                                    player.send(PlayerCommand::SetPaused(true));
+                            match self.cluster().await {
+                                Ok(cluster) => {
+                                    remote_active = publish_cluster(view, &cluster, &id, None);
+                                    if state.observe(&cluster) {
+                                        diagnostic("Handoff on refresh", 0);
+                                        player.send(PlayerCommand::SetPaused(true));
+                                    }
                                 }
+                                Err("Rate limited") => continue,
+                                Err(_) => {}
                             }
                         }
                     }
@@ -1449,6 +1554,76 @@ async fn handle_request(req: Request, client: &Client, view: &watch::Sender<Conn
 }
 
 #[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+
+    #[test]
+    fn stale_reconciliation_cannot_undo_a_newer_handoff() {
+        let (tx,rx)=watch::channel(ConnectState{local_id:"phone".into(),..Default::default()});
+        let mut newer=Cluster::new(); newer.changed_timestamp_ms=200; newer.active_device_id="desktop".into();
+        assert!(publish_cluster(&tx,&newer,"phone",Some("Ready")));
+        let rev=rx.borrow().revision;
+        let mut delayed=Cluster::new(); delayed.changed_timestamp_ms=100; delayed.active_device_id="phone".into();
+        assert!(publish_cluster(&tx,&delayed,"phone",None));
+        assert_eq!(rx.borrow().cluster.as_ref().unwrap().active_device_id,"desktop");
+        assert_eq!(rx.borrow().revision,rev);
+    }
+
+    #[tokio::test]
+    async fn live_socket_survives_http_429_without_an_extra_handshake() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        timeout(Duration::from_secs(5), async {
+            let dealer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", dealer.local_addr().unwrap());
+            let peer = tokio::spawn(async move {
+                let (stream, _) = dealer.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                assert_eq!(socket.next().await.unwrap().unwrap(), Frame::text(r#"{"type":"ping"}"#));
+                socket.send(Frame::text(r#"{"type":"pong"}"#)).await.unwrap();
+                dealer
+            });
+            let client = reqwest::Client::builder().no_proxy().http1_only().build().unwrap();
+            let limit = RateLimit::default();
+            let mut socket = dealer_socket_with_limit(&client, url.parse().unwrap(), &limit,None).await.unwrap();
+
+            let state = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let state_url = format!("http://{}/", state.local_addr().unwrap());
+            let state_server = tokio::spawn(async move {
+                let (mut stream, _) = state.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                assert!(stream.read(&mut buf).await.unwrap() > 0);
+                stream.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 97\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            });
+            let response = client.get(state_url).send().await.unwrap();
+            limit.observe(&response);
+            state_server.await.unwrap();
+            assert!((96..=97).contains(&limit.remaining()));
+            assert_eq!(live_http::<()>(limit.check()), Ok(None));
+            assert_eq!(live_http::<()>(Err("Disconnected")), Err("Disconnected"));
+            assert_eq!(dealer_socket_with_limit(&client, url.parse().unwrap(), &limit,None).await.err(), Some("Rate limited"));
+            socket.send(Frame::text(r#"{"type":"ping"}"#)).await.unwrap();
+            assert_eq!(receive(&mut socket).await.unwrap()["type"], "pong");
+            let dealer = peer.await.unwrap();
+            assert!(timeout(Duration::from_millis(60), dealer.accept()).await.is_err());
+        }).await.expect("stalled local fixture");
+    }
+
+    #[test]
+    fn cloned_limits_share_a_deadline_and_block_until_expiry() {
+        let limit = RateLimit::default();
+        let same = limit.clone();
+        assert!(same.check().is_ok());
+        limit.0.store(timestamp().saturating_add(120_000), Ordering::Relaxed);
+        assert_eq!(same.check(), Err("Rate limited"));
+        assert!(same.remaining() >= 119);
+        same.0.store(0, Ordering::Relaxed);
+        assert!(limit.check().is_ok());
+    }
+}
+
+#[cfg(all(test, not(feature = "shared_receiver")))]
 mod tests {
     use super::*;
     use rustify_core::proxy::{ProxyMode, ProxySettings};

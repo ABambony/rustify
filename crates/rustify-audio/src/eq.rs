@@ -10,7 +10,8 @@ pub const PRO_FREQ: [f32; 12] = [
     30., 60., 95., 150., 250., 400., 630., 1000., 2400., 4800., 8000., 15000.,
 ];
 pub const BASIC: [usize; 6] = [1, 3, 5, 7, 8, 11];
-const Q: f64 = 1.15;
+pub const EQ_FILTER_Q: f64 = 1.15;
+const Q: f64 = EQ_FILTER_Q;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EqEffect {

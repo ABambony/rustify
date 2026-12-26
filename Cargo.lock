@@ -3233,6 +3233,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustify-connect"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "futures-util",
+ "protobuf",
+ "protobuf-codegen",
+ "reqwest",
+ "ring",
+ "rustify-core",
+ "rustify-player",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "rustify-core"
 version = "0.2.1"
 dependencies = [
@@ -3250,6 +3270,17 @@ dependencies = [
  "tokio",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "rustify-ios"
+version = "0.2.1"
+dependencies = [
+ "rustify-connect",
+ "rustify-core",
+ "rustify-player",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

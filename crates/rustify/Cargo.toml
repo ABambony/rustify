@@ -12,6 +12,8 @@ path = "src/main.rs"
 [features]
 # Dev only, never in a release: offline fixtures, scripted walks and the runtime tuner.
 lab = ["rustify-core/lab", "rustify-player/lab", "rust-glass/marks"]
+# Excludes desktop-only test fixtures when this receiver source is shared with iOS.
+shared_receiver = []
 
 [dependencies]
 rust-glass = { path = "../../vendor/rust-glass" }

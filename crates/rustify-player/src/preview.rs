@@ -94,6 +94,7 @@ impl Engine {
             PlayerCommand::SetVolume(v) if !clip.muted => clip.output.set_volume(v.clamp(0., 1.5)),
             // What the listener wants to hear now is something else.
             PlayerCommand::PlayContext { .. }
+            | PlayerCommand::PlayContextAt { .. }
             | PlayerCommand::PlayTrack(_)
             | PlayerCommand::PlayUpcoming(_)
             | PlayerCommand::TogglePause
@@ -120,6 +121,7 @@ impl Engine {
             }
             PlayerCommand::Prefetch(_)
             | PlayerCommand::SetMix { .. }
+            | PlayerCommand::SetUpcomingMix { .. }
             | PlayerCommand::SetEqualizer { .. }
             | PlayerCommand::EditMix { .. }
             | PlayerCommand::PreviewMix { .. }

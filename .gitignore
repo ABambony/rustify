@@ -10,3 +10,14 @@
 /UI_PROMPT.md
 /result
 /result-*
+
+# Native iOS / local integration outputs; never commit signed exports or user data.
+/build/
+*.ipa
+*.mobileprovision
+*.p12
+*.xcarchive/
+*.dSYM/
+xcuserdata/
+*.xcuserstate
+.DS_Store

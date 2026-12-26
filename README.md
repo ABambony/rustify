@@ -315,3 +315,7 @@ Windows release artifacts are built from this public repository by GitHub Action
 The project code is licensed under [MIT](LICENSE). The binary embeds clean-room PlayPlay resources from [SpotiRip-Lossless](https://github.com/mcbabel/SpotiRip-Lossless), licensed under CC BY-NC-SA 4.0; see `crates/rustify-core/src/playplay/data/NOTICE.md` for details.
 
 Readings of lyrics come from IPADIC (Nara Institute of Science and Technology) and the Unihan database (Unicode, Inc.); their terms are in `crates/rustify-core/src/readings/data/NOTICE.md`.
+
+## Native iOS port
+
+See [the native iOS build and verification guide](ios/README.md) for Xcode and Rust setup, supported capabilities, offline regression tests, and platform/provider limitations.

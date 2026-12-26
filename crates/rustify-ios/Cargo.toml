@@ -1,0 +1,15 @@
+[package]
+name = "rustify-ios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+rustify-core = { path = "../rustify-core" }
+rustify-player = { path = "../rustify-player" }
+rustify-connect = { path = "../rustify-connect" }
+serde_json.workspace = true
+tokio.workspace = true

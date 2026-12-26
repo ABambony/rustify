@@ -170,7 +170,7 @@ impl RemoteAbRepeat {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "shared_receiver")))]
 mod tests {
     use super::*;
     use crate::connect::{ClusterView, DeviceView, RemotePlayerView, RemoteTrackView};

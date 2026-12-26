@@ -18,6 +18,13 @@ impl fmt::Display for SpotifyError {
                 "no access token: set SPOTIFY_ACCESS_TOKEN or SPOTIFY_TOKEN_FILE"
             ),
             SpotifyError::Http(e) => write!(f, "http error: {e}"),
+            SpotifyError::Status { status:429,.. } => {
+                match crate::http_gate::throttle_from_error(self){
+                    Some(crate::client::ConnectThrottle::RetryAfter(seconds))=>write!(f,"http status 429: Spotify is rate-limited. Try again in {seconds}s."),
+                    Some(crate::client::ConnectThrottle::QuotaExceeded{..})=>write!(f,"http status 429: Spotify API quota exhausted. Automatic requests have stopped."),
+                    None=>write!(f,"http status 429: Spotify is rate-limited."),
+                }
+            }
             SpotifyError::Status { status, body } => {
                 write!(f, "http status {status}: {}", body.chars().take(300).collect::<String>())
             }

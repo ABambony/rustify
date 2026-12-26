@@ -245,7 +245,7 @@ fn parse_show(v: &Value) -> Option<Show> {
     })
 }
 
-fn parse_episode_data(data: &Value) -> Option<Episode> {
+pub(crate) fn parse_episode_data(data: &Value) -> Option<Episode> {
     let typename = data.get("__typename").and_then(|x| x.as_str()).unwrap_or("");
     if typename != "Episode" && typename != "Chapter" {
         return None;

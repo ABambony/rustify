@@ -138,7 +138,11 @@ fn path() -> PathBuf {
 
 fn load(path: &Path) -> ProxySettings {
     // The error of `read_private` cannot tell: a lost encryption key is "not found" as well.
-    if matches!(path.try_exists(), Ok(false)) {
+    #[cfg(target_os = "ios")]
+    let missing = matches!(crate::login::private_item_exists(path), Ok(false));
+    #[cfg(not(target_os = "ios"))]
+    let missing = matches!(path.try_exists(), Ok(false));
+    if missing {
         return ProxySettings::default();
     }
     // There was a choice, and nobody knows which. Without a host this one leads nowhere.

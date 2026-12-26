@@ -506,6 +506,14 @@ pub struct UserProfileView {
     pub edit_image_disabled: bool,
 }
 
+impl UserProfileView {
+    /// Further requests for another listener's social graph must respect the
+    /// visibility returned by their profile header, not assume it is public.
+    pub fn can_show_follows(&self) -> bool {
+        self.is_current_user || self.show_follows
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Load<T> {
     Idle,
@@ -1307,7 +1315,13 @@ fn parse_recent_entity(wrapper: &Value) -> Option<Card> {
 /// Adds a shelf, or its cards to the one of that name after the first `skip`. Spotify sends some
 /// names twice, and a page tells its shelves apart by them.
 fn add_shelf(shelves: &mut Vec<HomeSection>, skip: usize, new: HomeSection) {
-    match shelves.iter_mut().skip(skip).find(|s| s.title == new.title) {
+    // Distinct service sections can have exactly the same localized label.
+    // Never merge their cards or discard their real See All destinations.
+    match shelves.iter_mut().skip(skip).find(|s| {
+        if !s.uri.is_empty() || !new.uri.is_empty() {
+            !s.uri.is_empty() && s.uri == new.uri
+        } else { s.title == new.title }
+    }) {
         Some(shelf) => {
             for c in new.cards {
                 if shelf.cards.iter().all(|o| o.uri != c.uri) {
@@ -2319,8 +2333,13 @@ const AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// The answer to `ask`, which gets a second chance.
 async fn twice<T, F: std::future::Future<Output = Result<T, SpotifyError>>>(ask: impl Fn() -> F) -> Result<T, SpotifyError> {
-    if let Ok(v) = ask().await {
-        return Ok(v);
+    match ask().await {
+        Ok(v)=>return Ok(v),
+        // Never retry authentication, quota or permissions errors, or any
+        // client rejection. The HTTP coordinator already honors Retry-After.
+        Err(e@SpotifyError::Status{status:400..=499,..})=>return Err(e),
+        Err(e@SpotifyError::MissingToken)=>return Err(e),
+        Err(_)=>{}
     }
     tokio::time::sleep(AGAIN_AFTER).await;
     ask().await
@@ -2691,12 +2710,16 @@ async fn fetch_tracks_concurrent(api: &ApiClient, uris: &[String]) -> Vec<Track>
             let uri2 = u.clone();
             handles.push(tokio::spawn(async move {
                 let pf = Pathfinder::new(api2);
-                let res = match pf.get_track(&uri2).await {
-                    Ok(v) => {
-                        let t = v.pointer("/data/trackUnion").unwrap_or(&v);
-                        Some(parse_track(t, &uri2))
+                let res = if uri2.starts_with("spotify:episode:") {
+                    crate::podcast::load_episode(&pf, &uri2).await.ok().map(|e|e.as_track())
+                } else {
+                    match pf.get_track(&uri2).await {
+                        Ok(v) => {
+                            let t = v.pointer("/data/trackUnion").unwrap_or(&v);
+                            Some(parse_track(t, &uri2))
+                        }
+                        Err(_) => None,
                     }
-                    Err(_) => None,
                 };
                 (i, res)
             }));
@@ -2870,8 +2893,9 @@ fn parse_added_at(item: &Value) -> String {
         .to_string()
 }
 
-/// Appends tracks/uids from one `fetchPlaylist` page. Returns the raw item count
-/// (including non-track episodes) used to advance the offset.
+/// Appends playable catalog entries and exact row uids from one `fetchPlaylist` page.
+/// Episodes and audiobook chapters use the existing episode metadata parser.
+/// Returns the raw item count, including unavailable rows, to advance the offset.
 pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize {
     let items = pl
         .pointer("/content/items")
@@ -2882,15 +2906,18 @@ pub fn parse_graphql_playlist_page(pl: &Value, page: &mut PlaylistPage) -> usize
         let Some(data) = it.pointer("/itemV2/data") else {
             continue;
         };
-        if data.get("__typename").and_then(|t| t.as_str()) != Some("Track") {
-            continue;
-        }
-        let fallback = data
-            .get("uri")
-            .and_then(|u| u.as_str())
-            .or_else(|| it.pointer("/itemV2/data/uri").and_then(|u| u.as_str()))
-            .unwrap_or("");
-        let mut track = parse_track(data, fallback);
+        let mut track = match data.get("__typename").and_then(Value::as_str) {
+            Some("Track") => {
+                let fallback = data.get("uri").and_then(Value::as_str).unwrap_or("");
+                parse_track(data, fallback)
+            }
+            Some("Episode" | "Chapter") => {
+                let Some(episode) = crate::podcast::parse_episode_data(data) else { continue };
+                episode.as_track()
+            }
+            _ => continue,
+        };
+        if track.uri.is_empty() { continue; }
         track.added_at = parse_added_at(it);
         if track.art.sources.is_empty() && !page.art.sources.is_empty() {
             // keep empty so the loader can fall back to the first track's art
@@ -3070,7 +3097,7 @@ pub async fn load_playlist_for(
             items
                 .iter()
                 .filter_map(|item| item.get("uri").and_then(|u| u.as_str()))
-                .filter(|u| u.starts_with("spotify:track:"))
+                .filter(|u| u.starts_with("spotify:track:") || u.starts_with("spotify:episode:"))
                 .map(|u| u.to_string())
                 .collect()
         })
@@ -3859,24 +3886,28 @@ pub async fn load_user_profile(
     let username = user_uri_or_name
         .strip_prefix("spotify:user:")
         .unwrap_or(user_uri_or_name);
-    let (view, followers, following) = tokio::join!(
-        sp.profile_view_proto(username, 12, 12, 0),
-        sp.profile_followers_proto(username),
-        sp.profile_following_proto(username)
-    );
-    let mut view = parse_profile_view(&view?)?;
+    // First learn whether the provider exposes social connections. A denied
+    // or missing header must not initiate additional social-graph requests.
+    let header = sp.profile_view_proto(username, 12, 12, 0).await?;
+    let mut view = parse_profile_view(&header)?;
     if view.username.is_empty() {
         view.username = username.to_string();
     }
     if view.uri.is_empty() {
         view.uri = format!("spotify:user:{username}");
     }
-    view.followers_list = followers
-        .map(|b| parse_profile_people(&b))
-        .unwrap_or_default();
-    view.following_list = following
-        .map(|b| parse_profile_people(&b))
-        .unwrap_or_default();
+    if view.can_show_follows() {
+        let (followers, following) = tokio::join!(
+            sp.profile_followers_proto(username),
+            sp.profile_following_proto(username)
+        );
+        view.followers_list = followers
+            .map(|b| parse_profile_people(&b))
+            .unwrap_or_default();
+        view.following_list = following
+            .map(|b| parse_profile_people(&b))
+            .unwrap_or_default();
+    }
     Ok(view)
 }
 
@@ -4179,6 +4210,19 @@ pub async fn load_autoplay(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_social_connections_fail_closed_without_visibility() {
+        let mut profile = super::UserProfileView::default();
+        profile.allow_follows = true;
+        // Permission to follow is not permission to see somebody's follows.
+        assert!(!profile.can_show_follows());
+        profile.show_follows = true;
+        assert!(profile.can_show_follows());
+        profile.show_follows = false;
+        profile.is_current_user = true;
+        assert!(profile.can_show_follows());
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -4334,6 +4378,33 @@ mod tests {
         let home = parse_home(&json!({"data": {"home": {"sectionContainer": {"sections": {"items": items}}}}}));
         let got: Vec<_> = home.sections.iter().map(|s| (s.title.as_str(), s.cards.iter().map(|c| c.title.as_str()).collect::<String>())).collect();
         assert_eq!(got, [("Listen now", "ab".into()), ("Recommended for today", "acd".into()), ("Recents", "a".into()), ("Listen now", "e".to_string())]);
+    }
+
+    #[test]
+    fn equal_localized_home_titles_keep_distinct_service_destinations() {
+        let shelf = |uri: &str| HomeSection {title:"Repeated title".into(),uri:uri.into(),
+            cards:Vec::new(),total:7,..Default::default()};
+        let mut sections=Vec::new();
+        add_shelf(&mut sections,0,shelf("spotify:section:one"));
+        add_shelf(&mut sections,0,shelf("spotify:section:two"));
+        add_shelf(&mut sections,0,shelf("spotify:section:one"));
+        assert_eq!(sections.iter().map(|s|s.uri.as_str()).collect::<Vec<_>>(),
+            ["spotify:section:one","spotify:section:two"]);
+    }
+
+    #[test]
+    fn playlist_repeated_tracks_and_episode_keep_exact_row_uids() {
+        let track = |uid: &str| json!({"uid":uid,"itemV2":{"data":{"__typename":"Track","uri":"spotify:track:duplicate",
+            "name":"Fixture","trackDuration":{"totalMilliseconds":12000},"playability":{"playable":true}}}});
+        let episode=json!({"uid":"episode-row","itemV2":{"data":{"__typename":"Episode","uri":"spotify:episode:fixture",
+            "name":"Fixture episode","duration":{"totalMilliseconds":90000},"playability":{"playable":true}}}});
+        let mut page=PlaylistPage::default();
+        let raw=parse_graphql_playlist_page(&json!({"content":{"items":[track("row-a"),episode,track("row-b")]}}),&mut page);
+        assert_eq!(raw,3);
+        assert_eq!(page.uids,["row-a","episode-row","row-b"]);
+        assert_eq!(page.tracks.iter().map(|t|t.uri.as_str()).collect::<Vec<_>>(),
+            ["spotify:track:duplicate","spotify:episode:fixture","spotify:track:duplicate"]);
+        assert_eq!(page.tracks[1].duration_ms,90000);
     }
 
     #[test]
@@ -4715,16 +4786,18 @@ mod tests {
         assert_eq!(page.art.sources.len(), 1);
         let raw = parse_graphql_playlist_page(pl, &mut page);
         assert_eq!(raw, 3);
-        // Episode entries are skipped; track uids stay aligned with tracks.
-        assert_eq!(page.tracks.len(), 2);
-        assert_eq!(page.uids, vec!["uid-a", "uid-b"]);
+        // The exact occurrence identity stays aligned through mixed playlists.
+        assert_eq!(page.tracks.len(), 3);
+        assert_eq!(page.uids, vec!["uid-a", "uid-ep", "uid-b"]);
         assert_eq!(page.tracks[0].uri, "spotify:track:a");
         assert_eq!(page.tracks[0].duration_ms, 1000);
         assert_eq!(page.tracks[0].added_at, "2026-01-02T03:04:05Z");
         assert!(page.tracks[0].explicit);
-        assert_eq!(page.tracks[1].duration_ms, 2000);
-        assert!(page.tracks[1].added_at.is_empty());
-        assert!(!page.tracks[1].playable);
+        assert_eq!(page.tracks[1].uri,"spotify:episode:e");
+        assert_eq!(page.tracks[1].title,"Ep");
+        assert_eq!(page.tracks[2].duration_ms, 2000);
+        assert!(page.tracks[2].added_at.is_empty());
+        assert!(!page.tracks[2].playable);
     }
 
     #[test]

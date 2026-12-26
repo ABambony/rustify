@@ -98,18 +98,24 @@ pub async fn are_in_library(
         return Ok(Vec::new());
     }
     let v = web(api, "areEntitiesInLibrary", json!({ "uris": uris })).await?;
-    let lookups = v
-        .pointer("/data/lookup")
-        .and_then(|x| x.as_array())
-        .cloned()
-        .unwrap_or_default();
+    parse_saved_status(&v, uris)
+}
+
+/// A missing or partial lookup is not evidence that a track is unsaved.
+/// Verify the cardinality and, where supplied, item identity. Callers retain
+/// their last confirmed state on malformed or denied lookups.
+fn parse_saved_status(v: &Value, uris: &[String]) -> Result<Vec<(String, bool)>, SpotifyError> {
+    let incomplete = || SpotifyError::Status {
+        status: 200, body: "Incomplete library status response".into()
+    };
+    let lookups = v.pointer("/data/lookup").and_then(Value::as_array).ok_or_else(incomplete)?;
+    if lookups.len() != uris.len() { return Err(incomplete()); }
     let mut out = Vec::with_capacity(uris.len());
-    for (i, uri) in uris.iter().enumerate() {
-        let saved = lookups
-            .get(i)
-            .and_then(|l| l.pointer("/data/saved"))
-            .and_then(|s| s.as_bool())
-            .unwrap_or(false);
+    for (uri, lookup) in uris.iter().zip(lookups) {
+        let actual = lookup.get("uri").or_else(|| lookup.get("_uri"))
+            .or_else(|| lookup.pointer("/data/uri")).and_then(Value::as_str);
+        if actual.is_some_and(|actual| actual != uri) { return Err(incomplete()); }
+        let saved = lookup.pointer("/data/saved").and_then(Value::as_bool).ok_or_else(incomplete)?;
         out.push((uri.clone(), saved));
     }
     Ok(out)
@@ -787,6 +793,16 @@ pub async fn set_playlist_public(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_status_requires_complete_matching_source_rows() {
+        let uris = vec!["spotify:track:a".to_string(), "spotify:track:b".to_string()];
+        let ok = json!({"data":{"lookup":[{"uri":uris[0],"data":{"saved":true}},{"uri":uris[1],"data":{"saved":false}}]}});
+        assert_eq!(parse_saved_status(&ok,&uris).unwrap(),vec![(uris[0].clone(),true),(uris[1].clone(),false)]);
+        assert!(parse_saved_status(&json!({"data":{"lookup":[{"data":{"saved":true}}]}}),&uris).is_err());
+        assert!(parse_saved_status(&json!({"data":{"lookup":[{"data":{"saved":true}},{"data":{}}]}}),&uris).is_err());
+        assert!(parse_saved_status(&json!({"data":{"lookup":[{"uri":uris[1],"data":{"saved":true}},{"uri":uris[0],"data":{"saved":false}}]}}),&uris).is_err());
+    }
 
     #[test]
     fn list_changes_json_shape() {

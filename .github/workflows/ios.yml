@@ -1,0 +1,79 @@
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+      - "crates/rustify-ios/**"
+      - "crates/rustify-connect/**"
+      - "crates/rustify/src/connect/**"
+      - "crates/rustify-core/**"
+      - "crates/rustify-player/**"
+      - "crates/rustify-audio/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/build-ios-rust.sh"
+      - "scripts/build-ios-icons.swift"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode with iOS 27 SDK
+        run: |
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null || true)
+          if [ -z "$sdk" ] || [ "${sdk%%.*}" -lt 27 ]; then
+            for app in /Applications/Xcode*.app; do
+              developer="$app/Contents/Developer"
+              [ -d "$developer" ] || continue
+              candidate=$(DEVELOPER_DIR="$developer" xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null || true)
+              [ -n "$candidate" ] && [ "${candidate%%.*}" -ge 27 ] || continue
+              export DEVELOPER_DIR="$developer"
+              echo "DEVELOPER_DIR=$developer" >> "$GITHUB_ENV"
+              break
+            done
+          fi
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version 2>/dev/null || true)
+          echo "iOS Simulator SDK: ${sdk:-not installed}"
+          if [ -z "$sdk" ] || [ "${sdk%%.*}" -lt 27 ]; then
+            echo "::error::Rustify requires Xcode with iOS 27 or newer SDK (deployment remains iOS 26)."
+            exit 1
+          fi
+      - name: Validate build scripts
+        run: |
+          sh -n scripts/build-ios-rust.sh
+          bash -n ios/Tests/run-lyric-timing.sh
+          bash -n ios/Tests/run-account-boundary.sh
+      - name: Install Rust target
+        run: rustup target add aarch64-apple-ios-sim
+      - name: Test offline Rust bridge and API policy
+        run: |
+          cargo test --locked -p rustify-core --lib http_gate::tests
+          cargo test --locked -p rustify-core --lib client::tests::connect_
+          cargo test --locked -p rustify-core --lib device_session_tests
+          cargo test --locked -p rustify-core --lib actions::tests
+          cargo test --locked -p rustify-core --lib catalog::tests
+          cargo test --locked -p rustify-core --lib podcast::tests
+          cargo test --locked -p rustify-core --lib moods::tests
+          cargo test --locked -p rustify-core --lib feed::tests
+          cargo test --locked -p rustify-connect -p rustify-ios --lib
+          cargo test --locked -p rustify-player --lib
+          cargo test --locked -p rustify-audio --lib
+      - name: Test native lyric timing with synthetic fixtures
+        run: bash ios/Tests/run-lyric-timing.sh
+      - name: Test native account-boundary with synthetic bridge
+        run: bash ios/Tests/run-account-boundary.sh
+      - name: Build iOS app for Simulator
+        run: >-
+          xcodebuild -project ios/Rustify.xcodeproj -scheme Rustify
+          -configuration Debug -sdk iphonesimulator
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath build/ios
+          ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build

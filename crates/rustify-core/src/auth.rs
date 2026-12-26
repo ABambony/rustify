@@ -219,6 +219,9 @@ async fn dpop_refresh(
 /// Refreshes a standard (non-DPoP) OAuth refresh token, e.g. one obtained via
 /// the device authorization flow.
 pub async fn refresh_plain(refresh_token: &str) -> Result<RefreshedToken, SpotifyError> {
+    refresh_plain_controlled(refresh_token,None).await
+}
+async fn refresh_plain_controlled(refresh_token:&str,cancel:Option<&std::sync::atomic::AtomicBool>)->Result<RefreshedToken,SpotifyError>{
     let client = crate::proxy::client_builder()
         .user_agent(crate::client::SPOTIFY_USER_AGENT)
         .build()?;
@@ -227,12 +230,11 @@ pub async fn refresh_plain(refresh_token: &str) -> Result<RefreshedToken, Spotif
         form_encode(refresh_token),
         CLIENT_ID
     );
-    let resp = client
+    let resp = crate::http_gate::send_cancelable(client
         .post(TOKEN_URL)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(body)
-        .send()
-        .await?;
+, crate::http_gate::Operation::Auth,false,cancel).await?;
     let status = resp.status().as_u16();
     let bytes = resp.bytes().await?;
     let json = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
@@ -299,6 +301,7 @@ struct SessionInner {
     dbrts: Option<Dbrts>,
     username: std::sync::Mutex<Option<String>>,
     persist_standard: bool,
+    invalidated: std::sync::atomic::AtomicBool,
     state: tokio::sync::Mutex<SessionState>,
 }
 
@@ -322,9 +325,53 @@ impl fmt::Debug for AuthSession {
 }
 
 impl AuthSession {
+    /// Opens the saved device session without contacting Spotify. Used to play
+    /// already pinned audio while the device is offline. Network requests still
+    /// validate or refresh the token when they are made.
+    pub fn from_stored_offline() -> Result<Self, SpotifyError> {
+        let stored = load_stored_session().ok_or(SpotifyError::MissingToken)?;
+        if stored.refresh_token.is_empty() { return Err(SpotifyError::MissingToken); }
+        Ok(Self {
+            inner: Arc::new(SessionInner {
+                dbrts: None,
+                username: std::sync::Mutex::new(stored.username),
+                persist_standard: true,
+                invalidated: std::sync::atomic::AtomicBool::new(false),
+                state: tokio::sync::Mutex::new(SessionState {
+                    access_token: stored.access_token,
+                    expires_at_ms: stored.expires_at_ms,
+                    nonce: String::new(),
+                    refresh_token: stored.refresh_token,
+                }),
+            }),
+        })
+    }
+
+    /// Only the Rustify-owned, explicitly approved device session. Never
+    /// probes another application's data or environment-provided credentials.
+    pub async fn from_stored_device() -> Result<Self, SpotifyError> {
+        let session=Self::from_stored_offline()?;
+        let token=session.token().await?;
+        if session.username().is_none() {
+            if let Some(username)=crate::login::fetch_current_username(&token).await {
+                if session.is_invalidated(){return Err(SpotifyError::MissingToken);}
+                *session.inner.username.lock().unwrap_or_else(|e|e.into_inner())=Some(username.clone());
+                let expected=session.inner.state.lock().await.refresh_token.clone();
+                let _=crate::login::persist_username_for_session(&expected,&username);
+            }
+        }
+        Ok(session)
+    }
+
+    #[cfg(target_os = "ios")]
+    pub async fn from_default() -> Result<Self, SpotifyError> {
+        Self::from_stored_device().await
+    }
+
     /// Builds a session from `SPOTIFY_ACCESS_TOKEN`, `SPOTIFY_TOKEN_FILE`, a
     /// persisted device-login session, or the local desktop `dbrts` refresh
     /// token (in that order).
+    #[cfg(not(target_os = "ios"))]
     pub async fn from_default() -> Result<Self, SpotifyError> {
         let dbrts = Dbrts::load_default().ok();
         let stored = load_stored_session();
@@ -357,6 +404,7 @@ impl AuthSession {
                     dbrts,
                     username: std::sync::Mutex::new(env_username),
                     persist_standard: stored.is_some(),
+                    invalidated: std::sync::atomic::AtomicBool::new(false),
                     state: tokio::sync::Mutex::new(state),
                 }),
             });
@@ -392,6 +440,7 @@ impl AuthSession {
                     dbrts: None,
                     username: std::sync::Mutex::new(stored_username.clone()),
                     persist_standard: true,
+                    invalidated: std::sync::atomic::AtomicBool::new(false),
                     state: tokio::sync::Mutex::new(state),
                 }),
             };
@@ -434,6 +483,7 @@ impl AuthSession {
                 dbrts: Some(dbrts),
                 username: std::sync::Mutex::new(dbrts_username),
                 persist_standard: false,
+                invalidated: std::sync::atomic::AtomicBool::new(false),
                 state: tokio::sync::Mutex::new(SessionState {
                     access_token: String::new(),
                     expires_at_ms: 0,
@@ -446,7 +496,11 @@ impl AuthSession {
         Ok(session)
     }
 
+    pub fn invalidate(&self){self.inner.invalidated.store(true,std::sync::atomic::Ordering::Release);}
+    pub fn is_invalidated(&self)->bool{self.inner.invalidated.load(std::sync::atomic::Ordering::Acquire)}
+    pub fn cancellation_flag(&self)->&std::sync::atomic::AtomicBool{&self.inner.invalidated}
     pub fn username(&self) -> Option<String> {
+        if self.is_invalidated(){return None;}
         self.inner
             .username
             .lock()
@@ -461,6 +515,7 @@ impl AuthSession {
     }
 
     async fn refresh_locked(&self, state: &mut SessionState) -> Result<String, SpotifyError> {
+        if self.is_invalidated(){return Err(SpotifyError::MissingToken);}
         if let Some(cached) = self.inner.dbrts.clone() {
             // The official desktop app refreshes/rotates the DPoP session in
             // `dbrts`. Reload it before every refresh so an already running
@@ -479,6 +534,7 @@ impl AuthSession {
                 state.nonce.clone()
             };
             let refreshed = dpop_refresh(dbrts, Some(&nonce)).await?;
+            if self.is_invalidated(){return Err(SpotifyError::MissingToken);}
             if let Some(new_nonce) = refreshed.new_nonce {
                 if !new_nonce.is_empty() {
                     state.nonce = new_nonce;
@@ -491,7 +547,8 @@ impl AuthSession {
         }
         if !state.refresh_token.is_empty() {
             let previous = state.refresh_token.clone();
-            let refreshed = refresh_plain(&previous).await?;
+            let refreshed = refresh_plain_controlled(&previous,Some(self.cancellation_flag())).await?;
+            if self.is_invalidated(){return Err(SpotifyError::MissingToken);}
             if let Some(new_refresh) = refreshed.new_refresh_token {
                 if !new_refresh.is_empty() {
                     state.refresh_token = new_refresh;
@@ -516,6 +573,7 @@ impl AuthSession {
     /// Returns a valid access token, refreshing shortly before expiry.
     pub async fn token(&self) -> Result<String, SpotifyError> {
         let mut state = self.inner.state.lock().await;
+        if self.is_invalidated(){return Err(SpotifyError::MissingToken);}
         let now = now_ms();
         if !state.access_token.is_empty()
             && (state.expires_at_ms == u64::MAX
@@ -536,6 +594,7 @@ impl AuthSession {
     /// replaced `failed_token`.
     pub async fn refresh_after_unauthorized(&self, failed_token: &str) -> Result<String, SpotifyError> {
         let mut state = self.inner.state.lock().await;
+        if self.is_invalidated(){return Err(SpotifyError::MissingToken);}
         if state.access_token != failed_token && !state.access_token.is_empty() {
             return Ok(state.access_token.clone());
         }
@@ -565,13 +624,12 @@ async fn post_token(
     let client = crate::proxy::client_builder()
         .user_agent(crate::client::SPOTIFY_USER_AGENT)
         .build()?;
-    let resp = client
+    let resp = crate::http_gate::send(client
         .post(TOKEN_URL)
         .header("DPoP", proof)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(body)
-        .send()
-        .await?;
+, crate::http_gate::Operation::Auth,false).await?;
     let status = resp.status().as_u16();
     let headers = resp.headers().clone();
     let bytes = resp.bytes().await?;
@@ -819,5 +877,23 @@ mod tests {
         let io = std::io::Error::other("offline");
         assert!(!login_rejected(&SpotifyError::Io(io)));
         assert!(!login_rejected(&SpotifyError::MissingToken));
+    }
+}
+
+
+#[cfg(test)]
+mod device_session_tests {
+    use super::*;
+    #[tokio::test]
+    async fn invalidation_is_shared_and_never_reuses_cached_credentials() {
+        let session=AuthSession{inner:Arc::new(SessionInner{
+            dbrts:None,username:std::sync::Mutex::new(Some("fixture".into())),
+            persist_standard:false,invalidated:std::sync::atomic::AtomicBool::new(false),
+            state:tokio::sync::Mutex::new(SessionState{access_token:"fixture".into(),expires_at_ms:u64::MAX,nonce:String::new(),refresh_token:String::new()})
+        })};
+        let clone=session.clone();assert!(clone.token().await.is_ok());
+        session.invalidate();assert!(clone.is_invalidated());assert!(clone.username().is_none());
+        assert!(matches!(clone.token().await,Err(SpotifyError::MissingToken)));
+        assert!(matches!(clone.refresh_after_unauthorized("fixture").await,Err(SpotifyError::MissingToken)));
     }
 }

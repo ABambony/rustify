@@ -235,37 +235,39 @@ impl Sender {
         let presence = presence_body(&report);
         let presence_url = format!("{PRESENCE}{username}");
         let resume = resume_body(&report);
-        let history = self
+        let history = rustify_core::http_gate::send_cancelable(self
             .http
             .post(URL)
             .bearer_auth(&token)
             .header("Content-Type", "application/x-protobuf")
             .header("Accept", "application/x-protobuf")
             .body(body)
-            .send();
-        let social = self
+,rustify_core::http_gate::Operation::OptionalReport,false,Some(self.session.cancellation_flag()));
+        let social = rustify_core::http_gate::send_cancelable(self
             .http
             .put(presence_url)
             .bearer_auth(&token)
             .header("Content-Type", "application/x-protobuf")
             .body(presence)
-            .send();
-        let revision = self
+,rustify_core::http_gate::Operation::OptionalReport,false,Some(self.session.cancellation_flag()));
+        let revision = rustify_core::http_gate::send_cancelable(self
             .http
             .post(RESUME)
             .bearer_auth(&token)
             .header("Content-Type", "application/x-protobuf")
             .header("Accept", "application/x-protobuf")
             .body(resume)
-            .send();
-        let (history, social, revision) = tokio::join!(history, social, revision);
+,rustify_core::http_gate::Operation::OptionalReport,false,Some(self.session.cancellation_flag()));
+        let (history,social,revision)=if rustify_core::http_gate::shared().is_some(){
+            (history.await,social.await,revision.await)
+        }else{tokio::join!(history,social,revision)};
         report_http("History HTTP", &history);
         report_http("Presence HTTP", &social);
         report_http("Resume HTTP", &revision);
     }
 }
 
-fn report_http(event: &'static str, result: &reqwest::Result<reqwest::Response>) {
+fn report_http(event: &'static str, result: &std::result::Result<reqwest::Response,rustify_core::SpotifyError>) {
     match result {
         Ok(r) if r.status().is_success() => {}
         Ok(r) => {
@@ -273,6 +275,12 @@ fn report_http(event: &'static str, result: &reqwest::Result<reqwest::Response>)
             super::diagnostic(event, r.status().as_u16() as u64);
             #[cfg(test)]
             let _ = (event, r);
+        }
+        Err(rustify_core::SpotifyError::Status{status,..})=> {
+            #[cfg(not(test))]
+            super::diagnostic(event,*status as u64);
+            #[cfg(test)]
+            let _=(event,status);
         }
         Err(_) => {
             #[cfg(not(test))]

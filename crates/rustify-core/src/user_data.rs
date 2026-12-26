@@ -38,7 +38,12 @@ pub fn data_dir() -> PathBuf {
         }
         PathBuf::from(".rustify")
     }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(target_os = "ios")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        home.join("Library").join("Application Support").join("rustify")
+    }
+    #[cfg(all(not(windows), not(target_os = "macos"), not(target_os = "ios")))]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
             // The specification has a relative path ignored.
